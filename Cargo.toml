@@ -1,0 +1,41 @@
+[package]
+name = "rusticframes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("csv", "json", "prettyprint", "simd"))'] }
+
+[lints.clippy]
+correctness = "deny"
+suspicious = "warn"
+style = "warn"
+complexity = "warn"
+perf = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Optional features:
+# - simd: SIMD-accelerated Float64 arithmetic (add/sub/mul/div) on
+#   null-free columns, via the `wide` crate. Disabled by default.
+[features]
+default = []
+simd = ["dep:wide"]
+
+[dependencies]
+arrow = {version = "56.1.0", features = ["prettyprint", "csv", "json"]}
+parquet = "56.1.0"
+csv = "1.3"
+rand = "0.8"
+ahash = "0.8"
+thiserror = "2"
+serde_json = "1"
+wide = { version = "0.7", optional = true }
