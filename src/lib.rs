@@ -1,0 +1,48 @@
+//! # RusticFrames
+//!
+//! A tabular data manipulation library built on Apache Arrow.
+//!
+//! RusticFrames provides [`DataFrame`] and [`Series`] types for loading, filtering,
+//! sorting, joining, grouping, and aggregating structured data. It supports CSV
+//! and Parquet I/O with automatic type inference.
+//!
+//! ## Quick start
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series};
+//!
+//! let a = Series::from("a", vec![1i32, 2, 3]);
+//! let b = Series::from("b", vec![4.0, 5.0, 6.0]);
+//! let df = DataFrame::new(vec![a, b]).unwrap();
+//! assert_eq!(df.shape(), (3, 2));
+//! ```
+//!
+//! ## Features
+//!
+//! - `simd` (optional, disabled by default): SIMD-accelerated `add`,
+//!   `subtract`, `multiply`, and `divide` for null-free `Float64` columns.
+//!   Enable with `features = ["simd"]`.
+//!
+//! MIT License
+//!
+//! Copyright (c) \[2025\] \[William Froes]
+//! Project: \[rusticframes\]
+//! Developed at: \[Uergs -- Universidade Estadual do Rio Grande do Sul]
+
+#![warn(missing_docs)]
+
+pub mod dataframe;
+pub mod error;
+pub mod io;
+pub mod numeric;
+pub mod series;
+pub mod utils;
+
+pub use dataframe::DataFrame;
+pub use error::RusticFramesError;
+pub use io::csv::{read_csv, write_csv};
+pub use io::parquet::{read_parquet, write_parquet};
+pub use numeric::Numeric;
+pub use series::IntoSeries;
+pub use series::Series;
+pub use utils::expected_array;
