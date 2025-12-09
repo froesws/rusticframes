@@ -1,0 +1,267 @@
+//! Column-based sorting for `DataFrame`.
+
+use crate::expected_array;
+use crate::{DataFrame, RusticFramesError, Series};
+use arrow::array::Array;
+use std::cmp::Ordering;
+
+// Comparator helper: nulls always sort first, in both directions.
+fn cmp_nulls_first<K: Ord>(a: &Option<K>, b: &Option<K>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+// Descending variant: values compare reversed, but nulls still sort first.
+fn cmp_nulls_first_desc<K: Ord>(a: &Option<K>, b: &Option<K>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => y.cmp(x),
+    }
+}
+
+// Precomputes `(key, index)` pairs and sorts them, avoiding repeated
+// `is_valid`/`value` lookups on every comparison (O(n log n) array access
+// instead of one O(n) pass). Nulls always sort first, in both directions.
+//
+// Parameters:
+//   $sort_col:  the `&Series` being sorted
+//   $array_ty:  the concrete Arrow array type (e.g. `Int32Array`)
+//   $label:     human-readable type name for error messages
+//   $ascending: `true` for smallest-first, `false` for largest-first
+macro_rules! sort_keys_ord {
+    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr) => {{
+        let arr = $sort_col
+            .as_primitive::<$array_ty>()
+            .ok_or_else(|| expected_array($label))?;
+        let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
+            .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+            .collect();
+        keyed.sort_unstable_by(|a, b| {
+            if $ascending {
+                cmp_nulls_first(&a.0, &b.0)
+            } else {
+                cmp_nulls_first_desc(&a.0, &b.0)
+            }
+        });
+        keyed.into_iter().map(|(_, i)| i).collect()
+    }};
+}
+
+// Same key-precompute strategy for float columns, comparing values with
+// `total_cmp`, which gives NaN a deterministic position (after all real
+// values in ascending order). Nulls always sort first, in both directions.
+macro_rules! sort_keys_float {
+    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr) => {{
+        let arr = $sort_col
+            .as_primitive::<$array_ty>()
+            .ok_or_else(|| expected_array($label))?;
+        let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
+            .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+            .collect();
+        keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+            (Some(x), Some(y)) => {
+                if $ascending {
+                    x.total_cmp(y)
+                } else {
+                    y.total_cmp(x)
+                }
+            }
+        });
+        keyed.into_iter().map(|(_, i)| i).collect()
+    }};
+}
+
+impl DataFrame {
+    /// Sorts the `DataFrame` by a column. Set `ascending: true` for
+    /// smallest-first, `false` for largest-first. Null values always sort
+    /// first, regardless of direction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let a = Series::from("val", vec![3i32, 1, 2]);
+    /// let df = DataFrame::new(vec![a]).unwrap();
+    /// let sorted = df.sort_by("val", true).unwrap();
+    /// let row = sorted.row(0).unwrap();
+    /// assert_eq!(row[0], "1");
+    /// ```
+    pub fn sort_by(
+        &self,
+        column_name: &str,
+        ascending: bool,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let sort_col = self.select(column_name)?;
+
+        let indices: Vec<usize> = match sort_col.dtype() {
+            arrow::datatypes::DataType::Int32 => {
+                sort_keys_ord!(sort_col, arrow::array::Int32Array, "Int32Array", ascending)
+            }
+            arrow::datatypes::DataType::Int64 => {
+                sort_keys_ord!(sort_col, arrow::array::Int64Array, "Int64Array", ascending)
+            }
+            arrow::datatypes::DataType::Float32 => {
+                sort_keys_float!(
+                    sort_col,
+                    arrow::array::Float32Array,
+                    "Float32Array",
+                    ascending
+                )
+            }
+            arrow::datatypes::DataType::Float64 => {
+                sort_keys_float!(
+                    sort_col,
+                    arrow::array::Float64Array,
+                    "Float64Array",
+                    ascending
+                )
+            }
+            arrow::datatypes::DataType::Utf8 => {
+                let arr = sort_col
+                    .data()
+                    .as_any()
+                    .downcast_ref::<arrow::array::StringArray>()
+                    .ok_or_else(|| expected_array("StringArray"))?;
+
+                let mut keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
+                    .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+                    .collect();
+                keyed.sort_unstable_by(|a, b| {
+                    if ascending {
+                        cmp_nulls_first(&a.0, &b.0)
+                    } else {
+                        cmp_nulls_first_desc(&a.0, &b.0)
+                    }
+                });
+                keyed.into_iter().map(|(_, i)| i).collect()
+            }
+            arrow::datatypes::DataType::Date32 => {
+                sort_keys_ord!(
+                    sort_col,
+                    arrow::array::Date32Array,
+                    "Date32Array",
+                    ascending
+                )
+            }
+            arrow::datatypes::DataType::Date64 => {
+                sort_keys_ord!(
+                    sort_col,
+                    arrow::array::Date64Array,
+                    "Date64Array",
+                    ascending
+                )
+            }
+            arrow::datatypes::DataType::Timestamp(unit, _) => match unit {
+                arrow::datatypes::TimeUnit::Second => {
+                    sort_keys_ord!(
+                        sort_col,
+                        arrow::array::TimestampSecondArray,
+                        "TimestampSecondArray",
+                        ascending
+                    )
+                }
+                arrow::datatypes::TimeUnit::Millisecond => {
+                    sort_keys_ord!(
+                        sort_col,
+                        arrow::array::TimestampMillisecondArray,
+                        "TimestampMillisecondArray",
+                        ascending
+                    )
+                }
+                arrow::datatypes::TimeUnit::Microsecond => {
+                    sort_keys_ord!(
+                        sort_col,
+                        arrow::array::TimestampMicrosecondArray,
+                        "TimestampMicrosecondArray",
+                        ascending
+                    )
+                }
+                arrow::datatypes::TimeUnit::Nanosecond => {
+                    sort_keys_ord!(
+                        sort_col,
+                        arrow::array::TimestampNanosecondArray,
+                        "TimestampNanosecondArray",
+                        ascending
+                    )
+                }
+            },
+            arrow::datatypes::DataType::Boolean => {
+                let arr = sort_col
+                    .as_primitive::<arrow::array::BooleanArray>()
+                    .ok_or_else(|| expected_array("BooleanArray"))?;
+                let mut keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
+                    .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+                    .collect();
+                keyed.sort_unstable_by(|a, b| {
+                    if ascending {
+                        cmp_nulls_first(&a.0, &b.0)
+                    } else {
+                        cmp_nulls_first_desc(&a.0, &b.0)
+                    }
+                });
+                keyed.into_iter().map(|(_, i)| i).collect()
+            }
+            _ => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "Sorting not supported for {:?}",
+                    sort_col.dtype()
+                )));
+            }
+        };
+
+        let index_array = crate::utils::indices_to_u32(&indices);
+        let mut sorted_columns = Vec::with_capacity(self.columns.len());
+        for series in &self.columns {
+            let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
+            sorted_columns.push(Series::new(series.name(), built));
+        }
+
+        DataFrame::new(sorted_columns)
+    }
+
+    /// Sorts the `DataFrame` by a column in ascending order (smallest first).
+    /// Null values always sort first, regardless of direction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let s = Series::from("val", vec![3i32, 1, 2]);
+    /// let df = DataFrame::new(vec![s]).unwrap();
+    /// let sorted = df.sort_by_asc("val").unwrap();
+    /// let row = sorted.row(0).unwrap();
+    /// assert_eq!(row[0], "1");
+    /// ```
+    pub fn sort_by_asc(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        self.sort_by(column_name, true)
+    }
+
+    /// Sorts the `DataFrame` by a column in descending order (largest first).
+    /// Null values always sort first, regardless of direction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let s = Series::from("val", vec![3i32, 1, 2]);
+    /// let df = DataFrame::new(vec![s]).unwrap();
+    /// let sorted = df.sort_by_desc("val").unwrap();
+    /// let row = sorted.row(0).unwrap();
+    /// assert_eq!(row[0], "3");
+    /// ```
+    pub fn sort_by_desc(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        self.sort_by(column_name, false)
+    }
+}
