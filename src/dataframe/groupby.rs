@@ -1,0 +1,532 @@
+//! Group-by operations for `DataFrame`.
+//!
+//! Grouping uses a dual-HashMap strategy: numeric and date key types are
+//! fingerprinted to `i64` for use in an `AHashMap<i64, Vec<usize>>`, while
+//! string keys use `AHashMap<String, Vec<usize>>`. This avoids allocating
+//! a `String` for every row in the common numeric-key case.
+//!
+//! Float keys use their IEEE 754 bit patterns as `i64` keys, which is
+//! collision-free: distinct float values never merge into the same group.
+//! Negative zero is normalized to positive zero; distinct NaN encodings
+//! remain distinct keys.
+//!
+//! Aggregations (`sum`, `mean`, `min`, `max`) always return `Float64`
+//! columns, which means `i64` values above 2^53 lose precision.
+
+use crate::utils::numeric_keys;
+use crate::{DataFrame, RusticFramesError, Series, expected_array};
+use ahash::AHashMap as HashMap;
+use arrow::array::{Array, PrimitiveArray};
+use arrow::datatypes::{ArrowPrimitiveType, DataType};
+
+// Lossless-ish numeric conversion to f64 for aggregation. std only provides
+// `From<i32>`/`From<f32>` for f64, so i64 needs a manual conversion.
+trait ToF64 {
+    fn to_f64(self) -> f64;
+}
+
+impl ToF64 for i32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for i64 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for f32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for f64 {
+    fn to_f64(self) -> f64 {
+        self
+    }
+}
+
+// Sums the values at `indices` of a primitive array, skipping nulls.
+// The result is accumulated in f64, matching the documented API contract.
+fn group_sum<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+where
+    T: ArrowPrimitiveType,
+    T::Native: ToF64 + Copy,
+{
+    let mut sum = 0.0f64;
+    for &idx in indices {
+        if arr.is_valid(idx) {
+            sum += arr.value(idx).to_f64();
+        }
+    }
+    sum
+}
+
+// Mean of the values at `indices`, skipping nulls. Returns NaN for an
+// empty (or all-null) group.
+fn group_mean<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+where
+    T: ArrowPrimitiveType,
+    T::Native: ToF64 + Copy,
+{
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for &idx in indices {
+        if arr.is_valid(idx) {
+            sum += arr.value(idx).to_f64();
+            count += 1;
+        }
+    }
+    if count > 0 {
+        sum / count as f64
+    } else {
+        f64::NAN
+    }
+}
+
+// Minimum of the values at `indices`, skipping nulls. Returns NaN for an
+// empty (or all-null) group.
+fn group_min<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+where
+    T: ArrowPrimitiveType,
+    T::Native: ToF64 + Copy,
+{
+    let mut val = f64::INFINITY;
+    let mut has_valid = false;
+    for &idx in indices {
+        if arr.is_valid(idx) {
+            let v = arr.value(idx).to_f64();
+            if v < val {
+                val = v;
+            }
+            has_valid = true;
+        }
+    }
+    if has_valid { val } else { f64::NAN }
+}
+
+// Maximum of the values at `indices`, skipping nulls. Returns NaN for an
+// empty (or all-null) group.
+fn group_max<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+where
+    T: ArrowPrimitiveType,
+    T::Native: ToF64 + Copy,
+{
+    let mut val = f64::NEG_INFINITY;
+    let mut has_valid = false;
+    for &idx in indices {
+        if arr.is_valid(idx) {
+            let v = arr.value(idx).to_f64();
+            if v > val {
+                val = v;
+            }
+            has_valid = true;
+        }
+    }
+    if has_valid { val } else { f64::NAN }
+}
+
+impl DataFrame {
+    /// Groups rows by the values in a column.
+    ///
+    /// Returns a [`GroupedDataFrame`] that supports `count`, `sum`, `mean`,
+    /// `min`, and `max` aggregation per group.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "b", "a"]);
+    /// let val = Series::from("val", vec![1i32, 2, 3]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let result = grouped.sum("val").unwrap();
+    /// assert_eq!(result.shape(), (2, 2));
+    /// ```
+    pub fn group_by(&self, column_name: &str) -> Result<GroupedDataFrame, RusticFramesError> {
+        let group_col = self.select(column_name)?;
+        let len = group_col.len();
+        let is_numeric = matches!(
+            group_col.dtype(),
+            DataType::Int32
+                | DataType::Int64
+                | DataType::Date32
+                | DataType::Date64
+                | DataType::Timestamp(_, _)
+                | DataType::Float32
+                | DataType::Float64
+                | DataType::Boolean
+        );
+        if is_numeric {
+            let keys = numeric_keys(group_col)?;
+            let mut groups: HashMap<i64, Vec<usize>> = HashMap::with_capacity(len);
+            for (i, key) in keys.iter().enumerate() {
+                if let Some(k) = key {
+                    groups.entry(*k).or_default().push(i);
+                }
+            }
+            Ok(GroupedDataFrame {
+                dataframe: self.clone(),
+                group_column: column_name.to_string(),
+                int_groups: Some(groups),
+                str_groups: HashMap::new(),
+            })
+        } else if let Some(arr) = group_col
+            .data()
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+        {
+            // Borrow the &str keys from the array and materialize owned
+            // Strings only for the distinct group keys.
+            let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(len);
+            for i in 0..len {
+                if arr.is_valid(i) {
+                    borrowed.entry(arr.value(i)).or_default().push(i);
+                }
+            }
+            let str_groups: HashMap<String, Vec<usize>> = borrowed
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            Ok(GroupedDataFrame {
+                dataframe: self.clone(),
+                group_column: column_name.to_string(),
+                int_groups: None,
+                str_groups,
+            })
+        } else {
+            let mut groups: HashMap<String, Vec<usize>> = HashMap::with_capacity(len);
+            for i in 0..len {
+                if group_col.data().is_null(i) {
+                    continue;
+                }
+                let key = group_col.value_to_string(i);
+                groups.entry(key).or_default().push(i);
+            }
+            Ok(GroupedDataFrame {
+                dataframe: self.clone(),
+                group_column: column_name.to_string(),
+                int_groups: None,
+                str_groups: groups,
+            })
+        }
+    }
+}
+
+/// A grouped `DataFrame` produced by [`DataFrame::group_by`].
+///
+/// Supports `count()`, `sum()`, `mean()`, `min()`, and `max()`
+/// aggregation per group.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{DataFrame, Series};
+///
+/// let cat = Series::from("cat", vec!["a", "b", "a"]);
+/// let val = Series::from("val", vec![1i32, 2, 3]);
+/// let df = DataFrame::new(vec![cat, val]).unwrap();
+/// let grouped = df.group_by("cat").unwrap();
+/// let result = grouped.count().unwrap();
+/// assert_eq!(result.shape(), (2, 2));
+/// ```
+#[derive(Debug, Clone)]
+pub struct GroupedDataFrame {
+    /// The original DataFrame being grouped (cloned).
+    dataframe: DataFrame,
+    /// Name of the column used as the grouping key.
+    group_column: String,
+    /// Groups keyed by i64 (numeric/date types). `None` when grouping by string column.
+    int_groups: Option<HashMap<i64, Vec<usize>>>,
+    /// Groups keyed by String (Utf8 columns or fallback for untyped keys).
+    str_groups: HashMap<String, Vec<usize>>,
+}
+
+// Helper macro: iterate over both group types (`int_groups` and `str_groups`), pushing
+// keys into a `Vec<String>` and executing `$body` for each `(key, indices)` pair.
+// The `$key_body` expression is evaluated in the `int_groups` branch to convert an i64
+// key to a String; in the `str_groups` branch, the key is already a `&String` and is
+// simply cloned.
+//
+// Parameters:
+//   $self:        the `GroupedDataFrame`
+//   $key_name:    variable name bound to the key in `$body`
+//   $key_body:    expression converting `$key_name` to a String (int branch only)
+//   $indices_name: variable name bound to `&Vec<usize>` indices in `$body`
+//   $body:        block executed once per group
+macro_rules! for_each_group {
+    ($self:ident, $key_name:ident, $key_body:expr, $indices_name:ident, $body:block) => {{
+        let mut keys = Vec::new();
+        if let Some(ref ig) = $self.int_groups {
+            for ($key_name, $indices_name) in ig {
+                keys.push($key_body);
+                $body
+            }
+        } else {
+            for ($key_name, $indices_name) in &$self.str_groups {
+                keys.push($key_name.clone());
+                $body
+            }
+        }
+        keys
+    }};
+}
+
+// Helper macro: resolves the aggregation column to a typed primitive array
+// once (outside the group loop), then applies `$agg_fn` per group.
+macro_rules! group_agg {
+    ($self:ident, $agg_col:expr, $array_ty:ty, $out:ident, $agg_fn:path) => {{
+        let arr = $agg_col
+            .as_primitive::<$array_ty>()
+            .ok_or_else(|| expected_array(stringify!($array_ty)))?;
+        for_each_group!($self, key, key.to_string(), indices, {
+            $out.push($agg_fn(arr, indices));
+        })
+    }};
+}
+
+impl GroupedDataFrame {
+    /// Returns the number of groups.
+    fn group_count(&self) -> usize {
+        self.int_groups
+            .as_ref()
+            .map_or(self.str_groups.len(), |m| m.len())
+    }
+
+    /// Counts rows in each group. Returns a `DataFrame` with the grouping
+    /// key and a `count` column.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["x", "x", "y"]);
+    /// let val = Series::from("val", vec![1i32, 2, 3]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let counts = grouped.count().unwrap();
+    /// assert_eq!(counts.shape(), (2, 2));
+    /// ```
+    pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
+        let mut counts = Vec::with_capacity(self.group_count());
+        let keys = for_each_group!(self, key, key.to_string(), indices, {
+            counts.push(indices.len() as i32);
+        });
+        let key_series = Series::from(&self.group_column, keys);
+        let count_series = Series::from("count", counts);
+        DataFrame::new(vec![key_series, count_series])
+    }
+
+    /// Computes the sum of a numeric column for each group.
+    ///
+    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// The result column is always `Float64`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "b", "a"]);
+    /// let val = Series::from("val", vec![10i32, 20, 30]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let result = grouped.sum("val").unwrap();
+    /// // a=40, b=20
+    /// assert_eq!(result.shape().0, 2);
+    /// ```
+    pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        let agg_col = self.dataframe.select(column_name)?;
+
+        let mut sums: Vec<f64> = Vec::with_capacity(self.group_count());
+        let keys = match agg_col.dtype() {
+            DataType::Int32 => {
+                group_agg!(self, agg_col, arrow::array::Int32Array, sums, group_sum)
+            }
+            DataType::Int64 => {
+                group_agg!(self, agg_col, arrow::array::Int64Array, sums, group_sum)
+            }
+            DataType::Float32 => {
+                group_agg!(self, agg_col, arrow::array::Float32Array, sums, group_sum)
+            }
+            DataType::Float64 => {
+                group_agg!(self, agg_col, arrow::array::Float64Array, sums, group_sum)
+            }
+            _ => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "sum() not supported for {:?}",
+                    agg_col.dtype()
+                )));
+            }
+        };
+        let key_series = Series::from(&self.group_column, keys);
+        let sum_series = Series::from(&format!("{}_sum", column_name), sums);
+        DataFrame::new(vec![key_series, sum_series])
+    }
+
+    /// Computes the arithmetic mean of a numeric column for each group.
+    ///
+    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// The result column is always `Float64`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![10i32, 20, 30]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let result = grouped.mean("val").unwrap();
+    /// // a=15, b=30
+    /// assert_eq!(result.shape().0, 2);
+    /// ```
+    pub fn mean(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        let agg_col = self.dataframe.select(column_name)?;
+
+        let mut means: Vec<f64> = Vec::with_capacity(self.group_count());
+        let keys = match agg_col.dtype() {
+            DataType::Int32 => {
+                group_agg!(self, agg_col, arrow::array::Int32Array, means, group_mean)
+            }
+            DataType::Int64 => {
+                group_agg!(self, agg_col, arrow::array::Int64Array, means, group_mean)
+            }
+            DataType::Float32 => {
+                group_agg!(self, agg_col, arrow::array::Float32Array, means, group_mean)
+            }
+            DataType::Float64 => {
+                group_agg!(self, agg_col, arrow::array::Float64Array, means, group_mean)
+            }
+            _ => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "mean() not supported for {:?}",
+                    agg_col.dtype()
+                )));
+            }
+        };
+        let key_series = Series::from(&self.group_column, keys);
+        let mean_series = Series::from(&format!("{}_mean", column_name), means);
+        DataFrame::new(vec![key_series, mean_series])
+    }
+
+    /// Computes the minimum value of a numeric or date column for each group.
+    ///
+    /// Supports all numeric and date types. Returns `f64::NAN` for
+    /// groups with no valid values. The result column is always `Float64`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![10i32, 20, 30]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let result = grouped.min("val").unwrap();
+    /// assert_eq!(result.shape().0, 2);
+    /// ```
+    pub fn min(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        let agg_col = self.dataframe.select(column_name)?;
+
+        let mut mins: Vec<f64> = Vec::with_capacity(self.group_count());
+        let keys = match agg_col.dtype() {
+            DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, mins, group_min),
+            DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, mins, group_min),
+            DataType::Float32 => {
+                group_agg!(self, agg_col, arrow::array::Float32Array, mins, group_min)
+            }
+            DataType::Float64 => {
+                group_agg!(self, agg_col, arrow::array::Float64Array, mins, group_min)
+            }
+            DataType::Date32 => {
+                group_agg!(self, agg_col, arrow::array::Date32Array, mins, group_min)
+            }
+            DataType::Date64 => {
+                group_agg!(self, agg_col, arrow::array::Date64Array, mins, group_min)
+            }
+            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
+                group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampMillisecondArray,
+                    mins,
+                    group_min
+                )
+            }
+            _ => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "min() not supported for {:?}",
+                    agg_col.dtype()
+                )));
+            }
+        };
+        let key_series = Series::from(&self.group_column, keys);
+        let min_series = Series::from(&format!("{}_min", column_name), mins);
+        DataFrame::new(vec![key_series, min_series])
+    }
+
+    /// Computes the maximum value of a numeric or date column for each group.
+    ///
+    /// Supports all numeric and date types. Returns `f64::NAN` for
+    /// groups with no valid values. The result column is always `Float64`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![10i32, 20, 30]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let result = grouped.max("val").unwrap();
+    /// assert_eq!(result.shape().0, 2);
+    /// ```
+    pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        let agg_col = self.dataframe.select(column_name)?;
+
+        let mut maxs: Vec<f64> = Vec::with_capacity(self.group_count());
+        let keys = match agg_col.dtype() {
+            DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, maxs, group_max),
+            DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, maxs, group_max),
+            DataType::Float32 => {
+                group_agg!(self, agg_col, arrow::array::Float32Array, maxs, group_max)
+            }
+            DataType::Float64 => {
+                group_agg!(self, agg_col, arrow::array::Float64Array, maxs, group_max)
+            }
+            DataType::Date32 => {
+                group_agg!(self, agg_col, arrow::array::Date32Array, maxs, group_max)
+            }
+            DataType::Date64 => {
+                group_agg!(self, agg_col, arrow::array::Date64Array, maxs, group_max)
+            }
+            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
+                group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampMillisecondArray,
+                    maxs,
+                    group_max
+                )
+            }
+            _ => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "max() not supported for {:?}",
+                    agg_col.dtype()
+                )));
+            }
+        };
+        let key_series = Series::from(&self.group_column, keys);
+        let max_series = Series::from(&format!("{}_max", column_name), maxs);
+        DataFrame::new(vec![key_series, max_series])
+    }
+}
