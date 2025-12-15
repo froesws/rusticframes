@@ -1,0 +1,351 @@
+//! Join operations for `DataFrame`.
+//!
+//! Supports inner, left, and outer joins on a single key column per side.
+//! Colliding column names are automatically renamed with a `_right` suffix.
+//!
+//! # Examples
+//!
+//! ```
+//! use rusticframes::DataFrame;
+//! use rusticframes::Series;
+//!
+//! let left = DataFrame::new(vec![
+//!     Series::from("id", vec![1i32, 2, 3]),
+//!     Series::from("name", vec!["a", "b", "c"]),
+//! ]).unwrap();
+//!
+//! let right = DataFrame::new(vec![
+//!     Series::from("id", vec![1i32, 2, 4]),
+//!     Series::from("score", vec![10i32, 20, 40]),
+//! ]).unwrap();
+//!
+//! let joined = left.join_inner(&right, "id", "id").unwrap();
+//! assert_eq!(joined.shape(), (2, 3)); // id, name, score
+//! ```
+use crate::utils::{numeric_keys, opt_indices_to_u32, take_rows};
+use crate::{DataFrame, RusticFramesError, Series};
+use ahash::AHashMap as HashMap;
+use arrow::array::Array;
+use arrow::datatypes::DataType;
+
+// Enum representing the three supported join strategies.
+#[derive(Clone, Copy, PartialEq)]
+enum JoinType {
+    Inner,
+    Outer,
+    Left,
+}
+
+// Typed join map for key-lookup performance. Numeric keys are converted to i64
+// without allocating a String per row (see `numeric_keys`; float keys are
+// bit-exact and collision-free). String keys fall back to a
+// `HashMap<String, Vec<usize>>`. This is the same dual-HashMap pattern used in
+// `groupby.rs::GroupedDataFrame`.
+enum JoinMap {
+    Int(HashMap<i64, Vec<usize>>),
+    Str(HashMap<String, Vec<usize>>),
+}
+
+impl JoinMap {
+    fn lookup_int(&self, key: i64) -> Option<&Vec<usize>> {
+        match self {
+            JoinMap::Int(map) => map.get(&key),
+            JoinMap::Str(_) => None,
+        }
+    }
+
+    fn lookup_str(&self, key: &str) -> Option<&Vec<usize>> {
+        match self {
+            JoinMap::Str(map) => map.get(key),
+            JoinMap::Int(_) => None,
+        }
+    }
+
+    fn build(col: &Series) -> Result<Self, RusticFramesError> {
+        let len = col.len();
+        if col.dtype() == &DataType::Utf8 {
+            let arr = col
+                .data()
+                .as_any()
+                .downcast_ref::<arrow::array::StringArray>()
+                .ok_or_else(|| crate::expected_array("StringArray"))?;
+            // Borrow the &str keys from the array and materialize owned
+            // Strings only for the distinct keys.
+            let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(len);
+            for i in 0..len {
+                if arr.is_valid(i) {
+                    borrowed.entry(arr.value(i)).or_default().push(i);
+                }
+            }
+            Ok(JoinMap::Str(
+                borrowed
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            ))
+        } else {
+            let keys = numeric_keys(col)?;
+            let mut map: HashMap<i64, Vec<usize>> = HashMap::with_capacity(len);
+            for (i, key) in keys.iter().enumerate() {
+                if let Some(k) = key {
+                    map.entry(*k).or_default().push(i);
+                }
+            }
+            Ok(JoinMap::Int(map))
+        }
+    }
+}
+
+// Returns a deduplicated column name for a right-side join column. Appends
+// `_right` if the name already exists in the left DataFrame or in a right
+// column emitted earlier, incrementing a numeric suffix (`_right2`, ...)
+// until unique. This convention is chosen over `_x`/`_y` suffixes for
+// clarity in join results.
+fn right_column_name(left_names: &[&str], emitted_right: &[String], right_name: &str) -> String {
+    let exists = |name: &str| left_names.contains(&name) || emitted_right.iter().any(|n| n == name);
+    if !exists(right_name) {
+        return right_name.to_string();
+    }
+    let mut suffix = 2;
+    let mut candidate = format!("{}_right", right_name);
+    while exists(&candidate) {
+        candidate = format!("{}_right{}", right_name, suffix);
+        suffix += 1;
+    }
+    candidate
+}
+
+// Core join engine: pairs matching rows from two DataFrames according to the join type,
+// builds aligned index lists, and constructs new columns from the resulting row indices.
+//
+// Algorithm overview:
+// 1. Build a JoinMap from the right-side key column (numeric or string).
+// 2. Scan the left DataFrame. For each matching right row, emit (left_idx, Some(right_idx)).
+//    For Inner: skip unmatched left rows. For Left/Outer: emit (left_idx, None).
+// 3. For Outer: track which right rows were seen. Append unseen right rows with
+//    sentinel left index `left.shape().0` (producing null in left columns).
+// 4. Build left columns using the left-index list (sentinels become null).
+// 5. For Outer: overlay right-key values onto the key column for right-only rows.
+// 6. Append right columns (excluding the key column, renaming collisions with `_right`).
+//
+// Complexity: O(L + R) for hash-map build/lookup. O(L * M) worst case if every left
+// row matches M right rows (one-to-many join). Memory: proportional to output row count.
+// Emits join output index pairs: all matches for a left row, or a single
+// (left, None) row for Left/Outer joins when there is no match.
+fn emit_match(
+    left_idx: usize,
+    matched: Option<&[usize]>,
+    join_type: JoinType,
+    out_left: &mut Vec<usize>,
+    out_right: &mut Vec<Option<usize>>,
+) {
+    if let Some(ridx_list) = matched {
+        for &ridx in ridx_list {
+            out_left.push(left_idx);
+            out_right.push(Some(ridx));
+        }
+    } else if join_type != JoinType::Inner {
+        out_left.push(left_idx);
+        out_right.push(None);
+    }
+}
+
+fn join_impl(
+    left: &DataFrame,
+    right: &DataFrame,
+    left_on: &str,
+    right_on: &str,
+    join_type: JoinType,
+) -> Result<DataFrame, RusticFramesError> {
+    let right_col = right.select(right_on)?;
+    let right_map = JoinMap::build(right_col)?;
+
+    let left_names = left.column_names();
+    let left_col = left.select(left_on)?;
+
+    let mut out_left_indices: Vec<usize> = Vec::new();
+    let mut out_right_indices: Vec<Option<usize>> = Vec::new();
+
+    // Key extraction happens once per column type, not once per row.
+    if left_col.dtype() == &DataType::Utf8 {
+        let arr = left_col
+            .data()
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .ok_or_else(|| crate::expected_array("StringArray"))?;
+        for i in 0..arr.len() {
+            let matched = if arr.is_valid(i) {
+                right_map.lookup_str(arr.value(i)).map(|v| v.as_slice())
+            } else {
+                None
+            };
+            emit_match(
+                i,
+                matched,
+                join_type,
+                &mut out_left_indices,
+                &mut out_right_indices,
+            );
+        }
+    } else {
+        let keys = numeric_keys(left_col)?;
+        for (i, key) in keys.iter().enumerate() {
+            let matched = key
+                .and_then(|k| right_map.lookup_int(k))
+                .map(|v| v.as_slice());
+            emit_match(
+                i,
+                matched,
+                join_type,
+                &mut out_left_indices,
+                &mut out_right_indices,
+            );
+        }
+    }
+
+    if join_type == JoinType::Outer {
+        let mut seen_right: Vec<bool> = vec![false; right.shape().0];
+        for &o in &out_right_indices {
+            if let Some(idx) = o {
+                seen_right[idx] = true;
+            }
+        }
+        for (j, is_seen) in seen_right.iter().enumerate() {
+            if !is_seen {
+                out_left_indices.push(left.shape().0);
+                out_right_indices.push(Some(j));
+            }
+        }
+    }
+
+    let left_rows = left.shape().0;
+    let mut new_columns: Vec<Series> = Vec::new();
+
+    // Left indices >= left_rows are sentinels for right-only rows (outer join):
+    // they become null slots in the index array, producing nulls in left columns.
+    let opt_left: Vec<Option<usize>> = out_left_indices
+        .iter()
+        .map(|&li| (li < left_rows).then_some(li))
+        .collect();
+    let left_idx_array = opt_indices_to_u32(&opt_left);
+    let right_idx_array = opt_indices_to_u32(&out_right_indices);
+
+    for col in left.columns() {
+        let built = take_rows(col.data().as_ref(), &left_idx_array)?;
+        new_columns.push(Series::new(col.name(), built));
+    }
+
+    // For outer join, overlay right key values onto the left key column
+    // for right-only rows (where left sentinel index is used). The zip
+    // kernel keeps the left value where present and falls back to the
+    // right value otherwise.
+    if join_type == JoinType::Outer {
+        let key_pos = left
+            .columns()
+            .iter()
+            .position(|c| c.name() == left_on)
+            .ok_or_else(|| RusticFramesError::ColumnNotFound(left_on.to_string()))?;
+        let right_key = right.select(right_on)?;
+        let left_taken = new_columns[key_pos].data();
+        let right_taken = take_rows(right_key.data().as_ref(), &right_idx_array)?;
+        let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
+        let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
+        new_columns[key_pos] = Series::new(left_on, overlaid);
+    }
+
+    let mut emitted_right: Vec<String> = Vec::with_capacity(right.columns().len());
+    for col in right.columns() {
+        if col.name() == right_on {
+            continue;
+        }
+        let out_name = right_column_name(&left_names, &emitted_right, col.name());
+        let built = take_rows(col.data().as_ref(), &right_idx_array)?;
+        emitted_right.push(out_name.clone());
+        new_columns.push(Series::new(&out_name, built));
+    }
+
+    DataFrame::new(new_columns)
+}
+
+impl DataFrame {
+    /// Inner join: returns only rows where the join key matches in both DataFrames.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("id", vec![1i32, 2, 3]),
+    ///     Series::from("name", vec!["a", "b", "c"]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("id", vec![1i32, 2]),
+    ///     Series::from("val", vec![10i32, 20]),
+    /// ]).unwrap();
+    /// let joined = left.join_inner(&right, "id", "id").unwrap();
+    /// assert_eq!(joined.shape(), (2, 3));
+    /// ```
+    pub fn join_inner(
+        &self,
+        other: &DataFrame,
+        left_on: &str,
+        right_on: &str,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, other, left_on, right_on, JoinType::Inner)
+    }
+
+    /// Outer join: returns all rows from both DataFrames.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("id", vec![1i32, 2]),
+    ///     Series::from("name", vec!["a", "b"]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("id", vec![2i32, 3]),
+    ///     Series::from("val", vec![20i32, 30]),
+    /// ]).unwrap();
+    /// let joined = left.join_outer(&right, "id", "id").unwrap();
+    /// assert_eq!(joined.shape(), (3, 3));
+    /// ```
+    pub fn join_outer(
+        &self,
+        other: &DataFrame,
+        left_on: &str,
+        right_on: &str,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, other, left_on, right_on, JoinType::Outer)
+    }
+
+    /// Left join: returns all rows from the left DataFrame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("id", vec![1i32, 2, 3]),
+    ///     Series::from("name", vec!["a", "b", "c"]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("id", vec![1i32, 3]),
+    ///     Series::from("val", vec![10i32, 30]),
+    /// ]).unwrap();
+    /// let joined = left.join_left(&right, "id", "id").unwrap();
+    /// assert_eq!(joined.shape(), (3, 3));
+    /// ```
+    pub fn join_left(
+        &self,
+        other: &DataFrame,
+        left_on: &str,
+        right_on: &str,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, other, left_on, right_on, JoinType::Left)
+    }
+}
