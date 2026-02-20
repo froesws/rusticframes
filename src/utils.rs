@@ -45,12 +45,31 @@ pub fn expected_array(expected_type_name: &str) -> crate::error::RusticFramesErr
     crate::error::RusticFramesError::TypeMismatch(format!("Expected {}", expected_type_name))
 }
 
+// Encodes a float value as a totally ordered `u64` key (IEEE 754 total
+// order): negatives map before positives, `-0.0` is normalized to `+0.0`,
+// and every NaN encoding collapses to the canonical NaN so `NaN == NaN` as
+// a key. The mapping is injective for every distinct f64 value.
+fn f64_total_order_key(v: f64) -> u64 {
+    let bits = if v == 0.0 {
+        0u64
+    } else if v.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        v.to_bits()
+    };
+    if bits & (1u64 << 63) == 0 {
+        bits ^ (1u64 << 63)
+    } else {
+        !bits
+    }
+}
+
 // Extracts the values of one primitive array type into `keys` in a single
-// typed pass, converting each value to i64 with `convert`.
+// typed pass, converting each value to a total-order u64 with `convert`.
 fn extract_keys<T>(
     col: &crate::Series,
-    keys: &mut Vec<Option<i64>>,
-    convert: impl Fn(T::Native) -> i64,
+    keys: &mut Vec<Option<u64>>,
+    convert: impl Fn(T::Native) -> u64,
 ) -> Result<(), crate::error::RusticFramesError>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
@@ -70,17 +89,18 @@ where
     Ok(())
 }
 
-/// Extracts a column's values as `Option<i64>` keys in one typed pass.
+/// Extracts a column's values as `Option<u64>` keys in one typed pass.
 ///
 /// Used by join and groupby operations so the dtype dispatch and downcast
-/// happen once per column instead of once per row. Float keys use their raw
-/// IEEE 754 bits reinterpreted as `i64`, which is collision-free: two
-/// distinct float values always produce distinct keys. Negative zero (-0.0)
-/// is normalized to positive zero so `-0.0 == +0.0` in keys. Distinct NaN
-/// encodings remain distinct keys.
+/// happen once per column instead of once per row. All numeric keys are
+/// compared in the `f64` domain: integers, floats, dates, timestamps, and
+/// booleans unify (`Int32 1 == Int64 1 == Float64 1.0 == true`). The mapping
+/// is injective for each distinct f64 value, `-0.0` is normalized to `+0.0`,
+/// and NaN is canonicalized so NaN matches NaN. Values above 2^53 lose
+/// precision when converted to f64 and may merge.
 pub(crate) fn numeric_keys(
     col: &crate::Series,
-) -> Result<Vec<Option<i64>>, crate::error::RusticFramesError> {
+) -> Result<Vec<Option<u64>>, crate::error::RusticFramesError> {
     use arrow::datatypes::{
         DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int32Type, Int64Type,
         TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
@@ -89,40 +109,44 @@ pub(crate) fn numeric_keys(
 
     let mut keys = Vec::with_capacity(col.len());
     match col.dtype() {
-        DataType::Int32 => extract_keys::<Int32Type>(col, &mut keys, |v| v as i64)?,
-        DataType::Int64 => extract_keys::<Int64Type>(col, &mut keys, |v| v)?,
-        DataType::Date32 => extract_keys::<Date32Type>(col, &mut keys, |v| v as i64)?,
-        DataType::Date64 => extract_keys::<Date64Type>(col, &mut keys, |v| v)?,
+        DataType::Int32 => {
+            extract_keys::<Int32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::Int64 => {
+            extract_keys::<Int64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+        }
+        DataType::Date32 => {
+            extract_keys::<Date32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::Date64 => {
+            extract_keys::<Date64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+        }
         DataType::Timestamp(unit, _) => match unit {
             arrow::datatypes::TimeUnit::Second => {
-                extract_keys::<TimestampSecondType>(col, &mut keys, |v| v)?
+                extract_keys::<TimestampSecondType>(col, &mut keys, |v| {
+                    f64_total_order_key(v as f64)
+                })?
             }
             arrow::datatypes::TimeUnit::Millisecond => {
-                extract_keys::<TimestampMillisecondType>(col, &mut keys, |v| v)?
+                extract_keys::<TimestampMillisecondType>(col, &mut keys, |v| {
+                    f64_total_order_key(v as f64)
+                })?
             }
             arrow::datatypes::TimeUnit::Microsecond => {
-                extract_keys::<TimestampMicrosecondType>(col, &mut keys, |v| v)?
+                extract_keys::<TimestampMicrosecondType>(col, &mut keys, |v| {
+                    f64_total_order_key(v as f64)
+                })?
             }
             arrow::datatypes::TimeUnit::Nanosecond => {
-                extract_keys::<TimestampNanosecondType>(col, &mut keys, |v| v)?
+                extract_keys::<TimestampNanosecondType>(col, &mut keys, |v| {
+                    f64_total_order_key(v as f64)
+                })?
             }
         },
-        DataType::Float64 => extract_keys::<Float64Type>(col, &mut keys, |v| {
-            let bits = if v == 0.0 && v.is_sign_negative() {
-                0u64
-            } else {
-                v.to_bits()
-            };
-            bits as i64
-        })?,
-        DataType::Float32 => extract_keys::<Float32Type>(col, &mut keys, |v| {
-            let bits = if v == 0.0 && v.is_sign_negative() {
-                0u32
-            } else {
-                v.to_bits()
-            };
-            u64::from(bits) as i64
-        })?,
+        DataType::Float64 => extract_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?,
+        DataType::Float32 => {
+            extract_keys::<Float32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
         DataType::Boolean => {
             // BooleanArray is not a PrimitiveArray, so it is handled inline.
             let arr = col
@@ -130,7 +154,7 @@ pub(crate) fn numeric_keys(
                 .ok_or_else(|| expected_array("BooleanArray"))?;
             for i in 0..col.len() {
                 keys.push(if arr.is_valid(i) {
-                    Some(arr.value(i) as i64)
+                    Some(f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 }))
                 } else {
                     None
                 });

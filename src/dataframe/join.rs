@@ -3,6 +3,12 @@
 //! Supports inner, left, and outer joins on a single key column per side.
 //! Colliding column names are automatically renamed with a `_right` suffix.
 //!
+//! Both key columns must be strings or both must be numeric; mixing the two
+//! returns a [`RusticFramesError::TypeMismatch`]. Numeric keys are compared
+//! in the `f64` domain (see [`crate::utils::numeric_keys`]), so `Int32 1`,
+//! `Int64 1`, and `Float64 1.0` match each other; NaN matches NaN and values
+//! above 2^53 lose precision.
+//!
 //! # Examples
 //!
 //! ```
@@ -36,18 +42,17 @@ enum JoinType {
     Left,
 }
 
-// Typed join map for key-lookup performance. Numeric keys are converted to i64
-// without allocating a String per row (see `numeric_keys`; float keys are
-// bit-exact and collision-free). String keys fall back to a
-// `HashMap<String, Vec<usize>>`. This is the same dual-HashMap pattern used in
-// `groupby.rs::GroupedDataFrame`.
+// Typed join map for key-lookup performance. Numeric keys are total-order
+// u64 in the f64 domain (see `numeric_keys`) and avoid allocating a String
+// per row. String keys fall back to a `HashMap<String, Vec<usize>>`. This is
+// the same dual-HashMap pattern used in `groupby.rs::GroupedDataFrame`.
 enum JoinMap {
-    Int(HashMap<i64, Vec<usize>>),
+    Int(HashMap<u64, Vec<usize>>),
     Str(HashMap<String, Vec<usize>>),
 }
 
 impl JoinMap {
-    fn lookup_int(&self, key: i64) -> Option<&Vec<usize>> {
+    fn lookup_int(&self, key: u64) -> Option<&Vec<usize>> {
         match self {
             JoinMap::Int(map) => map.get(&key),
             JoinMap::Str(_) => None,
@@ -85,7 +90,7 @@ impl JoinMap {
             ))
         } else {
             let keys = numeric_keys(col)?;
-            let mut map: HashMap<i64, Vec<usize>> = HashMap::with_capacity(len);
+            let mut map: HashMap<u64, Vec<usize>> = HashMap::with_capacity(len);
             for (i, key) in keys.iter().enumerate() {
                 if let Some(k) = key {
                     map.entry(*k).or_default().push(i);
@@ -158,10 +163,22 @@ fn join_impl(
     join_type: JoinType,
 ) -> Result<DataFrame, RusticFramesError> {
     let right_col = right.select(right_on)?;
+    let left_col = left.select(left_on)?;
+
+    // Keys must belong to the same domain: both strings or both numeric.
+    // Mixing Utf8 with numeric keys used to produce a silently empty join.
+    let left_is_str = left_col.dtype() == &DataType::Utf8;
+    let right_is_str = right_col.dtype() == &DataType::Utf8;
+    if left_is_str != right_is_str {
+        return Err(RusticFramesError::TypeMismatch(format!(
+            "join keys must both be strings or both be numeric: left {:?} vs right {:?}",
+            left_col.dtype(),
+            right_col.dtype()
+        )));
+    }
     let right_map = JoinMap::build(right_col)?;
 
     let left_names = left.column_names();
-    let left_col = left.select(left_on)?;
 
     let mut out_left_indices: Vec<usize> = Vec::new();
     let mut out_right_indices: Vec<Option<usize>> = Vec::new();

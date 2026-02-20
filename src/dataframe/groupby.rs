@@ -1,14 +1,14 @@
 //! Group-by operations for `DataFrame`.
 //!
-//! Grouping uses a dual-HashMap strategy: numeric and date key types are
-//! fingerprinted to `i64` for use in an `AHashMap<i64, Vec<usize>>`, while
-//! string keys use `AHashMap<String, Vec<usize>>`. This avoids allocating
-//! a `String` for every row in the common numeric-key case.
+//! Grouping uses a dual-HashMap strategy: numeric key types are converted
+//! to total-order `u64` keys (f64 domain — see [`crate::utils::numeric_keys`])
+//! for use in an `AHashMap<u64, Vec<usize>>`, while string keys use
+//! `AHashMap<String, Vec<usize>>`. This avoids allocating a `String` for
+//! every row in the common numeric-key case.
 //!
-//! Float keys use their IEEE 754 bit patterns as `i64` keys, which is
-//! collision-free: distinct float values never merge into the same group.
-//! Negative zero is normalized to positive zero; distinct NaN encodings
-//! remain distinct keys.
+//! Groups are emitted in deterministic key order (numerically for numeric
+//! keys, lexicographically for strings), and the key column of aggregation
+//! results keeps the original column's data type.
 //!
 //! Aggregations (`sum`, `mean`, `min`, `max`) always return `Float64`
 //! columns, which means `i64` values above 2^53 lose precision.
@@ -163,7 +163,7 @@ impl DataFrame {
         );
         if is_numeric {
             let keys = numeric_keys(group_col)?;
-            let mut groups: HashMap<i64, Vec<usize>> = HashMap::with_capacity(len);
+            let mut groups: HashMap<u64, Vec<usize>> = HashMap::with_capacity(len);
             for (i, key) in keys.iter().enumerate() {
                 if let Some(k) = key {
                     groups.entry(*k).or_default().push(i);
@@ -240,39 +240,41 @@ pub struct GroupedDataFrame {
     dataframe: DataFrame,
     /// Name of the column used as the grouping key.
     group_column: String,
-    /// Groups keyed by i64 (numeric/date types). `None` when grouping by string column.
-    int_groups: Option<HashMap<i64, Vec<usize>>>,
+    /// Groups keyed by total-order u64 (numeric/date types). `None` when
+    /// grouping by string column.
+    int_groups: Option<HashMap<u64, Vec<usize>>>,
     /// Groups keyed by String (Utf8 columns or fallback for untyped keys).
     str_groups: HashMap<String, Vec<usize>>,
 }
 
-// Helper macro: iterate over both group types (`int_groups` and `str_groups`), pushing
-// keys into a `Vec<String>` and executing `$body` for each `(key, indices)` pair.
-// The `$key_body` expression is evaluated in the `int_groups` branch to convert an i64
-// key to a String; in the `str_groups` branch, the key is already a `&String` and is
-// simply cloned.
+// Helper macro: iterates over both group types (`int_groups` and `str_groups`)
+// in deterministic key order (numeric keys ascending, strings lexicographic),
+// pushing the first row index of each group into a `Vec<usize>` and executing
+// `$body` for each `(indices)` group.
 //
 // Parameters:
-//   $self:        the `GroupedDataFrame`
-//   $key_name:    variable name bound to the key in `$body`
-//   $key_body:    expression converting `$key_name` to a String (int branch only)
+//   $self:         the `GroupedDataFrame`
 //   $indices_name: variable name bound to `&Vec<usize>` indices in `$body`
-//   $body:        block executed once per group
+//   $body:         block executed once per group
 macro_rules! for_each_group {
-    ($self:ident, $key_name:ident, $key_body:expr, $indices_name:ident, $body:block) => {{
-        let mut keys = Vec::new();
-        if let Some(ref ig) = $self.int_groups {
-            for ($key_name, $indices_name) in ig {
-                keys.push($key_body);
+    ($self:ident, $indices_name:ident, $body:block) => {{
+        let mut firsts = Vec::with_capacity($self.group_count());
+        if let Some(ig) = &$self.int_groups {
+            let mut entries: Vec<(u64, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
+            entries.sort_unstable_by_key(|(k, _)| *k);
+            for (_, $indices_name) in entries {
+                firsts.push($indices_name[0]);
                 $body
             }
         } else {
-            for ($key_name, $indices_name) in &$self.str_groups {
-                keys.push($key_name.clone());
+            let mut entries: Vec<(&String, &Vec<usize>)> = $self.str_groups.iter().collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (_, $indices_name) in entries {
+                firsts.push($indices_name[0]);
                 $body
             }
         }
-        keys
+        firsts
     }};
 }
 
@@ -283,7 +285,7 @@ macro_rules! group_agg {
         let arr = $agg_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
-        for_each_group!($self, key, key.to_string(), indices, {
+        for_each_group!($self, indices, {
             $out.push($agg_fn(arr, indices));
         })
     }};
@@ -295,6 +297,16 @@ impl GroupedDataFrame {
         self.int_groups
             .as_ref()
             .map_or(self.str_groups.len(), |m| m.len())
+    }
+
+    // Builds the key column of an aggregation result by taking the first row
+    // of each group from the original grouping column, preserving its data
+    // type (and therefore its value formatting).
+    fn key_series(&self, first_indices: &[usize]) -> Result<Series, RusticFramesError> {
+        let col = self.dataframe.select(&self.group_column)?;
+        let idx = crate::utils::indices_to_u32(first_indices);
+        let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
+        Ok(col.with_data(arr))
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
@@ -314,10 +326,10 @@ impl GroupedDataFrame {
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
         let mut counts = Vec::with_capacity(self.group_count());
-        let keys = for_each_group!(self, key, key.to_string(), indices, {
+        let firsts = for_each_group!(self, indices, {
             counts.push(indices.len() as i32);
         });
-        let key_series = Series::from(&self.group_column, keys);
+        let key_series = self.key_series(&firsts)?;
         let count_series = Series::from("count", counts);
         DataFrame::new(vec![key_series, count_series])
     }
@@ -344,7 +356,7 @@ impl GroupedDataFrame {
         let agg_col = self.dataframe.select(column_name)?;
 
         let mut sums: Vec<f64> = Vec::with_capacity(self.group_count());
-        let keys = match agg_col.dtype() {
+        let firsts = match agg_col.dtype() {
             DataType::Int32 => {
                 group_agg!(self, agg_col, arrow::array::Int32Array, sums, group_sum)
             }
@@ -364,7 +376,7 @@ impl GroupedDataFrame {
                 )));
             }
         };
-        let key_series = Series::from(&self.group_column, keys);
+        let key_series = self.key_series(&firsts)?;
         let sum_series = Series::from(&format!("{}_sum", column_name), sums);
         DataFrame::new(vec![key_series, sum_series])
     }
@@ -391,7 +403,7 @@ impl GroupedDataFrame {
         let agg_col = self.dataframe.select(column_name)?;
 
         let mut means: Vec<f64> = Vec::with_capacity(self.group_count());
-        let keys = match agg_col.dtype() {
+        let firsts = match agg_col.dtype() {
             DataType::Int32 => {
                 group_agg!(self, agg_col, arrow::array::Int32Array, means, group_mean)
             }
@@ -411,7 +423,7 @@ impl GroupedDataFrame {
                 )));
             }
         };
-        let key_series = Series::from(&self.group_column, keys);
+        let key_series = self.key_series(&firsts)?;
         let mean_series = Series::from(&format!("{}_mean", column_name), means);
         DataFrame::new(vec![key_series, mean_series])
     }
@@ -437,7 +449,7 @@ impl GroupedDataFrame {
         let agg_col = self.dataframe.select(column_name)?;
 
         let mut mins: Vec<f64> = Vec::with_capacity(self.group_count());
-        let keys = match agg_col.dtype() {
+        let firsts = match agg_col.dtype() {
             DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, mins, group_min),
             DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, mins, group_min),
             DataType::Float32 => {
@@ -468,7 +480,7 @@ impl GroupedDataFrame {
                 )));
             }
         };
-        let key_series = Series::from(&self.group_column, keys);
+        let key_series = self.key_series(&firsts)?;
         let min_series = Series::from(&format!("{}_min", column_name), mins);
         DataFrame::new(vec![key_series, min_series])
     }
@@ -494,7 +506,7 @@ impl GroupedDataFrame {
         let agg_col = self.dataframe.select(column_name)?;
 
         let mut maxs: Vec<f64> = Vec::with_capacity(self.group_count());
-        let keys = match agg_col.dtype() {
+        let firsts = match agg_col.dtype() {
             DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, maxs, group_max),
             DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, maxs, group_max),
             DataType::Float32 => {
@@ -525,7 +537,7 @@ impl GroupedDataFrame {
                 )));
             }
         };
-        let key_series = Series::from(&self.group_column, keys);
+        let key_series = self.key_series(&firsts)?;
         let max_series = Series::from(&format!("{}_max", column_name), maxs);
         DataFrame::new(vec![key_series, max_series])
     }

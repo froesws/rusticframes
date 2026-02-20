@@ -873,6 +873,67 @@ fn test_groupby_float_distinct_values_not_merged() {
     assert_eq!(counts.shape().0, 2);
 }
 
+#[test]
+fn test_groupby_float_key_column_keeps_type() {
+    let key = Series::from("k", vec![1.5f64, 2.0, 1.5]);
+    let val = Series::from("v", vec![10i32, 20, 30]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let counts = df.group_by("k").unwrap().count().unwrap();
+    // The key column keeps the original Float64 dtype, so values render as
+    // numbers instead of raw bit patterns.
+    assert_eq!(sorted_rows(&counts), vec![vec!["1.5", "2"], vec!["2", "1"]]);
+}
+
+#[test]
+fn test_groupby_date32_key_column_keeps_type() {
+    let key = Series::from_date32("d", vec![19701, 19702, 19701]);
+    let val = Series::from("v", vec![10i32, 20, 30]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let counts = df.group_by("d").unwrap().count().unwrap();
+    assert_eq!(
+        sorted_rows(&counts),
+        vec![vec!["2023-12-10", "2"], vec!["2023-12-11", "1"]]
+    );
+}
+
+#[test]
+fn test_groupby_deterministic_key_order() {
+    let key = Series::from("k", vec!["b", "a", "c", "a"]);
+    let val = Series::from("v", vec![1i32, 2, 3, 4]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let counts = df.group_by("k").unwrap().count().unwrap();
+    let keys: Vec<String> = (0..counts.shape().0)
+        .map(|i| counts.row(i).unwrap()[0].clone())
+        .collect();
+    assert_eq!(keys, vec!["a", "b", "c"]);
+}
+
+#[test]
+fn test_join_utf8_numeric_key_domain_error() {
+    let left = DataFrame::new(vec![Series::from("k", vec!["a", "b"])]).unwrap();
+    let right = DataFrame::new(vec![Series::from("k", vec![1i32, 2])]).unwrap();
+    let err = left.join_inner(&right, "k", "k").unwrap_err();
+    assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+}
+
+#[test]
+fn test_join_cross_numeric_domain_unified() {
+    // Int32 and Float64 keys compare in the f64 domain: 1 == 1.0.
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 2]),
+        Series::from("lv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0f64, 3.0]),
+        Series::from("rv", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap(), vec!["1", "10", "100"]);
+}
+
 // --- GROUP J: Sort with Int64 and Float32 ---
 
 #[test]
