@@ -1288,6 +1288,41 @@ fn test_series_display_short() {
     assert!(out.contains("DataType: Int32"));
 }
 
+#[test]
+fn test_min_max_nan_position_independent() {
+    // A leading NaN used to poison min/max because every comparison with
+    // NaN is false. NaN is now ignored regardless of position.
+    let s = Series::from("x", vec![f64::NAN, 1.0, 2.0]);
+    assert_eq!(s.min().unwrap(), Some(1.0));
+    assert_eq!(s.max().unwrap(), Some(2.0));
+
+    let s = Series::from("x", vec![1.0, 2.0, f64::NAN]);
+    assert_eq!(s.min().unwrap(), Some(1.0));
+    assert_eq!(s.max().unwrap(), Some(2.0));
+}
+
+#[test]
+fn test_min_max_all_nan_returns_none() {
+    let s = Series::from("x", vec![f64::NAN, f64::NAN]);
+    assert_eq!(s.min().unwrap(), None);
+    assert_eq!(s.max().unwrap(), None);
+}
+
+#[test]
+fn test_min_max_int64_above_2pow53() {
+    // Values above 2^53 must be compared natively, not through f64.
+    let s = Series::from(
+        "x",
+        vec![
+            9_007_199_254_740_992i64,
+            9_007_199_254_740_994,
+            9_007_199_254_740_993,
+        ],
+    );
+    assert_eq!(s.min().unwrap(), Some(9_007_199_254_740_992.0));
+    assert_eq!(s.max().unwrap(), Some(9_007_199_254_740_994.0));
+}
+
 // --- GROUP E: try_into_date32 format errors ---
 
 #[test]

@@ -87,8 +87,8 @@ where
     }
 }
 
-// Minimum of the values at `indices`, skipping nulls. Returns NaN for an
-// empty (or all-null) group.
+// Minimum of the values at `indices`, skipping nulls and NaN values.
+// Returns NaN for an empty (or all-null/all-NaN) group.
 fn group_min<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
 where
     T: ArrowPrimitiveType,
@@ -99,6 +99,9 @@ where
     for &idx in indices {
         if arr.is_valid(idx) {
             let v = arr.value(idx).to_f64();
+            if v.is_nan() {
+                continue;
+            }
             if v < val {
                 val = v;
             }
@@ -108,8 +111,8 @@ where
     if has_valid { val } else { f64::NAN }
 }
 
-// Maximum of the values at `indices`, skipping nulls. Returns NaN for an
-// empty (or all-null) group.
+// Maximum of the values at `indices`, skipping nulls and NaN values.
+// Returns NaN for an empty (or all-null/all-NaN) group.
 fn group_max<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
 where
     T: ArrowPrimitiveType,
@@ -120,6 +123,9 @@ where
     for &idx in indices {
         if arr.is_valid(idx) {
             let v = arr.value(idx).to_f64();
+            if v.is_nan() {
+                continue;
+            }
             if v > val {
                 val = v;
             }

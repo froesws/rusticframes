@@ -55,33 +55,52 @@ macro_rules! sum_f64_body {
 }
 
 macro_rules! minmax_body {
-    ($slf:expr, $array_ty:ty, $cmp:tt) => {{
+    ($slf:expr, $array_ty:ty, $cmp:tt, $is_nan:expr) => {{
         let arr = $slf
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
-        // The `$cmp` token tree receives `<` (min) or `>` (max) as a Rust
-        // operator, avoiding trait-object dispatch at runtime.
-        if arr.null_count() == 0 && arr.len() > 0 {
-            // Fast path: no nulls, use iterator fold over contiguous values
-            let first = arr.values()[0] as f64;
-            let best = arr.values().iter().skip(1).fold(first, |m, &v| {
-                let val = v as f64;
-                if val $cmp m { val } else { m }
-            });
-            Ok(Some(best))
+        // Compare in the native type (a per-element f64 cast would merge
+        // distinct i64 values above 2^53) and skip NaN values, so the
+        // result does not depend on row order. The `$cmp` token tree
+        // receives `<` (min) or `>` (max) as a Rust operator.
+        let mut best = None;
+        if arr.null_count() == 0 {
+            for &v in arr.values() {
+                if $is_nan(v) {
+                    continue;
+                }
+                best = Some(match best {
+                    None => v,
+                    Some(m) => {
+                        if v $cmp m {
+                            v
+                        } else {
+                            m
+                        }
+                    }
+                });
+            }
         } else {
-            let mut opt: Option<f64> = None;
             for i in 0..arr.len() {
                 if arr.is_valid(i) {
-                    let val = arr.value(i) as f64;
-                    opt = Some(match opt {
-                        None => val,
-                        Some(m) => { if val $cmp m { val } else { m } }
+                    let v = arr.value(i);
+                    if $is_nan(v) {
+                        continue;
+                    }
+                    best = Some(match best {
+                        None => v,
+                        Some(m) => {
+                            if v $cmp m {
+                                v
+                            } else {
+                                m
+                            }
+                        }
                     });
                 }
             }
-            Ok(opt)
         }
+        Ok(best.map(|b| b as f64))
     }};
 }
 
@@ -146,8 +165,8 @@ impl Series {
         }
     }
 
-    /// Minimum non-null value. Returns `None` if all values are null
-    /// or the `Series` is empty.
+    /// Minimum non-null value. NaN values are ignored. Returns `None` if
+    /// all values are null or the `Series` is empty.
     ///
     /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
     /// `Date64`, and `Timestamp(Millisecond)` columns.
@@ -163,14 +182,18 @@ impl Series {
     /// ```
     pub fn min(&self) -> Result<Option<f64>, RusticFramesError> {
         match self.dtype() {
-            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, <),
-            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, <),
-            DataType::Float32 => minmax_body!(self, arrow::array::Float32Array, <),
-            DataType::Float64 => minmax_body!(self, arrow::array::Float64Array, <),
-            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, <),
-            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, <),
+            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, <, |_: i32| false),
+            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, <, |_: i64| false),
+            DataType::Float32 => {
+                minmax_body!(self, arrow::array::Float32Array, <, |v: f32| v.is_nan())
+            }
+            DataType::Float64 => {
+                minmax_body!(self, arrow::array::Float64Array, <, |v: f64| v.is_nan())
+            }
+            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, <, |_: i32| false),
+            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, <, |_: i64| false),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, <)
+                minmax_body!(self, arrow::array::TimestampMillisecondArray, <, |_: i64| false)
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "min() not supported for {:?}",
@@ -179,8 +202,8 @@ impl Series {
         }
     }
 
-    /// Maximum non-null value. Returns `None` if all values are null
-    /// or the `Series` is empty.
+    /// Maximum non-null value. NaN values are ignored. Returns `None` if
+    /// all values are null or the `Series` is empty.
     ///
     /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
     /// `Date64`, and `Timestamp(Millisecond)` columns.
@@ -196,14 +219,18 @@ impl Series {
     /// ```
     pub fn max(&self) -> Result<Option<f64>, RusticFramesError> {
         match self.dtype() {
-            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, >),
-            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, >),
-            DataType::Float32 => minmax_body!(self, arrow::array::Float32Array, >),
-            DataType::Float64 => minmax_body!(self, arrow::array::Float64Array, >),
-            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, >),
-            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, >),
+            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, >, |_: i32| false),
+            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, >, |_: i64| false),
+            DataType::Float32 => {
+                minmax_body!(self, arrow::array::Float32Array, >, |v: f32| v.is_nan())
+            }
+            DataType::Float64 => {
+                minmax_body!(self, arrow::array::Float64Array, >, |v: f64| v.is_nan())
+            }
+            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, >, |_: i32| false),
+            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, >, |_: i64| false),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, >)
+                minmax_body!(self, arrow::array::TimestampMillisecondArray, >, |_: i64| false)
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "max() not supported for {:?}",

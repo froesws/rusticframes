@@ -1638,6 +1638,20 @@ fn test_groupby_min_max_timestamp_ms() {
 }
 
 #[test]
+fn test_groupby_min_max_all_nan_group_returns_nan() {
+    // A group containing only NaN values used to return +/- infinity
+    // from the min/max sentinels; it now returns NaN like an empty group.
+    let key = Series::from("k", vec!["a", "a", "b"]);
+    let val = Series::from("v", vec![f64::NAN, f64::NAN, 1.0]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let grouped = df.group_by("k").unwrap();
+    let mins = grouped.min("v").unwrap();
+    let maxs = grouped.max("v").unwrap();
+    assert_eq!(sorted_rows(&mins), vec![vec!["a", "NaN"], vec!["b", "1"]]);
+    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "NaN"], vec!["b", "1"]]);
+}
+
+#[test]
 fn test_groupby_numeric_null_keys_skipped() {
     let key = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let val = Series::from("v", vec![10i32, 20, 30]);
