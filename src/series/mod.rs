@@ -766,7 +766,8 @@ impl std::fmt::Display for Series {
                 )?;
             }
         } else {
-            for (i, item) in values_to_display.iter().enumerate().take(HEAD) {
+            // All rows fit: render every row without truncation.
+            for (i, item) in values_to_display.iter().enumerate() {
                 writeln!(f, "│ {:>index_width$} │ {:<data_width$} │", i, item)?;
             }
         }

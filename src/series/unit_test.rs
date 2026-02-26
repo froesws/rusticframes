@@ -1289,6 +1289,17 @@ fn test_series_display_short() {
 }
 
 #[test]
+fn test_series_display_between_head_and_tail() {
+    // Regression: a Series with 6-10 rows used to render only the first
+    // five rows with no ellipsis. All rows must be shown.
+    let s = Series::from("x", (0..7).collect::<Vec<i32>>());
+    let out = format!("{}", s);
+    assert!(!out.contains("..."));
+    assert!(out.contains("0"));
+    assert!(out.contains("6"));
+}
+
+#[test]
 fn test_min_max_nan_position_independent() {
     // A leading NaN used to poison min/max because every comparison with
     // NaN is false. NaN is now ignored regardless of position.
