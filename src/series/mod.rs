@@ -112,29 +112,36 @@ impl PartialEq for Series {
 /// 4. Compute day-of-year and convert to month/day via `(5 * doy + 2) / 153`.
 ///
 /// See: <https://howardhinnant.github.io/date_algorithms.html>
-pub(crate) fn epoch_days_to_ymd(epoch_days: i64) -> (i32, u32, u32) {
-    let z = epoch_days + 719468i64;
+pub(crate) fn epoch_days_to_ymd(epoch_days: i64) -> (i64, u32, u32) {
+    let z = epoch_days + 719_468i64;
     let era = if z >= 0 {
-        z / 146097
+        z / 146_097
     } else {
-        (z - 146096) / 146097
+        (z - 146_096) / 146_097
     };
-    let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    (y as i32, m, d)
+    (y, m, d)
 }
 
 /// Converts (year, month, day) back to days since Unix epoch.
 /// Inverse of `epoch_days_to_ymd`. Uses a March-based year internally:
 /// months Jan–Feb are treated as month 13–14 of the previous year,
 /// so leap-day falls at the end of the year.
-pub(crate) fn ymd_to_epoch_days(year: i64, month: u32, day: u32) -> i32 {
+///
+/// Returns a [`RusticFramesError::TypeMismatch`] when the date does not fit
+/// in the `Date32` domain (i32 epoch days).
+pub(crate) fn ymd_to_epoch_days(
+    year: i64,
+    month: u32,
+    day: u32,
+) -> Result<i32, crate::error::RusticFramesError> {
     let (era, yoe): (i64, i64) = if month > 2 {
         (year.div_euclid(400), year.rem_euclid(400))
     } else {
@@ -151,15 +158,34 @@ pub(crate) fn ymd_to_epoch_days(year: i64, month: u32, day: u32) -> i32 {
             + day as i64
             - 1;
     let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days: i64 = era * 146097 + doe - 719468;
-    days as i32
+    let days: i64 = era * 146_097 + doe - 719_468;
+    i32::try_from(days).map_err(|_| {
+        crate::error::RusticFramesError::TypeMismatch(format!(
+            "date {}-{:02}-{:02} is out of range for Date32",
+            year, month, day
+        ))
+    })
+}
+
+/// Returns the number of days in the given month (1-12) for the given year,
+/// accounting for leap years.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => 31, // unreachable: callers validate the month first
+    }
 }
 
 // Formats a date/time value by replacing the tokens of a format string in a
 // single pass. Tokens are fixed-width ASCII, so the format is scanned once
 // and each field is written directly into one output buffer (the previous
 // chained .replace() approach allocated a new String per token).
-fn format_date(ymd: (i32, u32, u32), ms_of_day: u32, fmt: &str) -> String {
+fn format_date(ymd: (i64, u32, u32), ms_of_day: u32, fmt: &str) -> String {
     use std::fmt::Write;
 
     let (y, m, d) = ymd;
@@ -562,8 +588,14 @@ impl Series {
                     day, s
                 )));
             }
+            if day > days_in_month(year, month) {
+                return Err(RusticFramesError::TypeMismatch(format!(
+                    "day {} is not valid for month {} of year {} in '{}'",
+                    day, month, year, s
+                )));
+            }
 
-            let epoch_days = ymd_to_epoch_days(year as i64, month, day);
+            let epoch_days = ymd_to_epoch_days(year as i64, month, day)?;
             builder.append_value(epoch_days);
         }
         Ok(Series::new(

@@ -982,6 +982,22 @@ fn test_try_into_date32_invalid_month_day_rejected() {
     assert!(result.is_err());
 }
 
+#[test]
+fn test_try_into_date32_impossible_dates_rejected() {
+    // Feb 31 used to roll over silently to March 3.
+    let strings = Series::from("dates", vec!["2023-02-31", "2023-04-31"]);
+    let result = strings.try_into_date32("YYYY-MM-DD");
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_try_into_date32_leap_day_accepted() {
+    let strings = Series::from("dates", vec!["2024-02-29", "2023-02-28"]);
+    let dates = strings.try_into_date32("YYYY-MM-DD").unwrap();
+    assert_eq!(dates.value_at(0).unwrap(), "2024-02-29");
+    assert_eq!(dates.value_at(1).unwrap(), "2023-02-28");
+}
+
 // ============================================================================
 // PRE-1970 DATE REGRESSION TESTS (rem_euclid bug fix)
 // ============================================================================
