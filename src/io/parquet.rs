@@ -25,6 +25,12 @@ use std::io::BufWriter;
 pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
     let file = File::open(path)?;
 
+    if file.metadata()?.len() == 0 {
+        return Err(RusticFramesError::InvalidSchema(
+            "file is empty".to_string(),
+        ));
+    }
+
     let builder = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?;
 
@@ -121,5 +127,13 @@ mod tests {
     fn parquet_missing_file_errors() {
         let err = read_parquet("/nonexistent/definitely_missing_rusticframes.parquet").unwrap_err();
         assert!(matches!(err, RusticFramesError::IoError(_)));
+    }
+
+    #[test]
+    fn parquet_empty_file_errors() {
+        let file = TempFile::new("empty_file", "parquet");
+        std::fs::write(&file.path, b"").unwrap();
+        let err = read_parquet(file.path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, RusticFramesError::InvalidSchema(_)));
     }
 }

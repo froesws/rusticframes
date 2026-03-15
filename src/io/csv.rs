@@ -30,6 +30,12 @@ use std::sync::Arc;
 pub fn read_csv(path: &str) -> Result<DataFrame, RusticFramesError> {
     let mut file = File::open(path)?;
 
+    if file.metadata()?.len() == 0 {
+        return Err(RusticFramesError::InvalidSchema(
+            "file is empty".to_string(),
+        ));
+    }
+
     let (schema, records) = arrow::csv::reader::Format::default()
         .with_header(true)
         .infer_schema(&mut file, None)
@@ -142,5 +148,15 @@ mod tests {
     fn csv_missing_file_errors() {
         let err = read_csv("/nonexistent/definitely_missing_rusticframes.csv").unwrap_err();
         assert!(matches!(err, RusticFramesError::IoError(_)));
+    }
+
+    #[test]
+    fn csv_empty_file_errors() {
+        // A zero-byte file is not a schema mismatch; it should be rejected
+        // with a clear message before type inference runs.
+        let file = TempFile::new("empty_file", "csv");
+        std::fs::write(&file.path, b"").unwrap();
+        let err = read_csv(file.path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, RusticFramesError::InvalidSchema(_)));
     }
 }
