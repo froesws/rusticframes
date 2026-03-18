@@ -287,6 +287,16 @@ impl Series {
         }
     }
 
+    /// Rebuilds this `Series` with a new name and array, preserving any
+    /// custom date format.
+    pub(crate) fn derived(&self, name: impl Into<String>, data: ArrayRef) -> Self {
+        Series {
+            name: name.into(),
+            data,
+            date_format: self.date_format.clone(),
+        }
+    }
+
     /// Creates a `Series` from a `Vec<T>` and a column name.
     ///
     /// Convenience constructor using the [`IntoSeries`] trait. Supports all

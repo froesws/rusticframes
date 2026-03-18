@@ -249,7 +249,7 @@ fn join_impl(
 
     for col in left.columns() {
         let built = take_rows(col.data().as_ref(), &left_idx_array)?;
-        new_columns.push(Series::new(col.name(), built));
+        new_columns.push(col.with_data(built));
     }
 
     // For outer join, overlay right key values onto the left key column
@@ -267,7 +267,7 @@ fn join_impl(
         let right_taken = take_rows(right_key.data().as_ref(), &right_idx_array)?;
         let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
         let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
-        new_columns[key_pos] = Series::new(left_on, overlaid);
+        new_columns[key_pos] = new_columns[key_pos].derived(left_on, overlaid);
     }
 
     let mut emitted_right: Vec<String> = Vec::with_capacity(right.columns().len());
@@ -278,7 +278,7 @@ fn join_impl(
         let out_name = right_column_name(&left_names, &emitted_right, col.name());
         let built = take_rows(col.data().as_ref(), &right_idx_array)?;
         emitted_right.push(out_name.clone());
-        new_columns.push(Series::new(&out_name, built));
+        new_columns.push(col.derived(&out_name, built));
     }
 
     DataFrame::new(new_columns)

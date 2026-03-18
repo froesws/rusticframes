@@ -4,7 +4,7 @@
 //! while preserving row cohesion — every value in a row stays
 //! with its original row-mates.
 
-use crate::{DataFrame, RusticFramesError, Series};
+use crate::{DataFrame, RusticFramesError};
 use rand::Rng;
 
 impl DataFrame {
@@ -46,7 +46,7 @@ impl DataFrame {
         let mut shuffled_columns = Vec::with_capacity(self.columns.len());
         for series in &self.columns {
             let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
-            shuffled_columns.push(Series::new(series.name(), built));
+            shuffled_columns.push(series.with_data(built));
         }
 
         DataFrame::new(shuffled_columns)

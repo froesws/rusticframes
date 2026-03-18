@@ -1620,6 +1620,17 @@ fn test_groupby_max_date64() {
 }
 
 #[test]
+fn test_rename_column_preserves_date_format() {
+    let d = Series::from_date32("d", vec![19701]).with_date_format("DD/MM/YYYY");
+    let df = DataFrame::new(vec![d]).unwrap();
+    let renamed = df.rename_column("d", "created").unwrap();
+    assert_eq!(
+        renamed.select("created").unwrap().value_at(0).unwrap(),
+        "10/12/2023"
+    );
+}
+
+#[test]
 fn test_groupby_min_max_timestamp_ms() {
     let key = Series::from("k", vec!["a", "a", "b"]);
     let ts = Series::from_timestamp_ms("ts", vec![2000, 1000, 3000]);

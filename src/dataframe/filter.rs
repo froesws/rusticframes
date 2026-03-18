@@ -39,7 +39,7 @@ impl DataFrame {
         let mut filtered_columns = Vec::with_capacity(self.columns.len());
         for series in &self.columns {
             let built = take_rows(series.data().as_ref(), &index_array)?;
-            filtered_columns.push(Series::new(series.name(), built));
+            filtered_columns.push(series.with_data(built));
         }
 
         DataFrame::new(filtered_columns)

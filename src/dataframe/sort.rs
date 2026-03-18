@@ -1,7 +1,7 @@
 //! Column-based sorting for `DataFrame`.
 
 use crate::expected_array;
-use crate::{DataFrame, RusticFramesError, Series};
+use crate::{DataFrame, RusticFramesError};
 use arrow::array::Array;
 use std::cmp::Ordering;
 
@@ -223,7 +223,7 @@ impl DataFrame {
         let mut sorted_columns = Vec::with_capacity(self.columns.len());
         for series in &self.columns {
             let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
-            sorted_columns.push(Series::new(series.name(), built));
+            sorted_columns.push(series.with_data(built));
         }
 
         DataFrame::new(sorted_columns)

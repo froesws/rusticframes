@@ -498,6 +498,31 @@ fn test_date32_custom_format() {
 }
 
 #[test]
+fn test_date_format_survives_derived_series() {
+    let dates = Series::from_date32("d", vec![19701, 19702, 19703]).with_date_format("DD/MM/YYYY");
+
+    let sliced = dates.slice(0, 2).unwrap();
+    assert_eq!(sliced.value_at(0).unwrap(), "10/12/2023");
+    assert_eq!(sliced.value_at(1).unwrap(), "11/12/2023");
+
+    let nulled = Series::new(
+        "d",
+        std::sync::Arc::new(arrow::array::Date32Array::from(vec![
+            Some(19701i32),
+            None,
+            Some(19702),
+        ])),
+    )
+    .with_date_format("DD/MM/YYYY");
+    let cleaned = nulled.drop_null().unwrap();
+    assert_eq!(cleaned.value_at(1).unwrap(), "11/12/2023");
+
+    let filler = Series::from_date32("f", vec![19710, 19711, 19712]);
+    let filled = nulled.fill_null(&filler).unwrap();
+    assert_eq!(filled.value_at(1).unwrap(), "20/12/2023");
+}
+
+#[test]
 fn test_date64_construction_and_display() {
     // 2023-12-10 12:34:56 in ms after epoch
     let ms = 1702211696000i64;

@@ -69,7 +69,7 @@ impl Series {
         // fill value; otherwise keep the original value.
         let mask = arrow::compute::is_null(self.data.as_ref())?;
         let filled = arrow::compute::kernels::zip::zip(&mask, &fill_value.data, &self.data)?;
-        Ok(Series::new(format!("{}_filled", self.name()), filled))
+        Ok(self.derived(format!("{}_filled", self.name()), filled))
     }
 
     /// Removes all null values, returning a shorter `Series`.
@@ -89,7 +89,7 @@ impl Series {
     pub fn drop_null(&self) -> Result<Series, RusticFramesError> {
         let mask = arrow::compute::is_not_null(self.data.as_ref())?;
         let filtered = arrow::compute::filter(self.data.as_ref(), &mask)?;
-        Ok(Series::new(format!("{}_no_null", self.name()), filtered))
+        Ok(self.derived(format!("{}_no_null", self.name()), filtered))
     }
 
     /// Returns the value at `index` as a `String`.
@@ -139,7 +139,7 @@ impl Series {
             ));
         }
         let sliced = self.data.slice(offset, length);
-        Ok(Series::new(format!("{}_slice", self.name()), sliced))
+        Ok(self.derived(format!("{}_slice", self.name()), sliced))
     }
 
     /// Returns `true` if the `Series` holds numeric data (integer or float).

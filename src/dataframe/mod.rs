@@ -321,7 +321,7 @@ impl DataFrame {
             .iter()
             .map(|s| {
                 if s.name() == old_name {
-                    Series::new(new_name, s.data().clone())
+                    s.derived(new_name, s.data().clone())
                 } else {
                     s.clone()
                 }
