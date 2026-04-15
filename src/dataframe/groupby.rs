@@ -470,15 +470,36 @@ impl GroupedDataFrame {
             DataType::Date64 => {
                 group_agg!(self, agg_col, arrow::array::Date64Array, mins, group_min)
             }
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                group_agg!(
+            DataType::Timestamp(unit, _) => match unit {
+                arrow::datatypes::TimeUnit::Second => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampSecondArray,
+                    mins,
+                    group_min
+                ),
+                arrow::datatypes::TimeUnit::Millisecond => group_agg!(
                     self,
                     agg_col,
                     arrow::array::TimestampMillisecondArray,
                     mins,
                     group_min
-                )
-            }
+                ),
+                arrow::datatypes::TimeUnit::Microsecond => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampMicrosecondArray,
+                    mins,
+                    group_min
+                ),
+                arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampNanosecondArray,
+                    mins,
+                    group_min
+                ),
+            },
             _ => {
                 return Err(RusticFramesError::OperationNotSupported(format!(
                     "min() not supported for {:?}",
@@ -527,15 +548,36 @@ impl GroupedDataFrame {
             DataType::Date64 => {
                 group_agg!(self, agg_col, arrow::array::Date64Array, maxs, group_max)
             }
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                group_agg!(
+            DataType::Timestamp(unit, _) => match unit {
+                arrow::datatypes::TimeUnit::Second => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampSecondArray,
+                    maxs,
+                    group_max
+                ),
+                arrow::datatypes::TimeUnit::Millisecond => group_agg!(
                     self,
                     agg_col,
                     arrow::array::TimestampMillisecondArray,
                     maxs,
                     group_max
-                )
-            }
+                ),
+                arrow::datatypes::TimeUnit::Microsecond => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampMicrosecondArray,
+                    maxs,
+                    group_max
+                ),
+                arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
+                    self,
+                    agg_col,
+                    arrow::array::TimestampNanosecondArray,
+                    maxs,
+                    group_max
+                ),
+            },
             _ => {
                 return Err(RusticFramesError::OperationNotSupported(format!(
                     "max() not supported for {:?}",

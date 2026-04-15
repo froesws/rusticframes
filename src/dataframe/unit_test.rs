@@ -1631,6 +1631,23 @@ fn test_rename_column_preserves_date_format() {
 }
 
 #[test]
+fn test_groupby_min_max_timestamp_second() {
+    let key = Series::from("k", vec!["a", "a", "b"]);
+    let ts = Series::new(
+        "ts",
+        std::sync::Arc::new(arrow::array::TimestampSecondArray::from(vec![
+            20i64, 10, 30,
+        ])),
+    );
+    let df = DataFrame::new(vec![key, ts]).unwrap();
+    let grouped = df.group_by("k").unwrap();
+    let mins = grouped.min("ts").unwrap();
+    assert_eq!(sorted_rows(&mins), vec![vec!["a", "10"], vec!["b", "30"]]);
+    let maxs = grouped.max("ts").unwrap();
+    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "20"], vec!["b", "30"]]);
+}
+
+#[test]
 fn test_groupby_min_max_timestamp_ms() {
     let key = Series::from("k", vec!["a", "a", "b"]);
     let ts = Series::from_timestamp_ms("ts", vec![2000, 1000, 3000]);
