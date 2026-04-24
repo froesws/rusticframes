@@ -226,15 +226,16 @@ fn format_date(ymd: (i64, u32, u32), ms_of_day: u32, fmt: &str) -> String {
     out
 }
 
-/// Format a milliseconds-since-epoch value from a Date64 or Timestamp array.
+/// Format a millisecond value produced by `$to_ms` from a Date64 or
+/// Timestamp array.
 macro_rules! format_ms_body {
-    ($index:expr, $data:expr, $date_format:expr, $array_ty:ty) => {{
+    ($index:expr, $data:expr, $date_format:expr, $array_ty:ty, $to_ms:expr) => {{
         let arr = $data.as_any().downcast_ref::<$array_ty>().expect(concat!(
             "format_ms_body: ",
             stringify!($array_ty),
             " dtype mismatch"
         ));
-        let ms = arr.value($index);
+        let ms = $to_ms(arr.value($index));
         let days = ms.div_euclid(86_400_000);
         let ms_of_day = ms.rem_euclid(86_400_000) as u32;
         let ymd = epoch_days_to_ymd(days);
@@ -625,8 +626,22 @@ impl Series {
         }
 
         match self.dtype() {
+            DataType::Int8 => simple_value_string!(self, index, arrow::array::Int8Array, "Int8"),
+            DataType::Int16 => {
+                simple_value_string!(self, index, arrow::array::Int16Array, "Int16")
+            }
             DataType::Int32 => simple_value_string!(self, index, arrow::array::Int32Array, "Int32"),
             DataType::Int64 => simple_value_string!(self, index, arrow::array::Int64Array, "Int64"),
+            DataType::UInt8 => simple_value_string!(self, index, arrow::array::UInt8Array, "UInt8"),
+            DataType::UInt16 => {
+                simple_value_string!(self, index, arrow::array::UInt16Array, "UInt16")
+            }
+            DataType::UInt32 => {
+                simple_value_string!(self, index, arrow::array::UInt32Array, "UInt32")
+            }
+            DataType::UInt64 => {
+                simple_value_string!(self, index, arrow::array::UInt64Array, "UInt64")
+            }
             DataType::Float32 => {
                 simple_value_string!(self, index, arrow::array::Float32Array, "Float32")
             }
@@ -658,16 +673,39 @@ impl Series {
                 index,
                 &self.data,
                 &self.date_format,
-                arrow::array::Date64Array
+                arrow::array::Date64Array,
+                |v: i64| v
             ),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                format_ms_body!(
+            DataType::Timestamp(unit, None) => match unit {
+                arrow::datatypes::TimeUnit::Second => format_ms_body!(
                     index,
                     &self.data,
                     &self.date_format,
-                    arrow::array::TimestampMillisecondArray
-                )
-            }
+                    arrow::array::TimestampSecondArray,
+                    |v: i64| v.saturating_mul(1000)
+                ),
+                arrow::datatypes::TimeUnit::Millisecond => format_ms_body!(
+                    index,
+                    &self.data,
+                    &self.date_format,
+                    arrow::array::TimestampMillisecondArray,
+                    |v: i64| v
+                ),
+                arrow::datatypes::TimeUnit::Microsecond => format_ms_body!(
+                    index,
+                    &self.data,
+                    &self.date_format,
+                    arrow::array::TimestampMicrosecondArray,
+                    |v: i64| v.div_euclid(1000)
+                ),
+                arrow::datatypes::TimeUnit::Nanosecond => format_ms_body!(
+                    index,
+                    &self.data,
+                    &self.date_format,
+                    arrow::array::TimestampNanosecondArray,
+                    |v: i64| v.div_euclid(1_000_000)
+                ),
+            },
             other_type => format!("Unsupported type: {:?}", other_type),
         }
     }

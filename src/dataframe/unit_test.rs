@@ -1690,6 +1690,26 @@ fn test_groupby_numeric_null_keys_skipped() {
 }
 
 #[test]
+fn test_groupby_uint64_key_keeps_type() {
+    let key = Series::from("k", vec![1u64, 2, 1]);
+    let val = Series::from("v", vec![10i32, 20, 30]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let counts = df.group_by("k").unwrap().count().unwrap();
+    assert_eq!(sorted_rows(&counts), vec![vec!["1", "2"], vec!["2", "1"]]);
+}
+
+#[test]
+fn test_groupby_unsupported_dtype_errors() {
+    let key = Series::new(
+        "k",
+        std::sync::Arc::new(arrow::array::LargeStringArray::from(vec!["a", "b"])),
+    );
+    let df = DataFrame::new(vec![key]).unwrap();
+    let err = df.group_by("k").unwrap_err();
+    assert!(matches!(err, RusticFramesError::OperationNotSupported(_)));
+}
+
+#[test]
 fn test_has_column() {
     let df = create_test_dataframe();
     assert!(df.has_column("col A"));

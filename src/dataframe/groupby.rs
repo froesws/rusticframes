@@ -158,8 +158,14 @@ impl DataFrame {
         let len = group_col.len();
         let is_numeric = matches!(
             group_col.dtype(),
-            DataType::Int32
+            DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
                 | DataType::Int64
+                | DataType::UInt8
+                | DataType::UInt16
+                | DataType::UInt32
+                | DataType::UInt64
                 | DataType::Date32
                 | DataType::Date64
                 | DataType::Timestamp(_, _)
@@ -205,20 +211,11 @@ impl DataFrame {
                 str_groups,
             })
         } else {
-            let mut groups: HashMap<String, Vec<usize>> = HashMap::with_capacity(len);
-            for i in 0..len {
-                if group_col.data().is_null(i) {
-                    continue;
-                }
-                let key = group_col.value_to_string(i);
-                groups.entry(key).or_default().push(i);
-            }
-            Ok(GroupedDataFrame {
-                dataframe: self.clone(),
-                group_column: column_name.to_string(),
-                int_groups: None,
-                str_groups: groups,
-            })
+            // Remaining dtypes have no meaningful grouping semantics.
+            Err(RusticFramesError::OperationNotSupported(format!(
+                "group_by not supported for {:?}",
+                group_col.dtype()
+            )))
         }
     }
 }

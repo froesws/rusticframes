@@ -102,18 +102,36 @@ pub(crate) fn numeric_keys(
     col: &crate::Series,
 ) -> Result<Vec<Option<u64>>, crate::error::RusticFramesError> {
     use arrow::datatypes::{
-        DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int32Type, Int64Type,
-        TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-        TimestampSecondType,
+        DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
+        Int64Type, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+        TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
     };
 
     let mut keys = Vec::with_capacity(col.len());
     match col.dtype() {
+        DataType::Int8 => {
+            extract_keys::<Int8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::Int16 => {
+            extract_keys::<Int16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
         DataType::Int32 => {
             extract_keys::<Int32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Int64 => {
             extract_keys::<Int64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+        }
+        DataType::UInt8 => {
+            extract_keys::<UInt8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::UInt16 => {
+            extract_keys::<UInt16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::UInt32 => {
+            extract_keys::<UInt32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+        }
+        DataType::UInt64 => {
+            extract_keys::<UInt64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
         }
         DataType::Date32 => {
             extract_keys::<Date32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?

@@ -1330,6 +1330,28 @@ fn test_series_display_short() {
 }
 
 #[test]
+fn test_value_to_string_uint_types() {
+    let s = Series::from("x", vec![1u8, 2, 3]);
+    assert_eq!(s.value_at(1).unwrap(), "2");
+    let s = Series::from("x", vec![1u32, 2, 3]);
+    assert_eq!(s.value_at(1).unwrap(), "2");
+    let s = Series::from("x", vec![1u64, 2, 3]);
+    assert_eq!(s.value_at(1).unwrap(), "2");
+    let s = Series::from("x", vec![1i8, 2, 3]);
+    assert_eq!(s.value_at(1).unwrap(), "2");
+}
+
+#[test]
+fn test_timestamp_second_display() {
+    let ts = Series::new(
+        "ts",
+        std::sync::Arc::new(arrow::array::TimestampSecondArray::from(vec![10i64, 3661])),
+    );
+    assert_eq!(ts.value_at(0).unwrap(), "1970-01-01 00:00:10");
+    assert_eq!(ts.value_at(1).unwrap(), "1970-01-01 01:01:01");
+}
+
+#[test]
 fn test_series_display_between_head_and_tail() {
     // Regression: a Series with 6-10 rows used to render only the first
     // five rows with no ellipsis. All rows must be shown.
