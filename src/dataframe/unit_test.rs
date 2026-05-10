@@ -1699,6 +1699,27 @@ fn test_groupby_uint64_key_keeps_type() {
 }
 
 #[test]
+fn test_groupby_count_column_is_int64() {
+    let key = Series::from("k", vec!["a", "a", "b"]);
+    let df = DataFrame::new(vec![key]).unwrap();
+    let counts = df.group_by("k").unwrap().count().unwrap();
+    assert_eq!(
+        counts.select("count").unwrap().dtype(),
+        &arrow::datatypes::DataType::Int64
+    );
+}
+
+#[test]
+fn test_groupby_key_name_collision_deduplicated() {
+    // The aggregation output column must not collide with the group key name.
+    let key = Series::from("count", vec!["a", "a", "b"]);
+    let df = DataFrame::new(vec![key]).unwrap();
+    let counts = df.group_by("count").unwrap().count().unwrap();
+    let names = counts.column_names();
+    assert_eq!(names, vec!["count", "count_agg"]);
+}
+
+#[test]
 fn test_groupby_unsupported_dtype_errors() {
     let key = Series::new(
         "k",

@@ -312,6 +312,16 @@ impl GroupedDataFrame {
         Ok(col.with_data(arr))
     }
 
+    // Returns the name for an aggregation output column, deduplicated
+    // against the group key column name.
+    fn agg_name(&self, base: &str) -> String {
+        if base == self.group_column {
+            format!("{}_agg", base)
+        } else {
+            base.to_string()
+        }
+    }
+
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
     /// key and a `count` column.
     ///
@@ -328,12 +338,13 @@ impl GroupedDataFrame {
     /// assert_eq!(counts.shape(), (2, 2));
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
-        let mut counts = Vec::with_capacity(self.group_count());
+        let mut counts: Vec<i64> = Vec::with_capacity(self.group_count());
         let firsts = for_each_group!(self, indices, {
-            counts.push(indices.len() as i32);
+            counts.push(indices.len() as i64);
         });
         let key_series = self.key_series(&firsts)?;
-        let count_series = Series::from("count", counts);
+        let count_name = self.agg_name("count");
+        let count_series = Series::from(count_name.as_str(), counts);
         DataFrame::new(vec![key_series, count_series])
     }
 
@@ -380,7 +391,8 @@ impl GroupedDataFrame {
             }
         };
         let key_series = self.key_series(&firsts)?;
-        let sum_series = Series::from(&format!("{}_sum", column_name), sums);
+        let sum_name = self.agg_name(&format!("{}_sum", column_name));
+        let sum_series = Series::from(sum_name.as_str(), sums);
         DataFrame::new(vec![key_series, sum_series])
     }
 
@@ -427,7 +439,8 @@ impl GroupedDataFrame {
             }
         };
         let key_series = self.key_series(&firsts)?;
-        let mean_series = Series::from(&format!("{}_mean", column_name), means);
+        let mean_name = self.agg_name(&format!("{}_mean", column_name));
+        let mean_series = Series::from(mean_name.as_str(), means);
         DataFrame::new(vec![key_series, mean_series])
     }
 
@@ -505,7 +518,8 @@ impl GroupedDataFrame {
             }
         };
         let key_series = self.key_series(&firsts)?;
-        let min_series = Series::from(&format!("{}_min", column_name), mins);
+        let min_name = self.agg_name(&format!("{}_min", column_name));
+        let min_series = Series::from(min_name.as_str(), mins);
         DataFrame::new(vec![key_series, min_series])
     }
 
@@ -583,7 +597,8 @@ impl GroupedDataFrame {
             }
         };
         let key_series = self.key_series(&firsts)?;
-        let max_series = Series::from(&format!("{}_max", column_name), maxs);
+        let max_name = self.agg_name(&format!("{}_max", column_name));
+        let max_series = Series::from(max_name.as_str(), maxs);
         DataFrame::new(vec![key_series, max_series])
     }
 }
