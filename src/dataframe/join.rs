@@ -28,7 +28,7 @@
 //! let joined = left.join_inner(&right, "id", "id").unwrap();
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
-use crate::utils::{numeric_keys, opt_indices_to_u32, take_rows};
+use crate::utils::{indices_to_u32_with_sentinel, numeric_keys, opt_indices_to_u32, take_rows};
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::Array;
@@ -180,8 +180,8 @@ fn join_impl(
 
     let left_names = left.column_names();
 
-    let mut out_left_indices: Vec<usize> = Vec::new();
-    let mut out_right_indices: Vec<Option<usize>> = Vec::new();
+    let mut out_left_indices: Vec<usize> = Vec::with_capacity(left.shape().0);
+    let mut out_right_indices: Vec<Option<usize>> = Vec::with_capacity(left.shape().0);
 
     // Key extraction happens once per column type, not once per row.
     if left_col.dtype() == &DataType::Utf8 {
@@ -240,12 +240,8 @@ fn join_impl(
 
     // Left indices >= left_rows are sentinels for right-only rows (outer join):
     // they become null slots in the index array, producing nulls in left columns.
-    let opt_left: Vec<Option<usize>> = out_left_indices
-        .iter()
-        .map(|&li| (li < left_rows).then_some(li))
-        .collect();
-    let left_idx_array = opt_indices_to_u32(&opt_left);
-    let right_idx_array = opt_indices_to_u32(&out_right_indices);
+    let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_rows)?;
+    let right_idx_array = opt_indices_to_u32(&out_right_indices)?;
 
     for col in left.columns() {
         let built = take_rows(col.data().as_ref(), &left_idx_array)?;

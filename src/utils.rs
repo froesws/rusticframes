@@ -10,14 +10,54 @@ use arrow::array::Array;
 use std::sync::Arc;
 
 /// Builds an index array of `u32` values for use with [`take_rows`].
-pub(crate) fn indices_to_u32(indices: &[usize]) -> arrow::array::UInt32Array {
-    arrow::array::UInt32Array::from_iter(indices.iter().map(|&i| i as u32))
+/// Returns an error instead of silently truncating indices above `u32::MAX`.
+pub(crate) fn indices_to_u32(
+    indices: &[usize],
+) -> Result<arrow::array::UInt32Array, crate::error::RusticFramesError> {
+    let mut out = Vec::with_capacity(indices.len());
+    for &i in indices {
+        out.push(
+            u32::try_from(i).map_err(|_| crate::error::RusticFramesError::IndexOutOfBounds(i))?,
+        );
+    }
+    Ok(arrow::array::UInt32Array::from(out))
 }
 
 /// Builds an index array from optional indices. `None` entries become null
 /// slots, and `take` propagates null index slots to null output values.
-pub(crate) fn opt_indices_to_u32(indices: &[Option<usize>]) -> arrow::array::UInt32Array {
-    arrow::array::UInt32Array::from_iter(indices.iter().map(|oi| oi.map(|i| i as u32)))
+pub(crate) fn opt_indices_to_u32(
+    indices: &[Option<usize>],
+) -> Result<arrow::array::UInt32Array, crate::error::RusticFramesError> {
+    let mut out = Vec::with_capacity(indices.len());
+    for &oi in indices {
+        match oi {
+            Some(i) => out
+                .push(Some(u32::try_from(i).map_err(|_| {
+                    crate::error::RusticFramesError::IndexOutOfBounds(i)
+                })?)),
+            None => out.push(None),
+        }
+    }
+    Ok(arrow::array::UInt32Array::from(out))
+}
+
+/// Builds an index array from plain indices where any index `>= sentinel`
+/// becomes a null slot (used by outer joins for right-only rows).
+pub(crate) fn indices_to_u32_with_sentinel(
+    indices: &[usize],
+    sentinel: usize,
+) -> Result<arrow::array::UInt32Array, crate::error::RusticFramesError> {
+    let mut out = Vec::with_capacity(indices.len());
+    for &i in indices {
+        if i < sentinel {
+            out.push(Some(u32::try_from(i).map_err(|_| {
+                crate::error::RusticFramesError::IndexOutOfBounds(i)
+            })?));
+        } else {
+            out.push(None);
+        }
+    }
+    Ok(arrow::array::UInt32Array::from(out))
 }
 
 /// Selects rows from an array by index using the Arrow `take` kernel.

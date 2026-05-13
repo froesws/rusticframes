@@ -307,7 +307,7 @@ impl GroupedDataFrame {
     // type (and therefore its value formatting).
     fn key_series(&self, first_indices: &[usize]) -> Result<Series, RusticFramesError> {
         let col = self.dataframe.select(&self.group_column)?;
-        let idx = crate::utils::indices_to_u32(first_indices);
+        let idx = crate::utils::indices_to_u32(first_indices)?;
         let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
         Ok(col.with_data(arr))
     }
