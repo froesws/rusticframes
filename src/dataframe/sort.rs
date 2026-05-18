@@ -42,13 +42,12 @@ macro_rules! sort_keys_ord {
         let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
-        keyed.sort_unstable_by(|a, b| {
-            if $ascending {
-                cmp_nulls_first(&a.0, &b.0)
-            } else {
-                cmp_nulls_first_desc(&a.0, &b.0)
-            }
-        });
+        // The direction is chosen once, outside the comparison closure.
+        if $ascending {
+            keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+        } else {
+            keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+        }
         keyed.into_iter().map(|(_, i)| i).collect()
     }};
 }
@@ -64,18 +63,21 @@ macro_rules! sort_keys_float {
         let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
-        keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Less,
-            (Some(_), None) => Ordering::Greater,
-            (Some(x), Some(y)) => {
-                if $ascending {
-                    x.total_cmp(y)
-                } else {
-                    y.total_cmp(x)
-                }
-            }
-        });
+        if $ascending {
+            keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(x), Some(y)) => x.total_cmp(y),
+            });
+        } else {
+            keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(x), Some(y)) => y.total_cmp(x),
+            });
+        }
         keyed.into_iter().map(|(_, i)| i).collect()
     }};
 }
@@ -136,13 +138,11 @@ impl DataFrame {
                 let mut keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
                     .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
                     .collect();
-                keyed.sort_unstable_by(|a, b| {
-                    if ascending {
-                        cmp_nulls_first(&a.0, &b.0)
-                    } else {
-                        cmp_nulls_first_desc(&a.0, &b.0)
-                    }
-                });
+                if ascending {
+                    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+                } else {
+                    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+                }
                 keyed.into_iter().map(|(_, i)| i).collect()
             }
             arrow::datatypes::DataType::Date32 => {
@@ -202,13 +202,11 @@ impl DataFrame {
                 let mut keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
                     .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
                     .collect();
-                keyed.sort_unstable_by(|a, b| {
-                    if ascending {
-                        cmp_nulls_first(&a.0, &b.0)
-                    } else {
-                        cmp_nulls_first_desc(&a.0, &b.0)
-                    }
-                });
+                if ascending {
+                    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+                } else {
+                    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+                }
                 keyed.into_iter().map(|(_, i)| i).collect()
             }
             _ => {

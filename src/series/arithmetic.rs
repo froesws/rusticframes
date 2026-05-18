@@ -208,17 +208,14 @@ where
                 .as_primitive::<arrow::array::Int32Array>()
                 .ok_or_else(|| expected_array("Int32Array"))?;
 
-            if op.checks_division_by_zero() {
-                for i in 0..arr2.len() {
-                    if arr2.is_valid(i) && arr2.value(i) == 0 {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                }
-            }
-
             let mut builder = arrow::array::Int32Builder::with_capacity(arr1.len());
             for i in 0..arr1.len() {
                 if arr1.is_valid(i) && arr2.is_valid(i) {
+                    // The zero check runs in the same pass as the
+                    // computation instead of a separate full scan.
+                    if op.checks_division_by_zero() && arr2.value(i) == 0 {
+                        return Err(RusticFramesError::DivisionByZero);
+                    }
                     match op_i32(arr1.value(i), arr2.value(i)) {
                         Some(v) => builder.append_value(v),
                         None => {
@@ -248,17 +245,12 @@ where
                 .as_primitive::<arrow::array::Float64Array>()
                 .ok_or_else(|| expected_array("Float64Array"))?;
 
-            if op.checks_division_by_zero() {
-                for i in 0..arr2.len() {
-                    if arr2.is_valid(i) && arr2.value(i) == 0.0 {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                }
-            }
-
             #[cfg(feature = "simd")]
             {
                 if arr1.null_count() == 0 && arr2.null_count() == 0 {
+                    if op.checks_division_by_zero() && arr2.values().iter().any(|&v| v == 0.0) {
+                        return Err(RusticFramesError::DivisionByZero);
+                    }
                     return simd_f64_binary_op(
                         arr1.values(),
                         arr2.values(),
@@ -274,6 +266,9 @@ where
             let mut builder = arrow::array::Float64Builder::with_capacity(arr1.len());
             for i in 0..arr1.len() {
                 if arr1.is_valid(i) && arr2.is_valid(i) {
+                    if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
+                        return Err(RusticFramesError::DivisionByZero);
+                    }
                     builder.append_value(op_f64(arr1.value(i), arr2.value(i)));
                 } else {
                     builder.append_null();
