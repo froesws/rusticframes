@@ -215,12 +215,18 @@ impl DataFrame {
             }
         }
 
+        // Format column by column so each Series dispatches its dtype once.
+        let col_strings: Vec<Vec<String>> = self
+            .columns
+            .iter()
+            .map(|series| series.values_to_strings(indices))
+            .collect();
         let mut rows = Vec::with_capacity(indices.len());
         let ncols = self.columns.len();
-        for &idx in indices {
+        for r in 0..indices.len() {
             let mut row = Vec::with_capacity(ncols);
-            for series in &self.columns {
-                row.push(series.value_to_string(idx));
+            for col in &col_strings {
+                row.push(col[r].clone());
             }
             rows.push(row);
         }
@@ -356,12 +362,7 @@ impl fmt::Display for DataFrame {
         let cells: Vec<Vec<String>> = self
             .columns
             .iter()
-            .map(|series| {
-                rows_to_display
-                    .iter()
-                    .map(|&row_idx| series.value_to_string(row_idx))
-                    .collect()
-            })
+            .map(|series| series.values_to_strings(&rows_to_display))
             .collect();
 
         let mut col_widths: Vec<usize> = self.columns.iter().map(|s| s.name().len()).collect();

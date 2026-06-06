@@ -709,6 +709,54 @@ impl Series {
             other_type => format!("Unsupported type: {:?}", other_type),
         }
     }
+
+    /// Formats the values at `indices` into strings, dispatching the dtype
+    /// once per column instead of once per cell. Keep the match arms in sync
+    /// with [`Series::value_to_string`].
+    pub(crate) fn values_to_strings(&self, indices: &[usize]) -> Vec<String> {
+        let mut out = Vec::with_capacity(indices.len());
+        macro_rules! push_simple {
+            ($array_ty:ty) => {{
+                let arr = self
+                    .data
+                    .as_any()
+                    .downcast_ref::<$array_ty>()
+                    .expect(concat!(
+                        "values_to_strings: expected ",
+                        stringify!($array_ty)
+                    ));
+                for &i in indices {
+                    out.push(if arr.is_null(i) {
+                        "null".to_string()
+                    } else {
+                        arr.value(i).to_string()
+                    });
+                }
+            }};
+        }
+        match self.dtype() {
+            DataType::Int8 => push_simple!(arrow::array::Int8Array),
+            DataType::Int16 => push_simple!(arrow::array::Int16Array),
+            DataType::Int32 => push_simple!(arrow::array::Int32Array),
+            DataType::Int64 => push_simple!(arrow::array::Int64Array),
+            DataType::UInt8 => push_simple!(arrow::array::UInt8Array),
+            DataType::UInt16 => push_simple!(arrow::array::UInt16Array),
+            DataType::UInt32 => push_simple!(arrow::array::UInt32Array),
+            DataType::UInt64 => push_simple!(arrow::array::UInt64Array),
+            DataType::Float32 => push_simple!(arrow::array::Float32Array),
+            DataType::Float64 => push_simple!(arrow::array::Float64Array),
+            DataType::Boolean => push_simple!(arrow::array::BooleanArray),
+            DataType::Utf8 => push_simple!(arrow::array::StringArray),
+            // Date and timestamp types format through value_to_string to
+            // respect the custom date format.
+            _ => {
+                for &i in indices {
+                    out.push(self.value_to_string(i));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Trait for converting a `Vec<T>` into a named `Series`.
@@ -799,22 +847,12 @@ impl std::fmt::Display for Series {
 
         // Only display up to HEAD + TAIL rows. If the Series has more,
         // we show the first HEAD and last TAIL with an ellipsis in between.
-        let max_display = HEAD + TAIL;
-        let mut values_to_display =
-            Vec::with_capacity(if len > max_display { max_display } else { len });
-
-        if len > HEAD + TAIL {
-            for i in 0..HEAD {
-                values_to_display.push(self.value_to_string(i));
-            }
-            for i in (len - TAIL)..len {
-                values_to_display.push(self.value_to_string(i));
-            }
+        let display_indices: Vec<usize> = if len > HEAD + TAIL {
+            (0..HEAD).chain(len - TAIL..len).collect()
         } else {
-            for i in 0..len {
-                values_to_display.push(self.value_to_string(i));
-            }
-        }
+            (0..len).collect()
+        };
+        let values_to_display = self.values_to_strings(&display_indices);
 
         // Index width = number of digits in the largest index (len - 1).
         let index_width = len.saturating_sub(1).to_string().len();
