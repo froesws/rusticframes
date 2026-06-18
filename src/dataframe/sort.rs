@@ -25,9 +25,58 @@ fn cmp_nulls_first_desc<K: Ord>(a: &Option<K>, b: &Option<K>) -> Ordering {
     }
 }
 
-// Precomputes `(key, index)` pairs and sorts them, avoiding repeated
-// `is_valid`/`value` lookups on every comparison (O(n log n) array access
-// instead of one O(n) pass). Nulls always sort first, in both directions.
+// Sorts `(key, index)` pairs ascending. The keys are extracted in a single
+// O(n) pass, so the O(n log n) comparisons never touch the source array.
+fn sort_keyed_asc<K: Ord>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
+    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+    keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+fn sort_keyed_desc<K: Ord>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
+    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+    keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+// Total-order comparison for float keys (f32/f64), giving NaN a
+// deterministic position after all real values.
+trait TotalCmp {
+    fn total_cmp(&self, other: &Self) -> Ordering;
+}
+
+impl TotalCmp for f32 {
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f32::total_cmp(self, other)
+    }
+}
+
+impl TotalCmp for f64 {
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::total_cmp(self, other)
+    }
+}
+
+fn sort_keyed_float_asc<F: TotalCmp + Copy>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+    keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.total_cmp(y),
+    });
+    keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+fn sort_keyed_float_desc<F: TotalCmp + Copy>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+    keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => y.total_cmp(x),
+    });
+    keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+// Precomputes `(key, index)` pairs for an integer/date array and sorts them
+// with nulls always first, in both directions.
 //
 // Parameters:
 //   $sort_col:  the `&Series` being sorted
@@ -39,46 +88,31 @@ macro_rules! sort_keys_ord {
         let arr = $sort_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array($label))?;
-        let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
+        let keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
-        // The direction is chosen once, outside the comparison closure.
         if $ascending {
-            keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+            sort_keyed_asc(keyed)
         } else {
-            keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+            sort_keyed_desc(keyed)
         }
-        keyed.into_iter().map(|(_, i)| i).collect()
     }};
 }
 
-// Same key-precompute strategy for float columns, comparing values with
-// `total_cmp`, which gives NaN a deterministic position (after all real
-// values in ascending order). Nulls always sort first, in both directions.
+// Same key-precompute strategy for float columns, comparing with total_cmp.
 macro_rules! sort_keys_float {
     ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr) => {{
         let arr = $sort_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array($label))?;
-        let mut keyed: Vec<(Option<_>, usize)> = (0..arr.len())
+        let keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
         if $ascending {
-            keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
-                (Some(x), Some(y)) => x.total_cmp(y),
-            });
+            sort_keyed_float_asc(keyed)
         } else {
-            keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
-                (Some(x), Some(y)) => y.total_cmp(x),
-            });
+            sort_keyed_float_desc(keyed)
         }
-        keyed.into_iter().map(|(_, i)| i).collect()
     }};
 }
 
@@ -135,15 +169,14 @@ impl DataFrame {
                     .downcast_ref::<arrow::array::StringArray>()
                     .ok_or_else(|| expected_array("StringArray"))?;
 
-                let mut keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
+                let keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
                     .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
                     .collect();
                 if ascending {
-                    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+                    sort_keyed_asc(keyed)
                 } else {
-                    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+                    sort_keyed_desc(keyed)
                 }
-                keyed.into_iter().map(|(_, i)| i).collect()
             }
             arrow::datatypes::DataType::Date32 => {
                 sort_keys_ord!(
@@ -199,15 +232,14 @@ impl DataFrame {
                 let arr = sort_col
                     .as_primitive::<arrow::array::BooleanArray>()
                     .ok_or_else(|| expected_array("BooleanArray"))?;
-                let mut keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
+                let keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
                     .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
                     .collect();
                 if ascending {
-                    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+                    sort_keyed_asc(keyed)
                 } else {
-                    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+                    sort_keyed_desc(keyed)
                 }
-                keyed.into_iter().map(|(_, i)| i).collect()
             }
             _ => {
                 return Err(RusticFramesError::OperationNotSupported(format!(
