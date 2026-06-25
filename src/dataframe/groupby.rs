@@ -294,6 +294,35 @@ macro_rules! group_agg {
     }};
 }
 
+// Aggregation kind for the shared group aggregation implementation.
+#[derive(Clone, Copy)]
+enum AggKind {
+    Sum,
+    Mean,
+    Min,
+    Max,
+}
+
+impl AggKind {
+    fn name(self) -> &'static str {
+        match self {
+            AggKind::Sum => "sum",
+            AggKind::Mean => "mean",
+            AggKind::Min => "min",
+            AggKind::Max => "max",
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            AggKind::Sum => "_sum",
+            AggKind::Mean => "_mean",
+            AggKind::Min => "_min",
+            AggKind::Max => "_max",
+        }
+    }
+}
+
 impl GroupedDataFrame {
     /// Returns the number of groups.
     fn group_count(&self) -> usize {
@@ -320,6 +349,164 @@ impl GroupedDataFrame {
         } else {
             base.to_string()
         }
+    }
+
+    // Computes a numeric aggregation over each group and assembles the
+    // result DataFrame with the typed key column.
+    fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
+        let agg_col = self.dataframe.select(column_name)?;
+        let mut out: Vec<f64> = Vec::with_capacity(self.group_count());
+        macro_rules! unsupported {
+            () => {{
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "{}() not supported for {:?}",
+                    kind.name(),
+                    agg_col.dtype()
+                )));
+            }};
+        }
+        let firsts = match kind {
+            AggKind::Sum => match agg_col.dtype() {
+                DataType::Int32 => {
+                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_sum)
+                }
+                DataType::Int64 => {
+                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_sum)
+                }
+                DataType::Float32 => {
+                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_sum)
+                }
+                DataType::Float64 => {
+                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_sum)
+                }
+                _ => unsupported!(),
+            },
+            AggKind::Mean => match agg_col.dtype() {
+                DataType::Int32 => {
+                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_mean)
+                }
+                DataType::Int64 => {
+                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_mean)
+                }
+                DataType::Float32 => {
+                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_mean)
+                }
+                DataType::Float64 => {
+                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_mean)
+                }
+                _ => unsupported!(),
+            },
+            AggKind::Min => match agg_col.dtype() {
+                DataType::Int32 => {
+                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_min)
+                }
+                DataType::Int64 => {
+                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_min)
+                }
+                DataType::Float32 => {
+                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_min)
+                }
+                DataType::Float64 => {
+                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_min)
+                }
+                DataType::Date32 => {
+                    group_agg!(self, agg_col, arrow::array::Date32Array, out, group_min)
+                }
+                DataType::Date64 => {
+                    group_agg!(self, agg_col, arrow::array::Date64Array, out, group_min)
+                }
+                DataType::Timestamp(unit, _) => match unit {
+                    arrow::datatypes::TimeUnit::Second => {
+                        group_agg!(
+                            self,
+                            agg_col,
+                            arrow::array::TimestampSecondArray,
+                            out,
+                            group_min
+                        )
+                    }
+                    arrow::datatypes::TimeUnit::Millisecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampMillisecondArray,
+                        out,
+                        group_min
+                    ),
+                    arrow::datatypes::TimeUnit::Microsecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampMicrosecondArray,
+                        out,
+                        group_min
+                    ),
+                    arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampNanosecondArray,
+                        out,
+                        group_min
+                    ),
+                },
+                _ => unsupported!(),
+            },
+            AggKind::Max => match agg_col.dtype() {
+                DataType::Int32 => {
+                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_max)
+                }
+                DataType::Int64 => {
+                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_max)
+                }
+                DataType::Float32 => {
+                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_max)
+                }
+                DataType::Float64 => {
+                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_max)
+                }
+                DataType::Date32 => {
+                    group_agg!(self, agg_col, arrow::array::Date32Array, out, group_max)
+                }
+                DataType::Date64 => {
+                    group_agg!(self, agg_col, arrow::array::Date64Array, out, group_max)
+                }
+                DataType::Timestamp(unit, _) => match unit {
+                    arrow::datatypes::TimeUnit::Second => {
+                        group_agg!(
+                            self,
+                            agg_col,
+                            arrow::array::TimestampSecondArray,
+                            out,
+                            group_max
+                        )
+                    }
+                    arrow::datatypes::TimeUnit::Millisecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampMillisecondArray,
+                        out,
+                        group_max
+                    ),
+                    arrow::datatypes::TimeUnit::Microsecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampMicrosecondArray,
+                        out,
+                        group_max
+                    ),
+                    arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
+                        self,
+                        agg_col,
+                        arrow::array::TimestampNanosecondArray,
+                        out,
+                        group_max
+                    ),
+                },
+                _ => unsupported!(),
+            },
+        };
+        let key_series = self.key_series(&firsts)?;
+        let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
+        let agg_series = Series::from(name.as_str(), out);
+        DataFrame::new(vec![key_series, agg_series])
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
@@ -367,33 +554,7 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
-
-        let mut sums: Vec<f64> = Vec::with_capacity(self.group_count());
-        let firsts = match agg_col.dtype() {
-            DataType::Int32 => {
-                group_agg!(self, agg_col, arrow::array::Int32Array, sums, group_sum)
-            }
-            DataType::Int64 => {
-                group_agg!(self, agg_col, arrow::array::Int64Array, sums, group_sum)
-            }
-            DataType::Float32 => {
-                group_agg!(self, agg_col, arrow::array::Float32Array, sums, group_sum)
-            }
-            DataType::Float64 => {
-                group_agg!(self, agg_col, arrow::array::Float64Array, sums, group_sum)
-            }
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "sum() not supported for {:?}",
-                    agg_col.dtype()
-                )));
-            }
-        };
-        let key_series = self.key_series(&firsts)?;
-        let sum_name = self.agg_name(&format!("{}_sum", column_name));
-        let sum_series = Series::from(sum_name.as_str(), sums);
-        DataFrame::new(vec![key_series, sum_series])
+        self.agg_series(column_name, AggKind::Sum)
     }
 
     /// Computes the arithmetic mean of a numeric column for each group.
@@ -415,33 +576,7 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn mean(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
-
-        let mut means: Vec<f64> = Vec::with_capacity(self.group_count());
-        let firsts = match agg_col.dtype() {
-            DataType::Int32 => {
-                group_agg!(self, agg_col, arrow::array::Int32Array, means, group_mean)
-            }
-            DataType::Int64 => {
-                group_agg!(self, agg_col, arrow::array::Int64Array, means, group_mean)
-            }
-            DataType::Float32 => {
-                group_agg!(self, agg_col, arrow::array::Float32Array, means, group_mean)
-            }
-            DataType::Float64 => {
-                group_agg!(self, agg_col, arrow::array::Float64Array, means, group_mean)
-            }
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "mean() not supported for {:?}",
-                    agg_col.dtype()
-                )));
-            }
-        };
-        let key_series = self.key_series(&firsts)?;
-        let mean_name = self.agg_name(&format!("{}_mean", column_name));
-        let mean_series = Series::from(mean_name.as_str(), means);
-        DataFrame::new(vec![key_series, mean_series])
+        self.agg_series(column_name, AggKind::Mean)
     }
 
     /// Computes the minimum value of a numeric or date column for each group.
@@ -462,65 +597,7 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn min(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
-
-        let mut mins: Vec<f64> = Vec::with_capacity(self.group_count());
-        let firsts = match agg_col.dtype() {
-            DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, mins, group_min),
-            DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, mins, group_min),
-            DataType::Float32 => {
-                group_agg!(self, agg_col, arrow::array::Float32Array, mins, group_min)
-            }
-            DataType::Float64 => {
-                group_agg!(self, agg_col, arrow::array::Float64Array, mins, group_min)
-            }
-            DataType::Date32 => {
-                group_agg!(self, agg_col, arrow::array::Date32Array, mins, group_min)
-            }
-            DataType::Date64 => {
-                group_agg!(self, agg_col, arrow::array::Date64Array, mins, group_min)
-            }
-            DataType::Timestamp(unit, _) => match unit {
-                arrow::datatypes::TimeUnit::Second => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampSecondArray,
-                    mins,
-                    group_min
-                ),
-                arrow::datatypes::TimeUnit::Millisecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampMillisecondArray,
-                    mins,
-                    group_min
-                ),
-                arrow::datatypes::TimeUnit::Microsecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampMicrosecondArray,
-                    mins,
-                    group_min
-                ),
-                arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampNanosecondArray,
-                    mins,
-                    group_min
-                ),
-            },
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "min() not supported for {:?}",
-                    agg_col.dtype()
-                )));
-            }
-        };
-        let key_series = self.key_series(&firsts)?;
-        let min_name = self.agg_name(&format!("{}_min", column_name));
-        let min_series = Series::from(min_name.as_str(), mins);
-        DataFrame::new(vec![key_series, min_series])
+        self.agg_series(column_name, AggKind::Min)
     }
 
     /// Computes the maximum value of a numeric or date column for each group.
@@ -541,64 +618,6 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
-
-        let mut maxs: Vec<f64> = Vec::with_capacity(self.group_count());
-        let firsts = match agg_col.dtype() {
-            DataType::Int32 => group_agg!(self, agg_col, arrow::array::Int32Array, maxs, group_max),
-            DataType::Int64 => group_agg!(self, agg_col, arrow::array::Int64Array, maxs, group_max),
-            DataType::Float32 => {
-                group_agg!(self, agg_col, arrow::array::Float32Array, maxs, group_max)
-            }
-            DataType::Float64 => {
-                group_agg!(self, agg_col, arrow::array::Float64Array, maxs, group_max)
-            }
-            DataType::Date32 => {
-                group_agg!(self, agg_col, arrow::array::Date32Array, maxs, group_max)
-            }
-            DataType::Date64 => {
-                group_agg!(self, agg_col, arrow::array::Date64Array, maxs, group_max)
-            }
-            DataType::Timestamp(unit, _) => match unit {
-                arrow::datatypes::TimeUnit::Second => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampSecondArray,
-                    maxs,
-                    group_max
-                ),
-                arrow::datatypes::TimeUnit::Millisecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampMillisecondArray,
-                    maxs,
-                    group_max
-                ),
-                arrow::datatypes::TimeUnit::Microsecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampMicrosecondArray,
-                    maxs,
-                    group_max
-                ),
-                arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
-                    self,
-                    agg_col,
-                    arrow::array::TimestampNanosecondArray,
-                    maxs,
-                    group_max
-                ),
-            },
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "max() not supported for {:?}",
-                    agg_col.dtype()
-                )));
-            }
-        };
-        let key_series = self.key_series(&firsts)?;
-        let max_name = self.agg_name(&format!("{}_max", column_name));
-        let max_series = Series::from(max_name.as_str(), maxs);
-        DataFrame::new(vec![key_series, max_series])
+        self.agg_series(column_name, AggKind::Max)
     }
 }
