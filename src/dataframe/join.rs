@@ -111,7 +111,7 @@ fn right_column_name(left_names: &[&str], emitted_right: &[String], right_name: 
     if !exists(right_name) {
         return right_name.to_string();
     }
-    let mut suffix = 2;
+    let mut suffix: usize = 2;
     let mut candidate = format!("{}_right", right_name);
     while exists(&candidate) {
         candidate = format!("{}_right{}", right_name, suffix);
@@ -120,21 +120,6 @@ fn right_column_name(left_names: &[&str], emitted_right: &[String], right_name: 
     candidate
 }
 
-// Core join engine: pairs matching rows from two DataFrames according to the join type,
-// builds aligned index lists, and constructs new columns from the resulting row indices.
-//
-// Algorithm overview:
-// 1. Build a JoinMap from the right-side key column (numeric or string).
-// 2. Scan the left DataFrame. For each matching right row, emit (left_idx, Some(right_idx)).
-//    For Inner: skip unmatched left rows. For Left/Outer: emit (left_idx, None).
-// 3. For Outer: track which right rows were seen. Append unseen right rows with
-//    sentinel left index `left.shape().0` (producing null in left columns).
-// 4. Build left columns using the left-index list (sentinels become null).
-// 5. For Outer: overlay right-key values onto the key column for right-only rows.
-// 6. Append right columns (excluding the key column, renaming collisions with `_right`).
-//
-// Complexity: O(L + R) for hash-map build/lookup. O(L * M) worst case if every left
-// row matches M right rows (one-to-many join). Memory: proportional to output row count.
 // Emits join output index pairs: all matches for a left row, or a single
 // (left, None) row for Left/Outer joins when there is no match.
 fn emit_match(
@@ -155,35 +140,20 @@ fn emit_match(
     }
 }
 
-fn join_impl(
+// Scans the left key column against the right JoinMap and produces the
+// aligned index lists. Key extraction happens once per column type, not
+// once per row. For Outer joins, unseen right rows are appended with a
+// sentinel left index (`left.shape().0`, producing nulls in left columns).
+fn build_index_lists(
     left: &DataFrame,
+    left_col: &Series,
     right: &DataFrame,
-    left_on: &str,
-    right_on: &str,
+    right_map: &JoinMap,
     join_type: JoinType,
-) -> Result<DataFrame, RusticFramesError> {
-    let right_col = right.select(right_on)?;
-    let left_col = left.select(left_on)?;
-
-    // Keys must belong to the same domain: both strings or both numeric.
-    // Mixing Utf8 with numeric keys used to produce a silently empty join.
-    let left_is_str = left_col.dtype() == &DataType::Utf8;
-    let right_is_str = right_col.dtype() == &DataType::Utf8;
-    if left_is_str != right_is_str {
-        return Err(RusticFramesError::TypeMismatch(format!(
-            "join keys must both be strings or both be numeric: left {:?} vs right {:?}",
-            left_col.dtype(),
-            right_col.dtype()
-        )));
-    }
-    let right_map = JoinMap::build(right_col)?;
-
-    let left_names = left.column_names();
-
+) -> Result<(Vec<usize>, Vec<Option<usize>>), RusticFramesError> {
     let mut out_left_indices: Vec<usize> = Vec::with_capacity(left.shape().0);
     let mut out_right_indices: Vec<Option<usize>> = Vec::with_capacity(left.shape().0);
 
-    // Key extraction happens once per column type, not once per row.
     if left_col.dtype() == &DataType::Utf8 {
         let arr = left_col
             .data()
@@ -235,8 +205,94 @@ fn join_impl(
         }
     }
 
+    Ok((out_left_indices, out_right_indices))
+}
+
+// For outer joins, overlays right-key values onto the left key column for
+// right-only rows. The zip kernel keeps the left value where present and
+// falls back to the right value otherwise.
+fn overlay_outer_key(
+    new_columns: &mut [Series],
+    key_pos: usize,
+    left_on: &str,
+    right_key: &Series,
+    right_idx_array: &arrow::array::UInt32Array,
+) -> Result<(), RusticFramesError> {
+    let left_taken = new_columns[key_pos].data();
+    let right_taken = take_rows(right_key.data().as_ref(), right_idx_array)?;
+    let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
+    let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
+    new_columns[key_pos] = new_columns[key_pos].derived(left_on, overlaid);
+    Ok(())
+}
+
+// Appends the right-side columns (excluding the key column), renaming
+// collisions with `_right`.
+fn append_right_columns(
+    right: &DataFrame,
+    right_on: &str,
+    left_names: &[&str],
+    right_idx_array: &arrow::array::UInt32Array,
+    new_columns: &mut Vec<Series>,
+) -> Result<(), RusticFramesError> {
+    let mut emitted_right: Vec<String> = Vec::with_capacity(right.columns().len());
+    for col in right.columns() {
+        if col.name() == right_on {
+            continue;
+        }
+        let out_name = right_column_name(left_names, &emitted_right, col.name());
+        let built = take_rows(col.data().as_ref(), right_idx_array)?;
+        emitted_right.push(out_name.clone());
+        new_columns.push(col.derived(&out_name, built));
+    }
+    Ok(())
+}
+
+// Core join engine: pairs matching rows from two DataFrames according to the join type,
+// builds aligned index lists, and constructs new columns from the resulting row indices.
+//
+// Algorithm overview:
+// 1. Build a JoinMap from the right-side key column (numeric or string).
+// 2. Scan the left DataFrame. For each matching right row, emit (left_idx, Some(right_idx)).
+//    For Inner: skip unmatched left rows. For Left/Outer: emit (left_idx, None).
+// 3. For Outer: track which right rows were seen. Append unseen right rows with
+//    sentinel left index `left.shape().0` (producing null in left columns).
+// 4. Build left columns using the left-index list (sentinels become null).
+// 5. For Outer: overlay right-key values onto the key column for right-only rows.
+// 6. Append right columns (excluding the key column, renaming collisions with `_right`).
+//
+// Complexity: O(L + R) for hash-map build/lookup. O(L * M) worst case if every left
+// row matches M right rows (one-to-many join). Memory: proportional to output row count.
+fn join_impl(
+    left: &DataFrame,
+    right: &DataFrame,
+    left_on: &str,
+    right_on: &str,
+    join_type: JoinType,
+) -> Result<DataFrame, RusticFramesError> {
+    let right_col = right.select(right_on)?;
+    let left_col = left.select(left_on)?;
+
+    // Keys must belong to the same domain: both strings or both numeric.
+    // Mixing Utf8 with numeric keys used to produce a silently empty join.
+    let left_is_str = left_col.dtype() == &DataType::Utf8;
+    let right_is_str = right_col.dtype() == &DataType::Utf8;
+    if left_is_str != right_is_str {
+        return Err(RusticFramesError::TypeMismatch(format!(
+            "join keys must both be strings or both be numeric: left {:?} vs right {:?}",
+            left_col.dtype(),
+            right_col.dtype()
+        )));
+    }
+    let right_map = JoinMap::build(right_col)?;
+
+    let left_names = left.column_names();
+    let (out_left_indices, out_right_indices) =
+        build_index_lists(left, left_col, right, &right_map, join_type)?;
+
     let left_rows = left.shape().0;
-    let mut new_columns: Vec<Series> = Vec::new();
+    let mut new_columns: Vec<Series> =
+        Vec::with_capacity(left.columns().len() + right.columns().len());
 
     // Left indices >= left_rows are sentinels for right-only rows (outer join):
     // they become null slots in the index array, producing nulls in left columns.
@@ -248,10 +304,6 @@ fn join_impl(
         new_columns.push(col.with_data(built));
     }
 
-    // For outer join, overlay right key values onto the left key column
-    // for right-only rows (where left sentinel index is used). The zip
-    // kernel keeps the left value where present and falls back to the
-    // right value otherwise.
     if join_type == JoinType::Outer {
         let key_pos = left
             .columns()
@@ -259,23 +311,22 @@ fn join_impl(
             .position(|c| c.name() == left_on)
             .ok_or_else(|| RusticFramesError::ColumnNotFound(left_on.to_string()))?;
         let right_key = right.select(right_on)?;
-        let left_taken = new_columns[key_pos].data();
-        let right_taken = take_rows(right_key.data().as_ref(), &right_idx_array)?;
-        let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
-        let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
-        new_columns[key_pos] = new_columns[key_pos].derived(left_on, overlaid);
+        overlay_outer_key(
+            &mut new_columns,
+            key_pos,
+            left_on,
+            right_key,
+            &right_idx_array,
+        )?;
     }
 
-    let mut emitted_right: Vec<String> = Vec::with_capacity(right.columns().len());
-    for col in right.columns() {
-        if col.name() == right_on {
-            continue;
-        }
-        let out_name = right_column_name(&left_names, &emitted_right, col.name());
-        let built = take_rows(col.data().as_ref(), &right_idx_array)?;
-        emitted_right.push(out_name.clone());
-        new_columns.push(col.derived(&out_name, built));
-    }
+    append_right_columns(
+        right,
+        right_on,
+        &left_names,
+        &right_idx_array,
+        &mut new_columns,
+    )?;
 
     DataFrame::new(new_columns)
 }
