@@ -139,7 +139,9 @@ impl DataFrame {
     /// Groups rows by the values in a column.
     ///
     /// Returns a [`GroupedDataFrame`] that supports `count`, `sum`, `mean`,
-    /// `min`, and `max` aggregation per group.
+    /// `min`, and `max` aggregation per group. Groups are emitted in
+    /// deterministic key order. Returns an error for dtypes without
+    /// grouping semantics.
     ///
     /// # Examples
     ///
@@ -510,7 +512,7 @@ impl GroupedDataFrame {
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
-    /// key and a `count` column.
+    /// key and an `Int64` `count` column.
     ///
     /// # Examples
     ///
@@ -581,8 +583,8 @@ impl GroupedDataFrame {
 
     /// Computes the minimum value of a numeric or date column for each group.
     ///
-    /// Supports all numeric and date types. Returns `f64::NAN` for
-    /// groups with no valid values. The result column is always `Float64`.
+    /// Supports all numeric and date types. NaN values are ignored; returns
+    /// `f64::NAN` for groups with no valid values. The result column is always `Float64`.
     ///
     /// # Examples
     ///
@@ -602,8 +604,8 @@ impl GroupedDataFrame {
 
     /// Computes the maximum value of a numeric or date column for each group.
     ///
-    /// Supports all numeric and date types. Returns `f64::NAN` for
-    /// groups with no valid values. The result column is always `Float64`.
+    /// Supports all numeric and date types. NaN values are ignored; returns
+    /// `f64::NAN` for groups with no valid values. The result column is always `Float64`.
     ///
     /// # Examples
     ///

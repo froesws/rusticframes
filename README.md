@@ -273,16 +273,20 @@ let mixed = df.shuffle().unwrap();  // rows randomly reordered, values stay toge
 ```rust
 let grouped = df.group_by("position").unwrap();
 
-let counts  = grouped.count().unwrap();            // count per group
+let counts  = grouped.count().unwrap();            // count per group (Int64)
 let sum     = grouped.sum("yield").unwrap();       // sum of yield per group
 let avg     = grouped.mean("salary").unwrap();     // mean salary per group
 let hi      = grouped.max("salary").unwrap();      // max salary per group
 let lo      = grouped.min("salary").unwrap();      // min salary per group
 ```
 
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. Aggregations ignore nulls and NaN; groups without valid values yield `NaN`.
+
 ### Joins
 
 Three join types supported. The right-hand join key column is excluded from the result. If a right column name collides with a left column, `_right` is appended.
+
+Both key columns must be strings or both must be numeric (mixing them is an error). Numeric keys are compared in the `f64` domain: `1`, `1.0`, and `true` match each other, `NaN` matches `NaN`, and values above 2^53 lose precision.
 
 ```rust
 let employees  = read_csv("employees.csv").unwrap();
@@ -368,8 +372,14 @@ match df.select("missing_column") {
 
 | Arrow Type | Rust Type | Filter | Sort | Shuffle | Arithmetic | Aggregation |
 |---|---|---|---|---|---|---|---|
+| `Int8` | `i8` | ✓ | ✓ | ✓ | — | — |
+| `Int16` | `i16` | ✓ | ✓ | ✓ | — | — |
 | `Int32` | `i32` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `Int64` | `i64` | ✓ | ✓ | ✓ | — | ✓ |
+| `UInt8` | `u8` | ✓ | ✓ | ✓ | — | — |
+| `UInt16` | `u16` | ✓ | ✓ | ✓ | — | — |
+| `UInt32` | `u32` | ✓ | ✓ | ✓ | — | — |
+| `UInt64` | `u64` | ✓ | ✓ | ✓ | — | — |
 | `Float32` | `f32` | ✓ | ✓ | ✓ | — | ✓ |
 | `Float64` | `f64` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `Utf8` | `&str` / `String` | ✓ | ✓ | ✓ | — | — |
@@ -377,6 +387,8 @@ match df.select("missing_column") {
 | `Date32` | `i32` days | ✓ | ✓ | ✓ | — | ✓ |
 | `Date64` | `i64` ms | ✓ | ✓ | ✓ | — | ✓ |
 | `Timestamp (any unit)` | `i64` | ✓ | ✓ | ✓ | — | ✓ |
+
+All listed types can be used as group-by and join keys.
 
 ## License
 
@@ -388,9 +400,9 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 **Core design decisions:**
 
-- **Single-key joins and group-by.** Both use a dual-HashMap strategy: numeric keys are converted to `i64` without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Multi-key operations are not yet supported.
+- **Single-key joins and group-by.** Both use a dual-HashMap strategy: numeric keys are converted to total-order `u64` keys without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Group results are emitted in deterministic key order. Multi-key operations are not yet supported.
 
-- **Float keys are exact in group-by and joins.** Float values use their raw IEEE 754 bits as `i64` keys, which is collision-free: distinct floats never merge. Negative zero is normalized to `+0.0`.
+- **Numeric keys unify in the `f64` domain.** Integers, floats, dates, timestamps, and booleans share one key domain: `Int32 1 == Int64 1 == Float64 1.0 == true`. Negative zero is normalized, NaN matches NaN, and values above 2^53 lose precision when converted.
 
 - **All aggregations return `Float64`.** This simplifies the API (single output type) but loses precision for `i64` values above 2^53.
 
