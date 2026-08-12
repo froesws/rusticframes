@@ -248,7 +248,7 @@ where
             #[cfg(feature = "simd")]
             {
                 if arr1.null_count() == 0 && arr2.null_count() == 0 {
-                    if op.checks_division_by_zero() && arr2.values().iter().any(|&v| v == 0.0) {
+                    if op.checks_division_by_zero() && arr2.values().contains(&0.0) {
                         return Err(RusticFramesError::DivisionByZero);
                     }
                     return simd_f64_binary_op(

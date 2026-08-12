@@ -5,7 +5,7 @@
 //! with its original row-mates.
 
 use crate::{DataFrame, RusticFramesError};
-use rand::Rng;
+use rand::RngExt;
 
 impl DataFrame {
     /// Randomly shuffles all rows using the Fisher-Yates algorithm.
@@ -35,10 +35,10 @@ impl DataFrame {
         }
 
         let mut indices: Vec<usize> = (0..n_rows).collect();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let len = indices.len();
         for i in (1..len).rev() {
-            let j = rng.gen_range(0..=i);
+            let j = rng.random_range(0..=i);
             indices.swap(i, j);
         }
 
