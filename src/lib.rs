@@ -43,6 +43,7 @@ pub use error::RusticFramesError;
 pub use io::csv::{read_csv, write_csv};
 pub use io::parquet::{read_parquet, write_parquet};
 pub use numeric::Numeric;
+pub use series::IntoDatum;
 pub use series::IntoSeries;
 pub use series::Series;
 pub use utils::expected_array;

@@ -177,4 +177,28 @@ let ms: i64 = 1700000000000;
 let ts = Series::from_timestamp_ms(\"ts\", vec![ms, ms + 1000]);
 let mask = ts.greater_than(Numeric::timestamp_millis(ms)).unwrap();"
     );
+
+    scalar_ctor!(
+        "Creates a `Utf8` scalar.",
+        utf8,
+        &str,
+        arrow::array::StringArray,
+        "use rusticframes::{Series, Numeric};
+let s = Series::from(\"name\", vec![\"alice\", \"bob\", \"carol\"]);
+let mask = s.equal(Numeric::utf8(\"bob\")).unwrap();"
+    );
+
+    /// Creates a null `Utf8` scalar.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{Series, Numeric};
+    /// let s = Series::from("x", vec![Some("a"), None, Some("c")]);
+    /// let mask = s.equal(Numeric::null_utf8()).unwrap();
+    /// assert_eq!(mask.len(), 3);
+    /// ```
+    pub fn null_utf8() -> arrow::array::Scalar<arrow::array::StringArray> {
+        arrow::array::Scalar::new(arrow::array::StringArray::from(vec![None::<&str>]))
+    }
 }

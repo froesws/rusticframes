@@ -46,15 +46,87 @@ use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::DataType;
 use std::sync::Arc;
 
+/// Converts a comparison value into an Arrow [`arrow::array::Datum`].
+///
+/// Implemented for the Arrow types that comparison kernels accept natively
+/// (scalars built with [`crate::Numeric`], array references), plus textual
+/// values (`&str` and `String`), which Arrow's `Datum` does not accept.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{Series, IntoDatum};
+///
+/// let s = Series::from("name", vec!["alice", "bob"]);
+/// let mask = s.equal("bob").unwrap();
+/// assert_eq!(mask.len(), 2);
+/// ```
+pub trait IntoDatum {
+    /// The concrete [`arrow::array::Datum`] type produced by this value.
+    type Datum: arrow::array::Datum;
+
+    /// Converts `self` into an Arrow datum.
+    fn into_datum(self) -> Self::Datum;
+}
+
+impl<A: arrow::array::Array> IntoDatum for arrow::array::Scalar<A> {
+    type Datum = arrow::array::Scalar<A>;
+
+    fn into_datum(self) -> Self::Datum {
+        self
+    }
+}
+
+impl IntoDatum for arrow::array::ArrayRef {
+    type Datum = arrow::array::ArrayRef;
+
+    fn into_datum(self) -> Self::Datum {
+        self
+    }
+}
+
+impl<'a> IntoDatum for &'a dyn arrow::array::Array {
+    type Datum = &'a dyn arrow::array::Array;
+
+    fn into_datum(self) -> Self::Datum {
+        self
+    }
+}
+
+impl<'a> IntoDatum for &'a arrow::array::ArrayRef {
+    type Datum = &'a arrow::array::ArrayRef;
+
+    fn into_datum(self) -> Self::Datum {
+        self
+    }
+}
+
+impl IntoDatum for &str {
+    type Datum = arrow::array::Scalar<arrow::array::StringArray>;
+
+    fn into_datum(self) -> Self::Datum {
+        arrow::array::Scalar::new(arrow::array::StringArray::from(vec![Some(self)]))
+    }
+}
+
+impl IntoDatum for String {
+    type Datum = arrow::array::Scalar<arrow::array::StringArray>;
+
+    fn into_datum(self) -> Self::Datum {
+        arrow::array::Scalar::new(arrow::array::StringArray::from(vec![Some(self.as_str())]))
+    }
+}
+
 macro_rules! impl_comparison_op {
     ($func_name:ident, $kernel:path, $doc:expr) => {
         #[doc = $doc]
         pub fn $func_name(
             &self,
-            value: impl arrow::array::Datum,
+            value: impl crate::IntoDatum,
         ) -> Result<Series, RusticFramesError> {
+            let datum = value.into_datum();
             let lhs: &dyn arrow::array::Array = self.data.as_ref();
-            let boolean_array = $kernel(&lhs, &value)?;
+            let boolean_array = $kernel(&lhs, &datum)?;
             Ok(Series::new(self.name(), std::sync::Arc::new(boolean_array)))
         }
     };

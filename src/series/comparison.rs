@@ -38,6 +38,7 @@ impl Series {
         equal,
         arrow::compute::kernels::cmp::eq,
         "Returns `true` where values are **equal to** `value`.\n\n\
+         Textual values are accepted directly via [`crate::IntoDatum`].\n\n\
          # Examples\n\n\
          ```\n\
          use rusticframes::{Series, Numeric};\n\
@@ -45,6 +46,10 @@ impl Series {
          let s = Series::from(\"x\", vec![5i32, 5, 3]);\n\
          let mask = s.equal(Numeric::int32(5)).unwrap();\n\
          assert_eq!(mask.len(), 3);\n\
+         \n\
+         let names = Series::from(\"name\", vec![\"alice\", \"bob\"]);\n\
+         let hits = names.equal(\"bob\").unwrap();\n\
+         assert_eq!(hits.len(), 2);\n\
          ```"
     );
     impl_comparison_op!(
