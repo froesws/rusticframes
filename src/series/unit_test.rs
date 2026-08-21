@@ -1304,6 +1304,65 @@ fn test_comparison_boolean() {
 }
 
 #[test]
+fn test_comparison_string_literals() {
+    let s = Series::from("name", vec!["alice", "bob", "carol"]);
+
+    let eq = s.equal("bob").unwrap();
+    assert_eq!(eq.value_at(0).unwrap(), "false");
+    assert_eq!(eq.value_at(1).unwrap(), "true");
+    assert_eq!(eq.value_at(2).unwrap(), "false");
+
+    let neq = s.not_equal("bob").unwrap();
+    assert_eq!(neq.value_at(1).unwrap(), "false");
+
+    let gt = s.greater_than("bob").unwrap();
+    assert_eq!(gt.value_at(0).unwrap(), "false");
+    assert_eq!(gt.value_at(1).unwrap(), "false");
+    assert_eq!(gt.value_at(2).unwrap(), "true");
+
+    let gte = s.greater_than_or_equal("bob").unwrap();
+    assert_eq!(gte.value_at(1).unwrap(), "true");
+
+    let lt = s.less_than("bob").unwrap();
+    assert_eq!(lt.value_at(0).unwrap(), "true");
+    assert_eq!(lt.value_at(2).unwrap(), "false");
+
+    let lte = s.less_than_or_equal("bob").unwrap();
+    assert_eq!(lte.value_at(1).unwrap(), "true");
+
+    let owned = s.equal("bob".to_string()).unwrap();
+    assert_eq!(owned.value_at(1).unwrap(), "true");
+}
+
+#[test]
+fn test_comparison_string_numeric_ctrs() {
+    let s = Series::from("name", vec!["alice", "bob", "carol"]);
+
+    let eq = s.equal(Numeric::utf8("bob")).unwrap();
+    assert_eq!(eq.value_at(1).unwrap(), "true");
+
+    let null = Series::from("x", vec![Some("a"), None, Some("c")]);
+    let null_eq = null.equal(Numeric::null_utf8()).unwrap();
+    assert_eq!(null_eq.value_at(0).unwrap(), "null");
+    assert_eq!(null_eq.value_at(1).unwrap(), "null");
+    assert_eq!(null_eq.value_at(2).unwrap(), "null");
+
+    let mask = s.equal(Numeric::null_utf8()).unwrap();
+    assert_eq!(mask.value_at(0).unwrap(), "null");
+    assert_eq!(mask.value_at(1).unwrap(), "null");
+    assert_eq!(mask.value_at(2).unwrap(), "null");
+}
+
+#[test]
+fn test_comparison_string_null_propagation() {
+    let s = Series::from("x", vec![Some("a"), None, Some("c")]);
+    let mask = s.equal("a").unwrap();
+    assert_eq!(mask.value_at(0).unwrap(), "true");
+    assert_eq!(mask.value_at(1).unwrap(), "null");
+    assert_eq!(mask.value_at(2).unwrap(), "false");
+}
+
+#[test]
 fn test_comparison_date64() {
     let s = Series::from_date64("d", vec![0, 86_400_000, 2 * 86_400_000]);
     let gt = s.greater_than(Numeric::date64(0)).unwrap();
