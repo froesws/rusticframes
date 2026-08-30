@@ -209,6 +209,8 @@ let adults = df.filter_by_mask(&mask).unwrap();
 
 The [`Numeric`](https://docs.rs/rusticframes/latest/rusticframes/struct.Numeric.html) struct provides ergonomic constructors for creating typed Arrow scalars used in comparison operations. It is a zero-sized struct that serves as a namespace — prefer `Numeric::int32(5)` over the more verbose `Scalar::new(Int32Array::from(vec![5]))`.
 
+Textual columns can be compared directly against `&str` or `String` — Arrow's `Datum` does not accept strings natively, so comparison methods accept anything implementing the crate's [`IntoDatum`](https://docs.rs/rusticframes/latest/rusticframes/trait.IntoDatum.html) trait instead. Prefer `names.equal("bob")` over the equivalent `names.equal(Numeric::utf8("bob"))`.
+
 | Constructor | Arrow Type |
 |---|---|
 | `Numeric::int8(v)` | `Int8` |
@@ -225,6 +227,8 @@ The [`Numeric`](https://docs.rs/rusticframes/latest/rusticframes/struct.Numeric.
 | `Numeric::date32(days)` | `Date32` |
 | `Numeric::date64(ms)` | `Date64` |
 | `Numeric::timestamp_millis(ms)` | `Timestamp(Millisecond)` |
+| `Numeric::utf8(text)` | `Utf8` |
+| `Numeric::null_utf8()` | `Utf8` (null) |
 
 ### Sorting
 
