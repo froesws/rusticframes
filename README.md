@@ -396,7 +396,15 @@ All listed types can be used as group-by and join keys.
 
 ## License
 
-MIT — see `src/lib.rs` header.
+MIT — see [LICENSE](LICENSE).
+
+## Roadmap
+
+Planned improvements for the next release:
+
+- **Multithreading with Rayon** — parallel group-by aggregations, joins, and series aggregations.
+- **Extended SIMD** — accelerated arithmetic for `f32`/`i32`/`i64` and columns with nulls, plus SIMD aggregations and key conversion.
+- **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
 
 ## Architecture
 

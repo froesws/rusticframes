@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Planned
+
+- **Multithreading with Rayon** — parallel group-by aggregations, joins, and series aggregations.
+- **Extended SIMD** — accelerated arithmetic for `f32`/`i32`/`i64` and columns with nulls, plus SIMD aggregations and key conversion.
+- **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
+
+## [0.1.0] - 2026-09-10
+
+Initial release.
+
+### Added
+
+- `Series`: named, typed columns backed by Apache Arrow arrays, with `Display`, configurable date formats, and zero-copy slicing.
+- `DataFrame`: column management, row access, rename, and pretty-printing.
+- Arithmetic: `add`, `subtract`, `multiply`, `divide`, and `modulo` for `Int32`/`Float64`, with an optional SIMD fast path for null-free `Float64` columns (`simd` feature).
+- Aggregations: `sum`, `mean`, `min`, `max`, `count`, `std`, and `var`.
+- Comparisons: `greater_than`, `less_than`, `equal`, `not_equal`, `greater_than_or_equal`, and `less_than_or_equal`, including textual comparison.
+- Null handling: `is_null`, `is_not_null`, `fill_null`, and `drop_null`.
+- DataFrame operations: `filter_by_mask`, `sort_by`, `shuffle`, `group_by` (count/sum/mean/min/max), and inner/left/outer joins.
+- I/O: CSV and Parquet read/write with schema inference.
+- Dates: `Date32`, `Date64`, and all timestamp units, with strict validation and configurable display formats.
