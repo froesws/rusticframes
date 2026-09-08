@@ -8,7 +8,7 @@ rust-version = "1.89"
 license = "MIT"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("csv", "json", "prettyprint", "simd"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("csv", "json", "prettyprint", "rayon", "simd"))'] }
 
 [lints.clippy]
 correctness = "deny"
@@ -30,9 +30,12 @@ opt-level = 3
 # - simd: SIMD-accelerated arithmetic (Float32/Float64 add/sub/mul/div,
 #   including columns with nulls; Int32/Int64 add/sub on null-free columns),
 #   via the `wide` crate. Disabled by default.
+# - rayon: multithreaded kernels for aggregations, group-by, joins, sorting,
+#   and key extraction via the `rayon` crate. Disabled by default.
 [features]
 default = []
 simd = ["dep:wide"]
+rayon = ["dep:rayon"]
 
 [dependencies]
 arrow = {version = "59.3.0", features = ["prettyprint", "csv", "json"]}
@@ -43,3 +46,4 @@ ahash = "0.8"
 thiserror = "2"
 serde_json = "1"
 wide = { version = "1.7", optional = true }
+rayon = { version = "1.10", optional = true }
