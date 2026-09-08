@@ -1,7 +1,11 @@
-//! Aggregation and statistical operations on `Series`.
+//! # Aggregation and statistical operations on `Series`.
 //!
 //! All functions ignore null values. Standard deviation and variance use
 //! the **sample** formula (n-1 denominator).
+//!
+//! With the `simd` feature enabled, `sum`, `min`, and `max` on null-free
+//! `Float64` columns take a SIMD fast path; the scalar fallback is used
+//! otherwise.
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
@@ -126,7 +130,12 @@ impl Series {
             DataType::Int32 => sum_int_body!(self, arrow::array::Int32Array),
             DataType::Int64 => sum_int_body!(self, arrow::array::Int64Array),
             DataType::Float32 => sum_f64_body!(self, arrow::array::Float32Array),
-            DataType::Float64 => sum_f64_body!(self, arrow::array::Float64Array),
+            DataType::Float64 => {
+                let arr = self
+                    .as_primitive::<arrow::array::Float64Array>()
+                    .ok_or_else(|| expected_array("Float64Array"))?;
+                Ok(sum_f64_impl(arr))
+            }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "sum() not supported for {:?}",
                 self.dtype()
@@ -188,7 +197,10 @@ impl Series {
                 minmax_body!(self, arrow::array::Float32Array, <, |v: f32| v.is_nan())
             }
             DataType::Float64 => {
-                minmax_body!(self, arrow::array::Float64Array, <, |v: f64| v.is_nan())
+                let arr = self
+                    .as_primitive::<arrow::array::Float64Array>()
+                    .ok_or_else(|| expected_array("Float64Array"))?;
+                Ok(minmax_f64_impl(arr, false))
             }
             DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, <, |_: i32| false),
             DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, <, |_: i64| false),
@@ -225,7 +237,10 @@ impl Series {
                 minmax_body!(self, arrow::array::Float32Array, >, |v: f32| v.is_nan())
             }
             DataType::Float64 => {
-                minmax_body!(self, arrow::array::Float64Array, >, |v: f64| v.is_nan())
+                let arr = self
+                    .as_primitive::<arrow::array::Float64Array>()
+                    .ok_or_else(|| expected_array("Float64Array"))?;
+                Ok(minmax_f64_impl(arr, true))
             }
             DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, >, |_: i32| false),
             DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, >, |_: i64| false),
@@ -352,4 +367,150 @@ impl Series {
             ))),
         }
     }
+}
+
+// Sum of a Float64 column. Null-free columns take the SIMD fast path when
+// the `simd` feature is enabled; null-containing columns sum scalar.
+fn sum_f64_impl(arr: &arrow::array::Float64Array) -> f64 {
+    if arr.null_count() == 0 {
+        #[cfg(feature = "simd")]
+        {
+            return simd_f64_sum(arr.values());
+        }
+        #[cfg(not(feature = "simd"))]
+        {
+            return arr.values().iter().sum();
+        }
+    }
+    let mut sum: f64 = 0.0;
+    for i in 0..arr.len() {
+        if arr.is_valid(i) {
+            sum += arr.value(i);
+        }
+    }
+    sum
+}
+
+// Minimum (is_max = false) or maximum (is_max = true) of a Float64 column,
+// skipping NaN values. Null-free columns take the SIMD fast path when the
+// `simd` feature is enabled.
+fn minmax_f64_impl(arr: &arrow::array::Float64Array, is_max: bool) -> Option<f64> {
+    if arr.null_count() == 0 {
+        #[cfg(feature = "simd")]
+        {
+            return simd_f64_minmax(arr.values(), is_max);
+        }
+        #[cfg(not(feature = "simd"))]
+        {
+            let mut best = None;
+            for &v in arr.values() {
+                if v.is_nan() {
+                    continue;
+                }
+                best = Some(match best {
+                    None => v,
+                    Some(m) => {
+                        if (is_max && v > m) || (!is_max && v < m) {
+                            v
+                        } else {
+                            m
+                        }
+                    }
+                });
+            }
+            return best;
+        }
+    }
+    let mut best = None;
+    for i in 0..arr.len() {
+        if arr.is_valid(i) {
+            let v = arr.value(i);
+            if v.is_nan() {
+                continue;
+            }
+            best = Some(match best {
+                None => v,
+                Some(m) => {
+                    if (is_max && v > m) || (!is_max && v < m) {
+                        v
+                    } else {
+                        m
+                    }
+                }
+            });
+        }
+    }
+    best
+}
+
+#[cfg(feature = "simd")]
+fn simd_f64_sum(values: &[f64]) -> f64 {
+    use wide::f64x4;
+
+    const LANES: usize = 4;
+    let len = values.len();
+    let num_chunks = len / LANES;
+    let remainder_start = num_chunks * LANES;
+
+    let mut acc = f64x4::splat(0.0);
+    for i in 0..num_chunks {
+        let offset = i * LANES;
+        acc += f64x4::from(&values[offset..offset + LANES]);
+    }
+    let mut sum = acc.reduce_add();
+    for &v in &values[remainder_start..] {
+        sum += v;
+    }
+    sum
+}
+
+#[cfg(feature = "simd")]
+fn simd_f64_minmax(values: &[f64], is_max: bool) -> Option<f64> {
+    use wide::f64x4;
+
+    const LANES: usize = 4;
+    let len = values.len();
+    let num_chunks = len / LANES;
+    let remainder_start = num_chunks * LANES;
+    // NaN lanes are replaced with the identity for the direction being
+    // computed, which preserves the documented NaN-skipping semantics.
+    let sentinel = if is_max {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
+
+    let mut best = f64x4::splat(sentinel);
+    let mut has_valid = false;
+    for i in 0..num_chunks {
+        let offset = i * LANES;
+        let v = f64x4::from(&values[offset..offset + LANES]);
+        let nan_mask = v.is_nan().to_bits();
+        if !nan_mask.all() {
+            has_valid = true;
+            let clean = nan_mask.select(f64x4::splat(sentinel), v);
+            best = if is_max {
+                f64x4::max(best, clean)
+            } else {
+                f64x4::min(best, clean)
+            };
+        }
+    }
+
+    let best_arr: [f64; LANES] = best.into();
+    let mut m = if is_max {
+        best_arr.into_iter().fold(f64::NEG_INFINITY, f64::max)
+    } else {
+        best_arr.into_iter().fold(f64::INFINITY, f64::min)
+    };
+
+    for &v in &values[remainder_start..] {
+        if v.is_nan() {
+            continue;
+        }
+        has_valid = true;
+        m = if is_max { m.max(v) } else { m.min(v) };
+    }
+
+    has_valid.then_some(m)
 }

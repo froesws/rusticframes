@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
 - SIMD-accelerated `add`/`subtract` for null-free `Int32` and `Int64` columns, with per-lane overflow detection.
 - SIMD float arithmetic now also handles columns with nulls (validity handled per lane).
+- SIMD-accelerated `sum`, `min`, and `max` on null-free `Float64` columns.
 
 ### Planned
 

@@ -2298,6 +2298,64 @@ fn test_sum_float64_exact_value() {
 }
 
 #[test]
+fn test_sum_float64_chunk_boundaries() {
+    // Lengths around the 4-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback.
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+        let vals: Vec<f64> = (0..len).map(|i| i as f64).collect();
+        let s = Series::from("x", vals);
+        let expected = (len as f64) * (len as f64 - 1.0) / 2.0;
+        let result = s.sum().unwrap();
+        assert!((result - expected).abs() < 1e-6, "len {len}: {result} vs {expected}");
+    }
+}
+
+#[test]
+fn test_sum_float64_nan_propagates() {
+    let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
+    assert!(s.sum().unwrap().is_nan());
+}
+
+#[test]
+fn test_min_max_float64_chunk_boundaries_with_nan() {
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 17, 1000] {
+        let mut vals: Vec<f64> = (0..len).map(|i| (i as f64) - 500.0).collect();
+        if len > 2 {
+            vals[1] = f64::NAN;
+        }
+        if len > 6 {
+            vals[6] = f64::NAN;
+        }
+        let s = Series::from("x", vals);
+        let min = s.min().unwrap();
+        let max = s.max().unwrap();
+        if len == 0 {
+            assert_eq!(min, None);
+            assert_eq!(max, None);
+        } else {
+            assert_eq!(min, Some(-500.0));
+            assert_eq!(max, Some(len as f64 - 1.0 - 500.0));
+        }
+    }
+}
+
+#[test]
+fn test_min_max_float64_all_nan_chunked() {
+    let vals: Vec<f64> = vec![f64::NAN; 9];
+    let s = Series::from("x", vals);
+    assert_eq!(s.min().unwrap(), None);
+    assert_eq!(s.max().unwrap(), None);
+}
+
+#[test]
+fn test_sum_float64_with_nulls_chunk_boundaries() {
+    let vals: Vec<Option<f64>> = (0..10).map(|i| if i % 3 == 0 { None } else { Some(i as f64) }).collect();
+    let s = Series::from("x", vals);
+    let expected: f64 = (0..10).filter(|i| i % 3 != 0).map(|i| i as f64).sum();
+    assert!((s.sum().unwrap() - expected).abs() < 1e-10);
+}
+
+#[test]
 fn test_count_non_null_utf8() {
     let s = Series::from("x", vec![Some("a"), None, Some("b")]);
     assert_eq!(s.count_non_null(), 2);
