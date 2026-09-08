@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SIMD float arithmetic now also handles columns with nulls (validity handled per lane).
 - SIMD-accelerated `sum`, `min`, and `max` on null-free `Float64` columns.
 - SIMD-accelerated `std` and `var` on null-free `Float64` columns (chunked Welford accumulation with a parallel merge).
+- Vectorized `Float64` key extraction for joins and group-by (null-free columns).
 
 ### Planned
 

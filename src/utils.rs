@@ -104,6 +104,42 @@ fn f64_total_order_key(v: f64) -> u64 {
     }
 }
 
+// Vectorized equivalent of `f64_total_order_key`, processing four values
+// per chunk. The bit-twiddling is expressed with the mask operations that
+// `wide`'s unsigned types provide (no full arithmetic on `u64x4`).
+#[cfg(feature = "simd")]
+fn simd_f64_total_order_keys(values: &[f64]) -> Vec<u64> {
+    use wide::{f64x4, u64x4};
+
+    const LANES: usize = 4;
+    let len = values.len();
+    let num_chunks = len / LANES;
+    let remainder_start = num_chunks * LANES;
+    let mut out = Vec::with_capacity(len);
+
+    for i in 0..num_chunks {
+        let offset = i * LANES;
+        let v = f64x4::from(&values[offset..offset + LANES]);
+        let mut bits = v.to_bits();
+        let zero_mask = v.simd_eq(f64x4::splat(0.0));
+        bits = zero_mask.select(u64x4::splat(0), bits);
+        let nan_mask = v.simd_ne(v);
+        bits = nan_mask.select(u64x4::splat(f64::NAN.to_bits()), bits);
+        let is_neg = bits
+            .unbounded_shr_scalar(63)
+            .simd_eq(u64x4::splat(1));
+        let key = is_neg.select(!bits, bits ^ u64x4::splat(1u64 << 63));
+        let arr: [u64; LANES] = key.into();
+        out.extend_from_slice(&arr);
+    }
+
+    for &v in &values[remainder_start..] {
+        out.push(f64_total_order_key(v));
+    }
+
+    out
+}
+
 // Extracts the values of one primitive array type into `keys` in a single
 // typed pass, converting each value to a total-order u64 with `convert`.
 fn extract_keys<T>(
@@ -201,7 +237,19 @@ pub(crate) fn numeric_keys(
                 })?
             }
         },
-        DataType::Float64 => extract_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?,
+        DataType::Float64 => {
+            let arr = col
+                .as_primitive::<arrow::array::Float64Array>()
+                .ok_or_else(|| expected_array("Float64Array"))?;
+            #[cfg(feature = "simd")]
+            {
+                if arr.null_count() == 0 {
+                    keys.extend(simd_f64_total_order_keys(arr.values()).into_iter().map(Some));
+                    return Ok(keys);
+                }
+            }
+            extract_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?
+        }
         DataType::Float32 => {
             extract_keys::<Float32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
@@ -226,4 +274,44 @@ pub(crate) fn numeric_keys(
         }
     }
     Ok(keys)
+}
+
+#[cfg(all(test, feature = "simd"))]
+mod simd_tests {
+    use super::{f64_total_order_key, simd_f64_total_order_keys};
+
+    #[test]
+    fn test_simd_f64_total_order_keys_matches_scalar() {
+        let values: Vec<f64> = (0..100)
+            .map(|i| i as f64 - 50.0)
+            .chain([
+                0.0,
+                -0.0,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                9_007_199_254_740_993.0,
+                f64::MIN_POSITIVE,
+            ])
+            .collect();
+        let scalar: Vec<u64> = values
+            .iter()
+            .map(|&v| f64_total_order_key(v))
+            .collect();
+        let simd = simd_f64_total_order_keys(&values);
+        assert_eq!(simd, scalar);
+    }
+
+    #[test]
+    fn test_simd_f64_total_order_keys_chunk_boundaries() {
+        for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+            let values: Vec<f64> = (0..len).map(|i| (i as f64 - 500.0) / 3.0).collect();
+            let scalar: Vec<u64> = values
+                .iter()
+                .map(|&v| f64_total_order_key(v))
+                .collect();
+            let simd = simd_f64_total_order_keys(&values);
+            assert_eq!(simd, scalar, "len {len}");
+        }
+    }
 }
