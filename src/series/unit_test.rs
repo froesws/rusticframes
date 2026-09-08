@@ -1955,6 +1955,97 @@ fn test_arithmetic_float32_mixed_type_errors() {
 }
 
 #[test]
+fn test_add_int32_chunk_boundaries() {
+    // Lengths around the 8-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback.
+    for len in [0usize, 1, 7, 8, 9, 16, 17, 1000] {
+        let a: Vec<i32> = (0..len).map(|i| i as i32).collect();
+        let b: Vec<i32> = (0..len).map(|i| (i * 3) as i32).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.add(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    (i as i32 + (i * 3) as i32).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_subtract_int32_chunk_boundaries() {
+    for len in [0usize, 1, 7, 8, 9, 16, 17, 1000] {
+        let a: Vec<i32> = (0..len).map(|i| (i * 5) as i32).collect();
+        let b: Vec<i32> = (0..len).map(|i| (i * 2) as i32).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.subtract(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    ((i * 5) as i32 - (i * 2) as i32).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_add_int32_overflow_in_first_chunk() {
+    let mut a: Vec<i32> = vec![1; 8];
+    a[2] = i32::MAX;
+    let mut b: Vec<i32> = vec![1; 8];
+    b[2] = 1;
+    let err = Series::from("a", a)
+        .add(&Series::from("b", b))
+        .unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int32 at index 2"));
+}
+
+#[test]
+fn test_add_int32_overflow_in_later_chunk() {
+    // 20 values: the 9th chunk boundary is crossed before the overflow,
+    // so the error must report the absolute index.
+    let mut a: Vec<i32> = vec![0; 20];
+    a[17] = i32::MAX;
+    let mut b: Vec<i32> = vec![0; 20];
+    b[17] = 1;
+    let err = Series::from("a", a)
+        .add(&Series::from("b", b))
+        .unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int32 at index 17"));
+}
+
+#[test]
+fn test_subtract_int32_overflow_at_min() {
+    let mut a: Vec<i32> = vec![0; 9];
+    a[8] = i32::MIN;
+    let mut b: Vec<i32> = vec![0; 9];
+    b[8] = 1;
+    let err = Series::from("a", a)
+        .subtract(&Series::from("b", b))
+        .unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int32 at index 8"));
+}
+
+#[test]
+fn test_add_int32_with_nulls_skips_overflow_check() {
+    // Null lanes must not trigger the overflow error: only valid pairs
+    // are checked, matching the scalar semantics.
+    let a = Series::from("a", vec![Some(1i32), None]);
+    let b = Series::from("b", vec![Some(2i32), Some(i32::MAX)]);
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "3");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+}
+
+#[test]
 fn test_modulo_float64_type_mismatch() {
     let a = Series::from("a", vec![10.0, 20.0]);
     let b = Series::from("b", vec![3.0, 4.0]);

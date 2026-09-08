@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
+- SIMD-accelerated `add`/`subtract` for null-free `Int32` columns, with per-lane overflow detection.
 
 ### Planned
 

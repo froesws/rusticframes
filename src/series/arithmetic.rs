@@ -5,9 +5,10 @@
 //! Integer overflow returns [`RusticFramesError::ArithmeticOverflow`].
 //! Division or modulo by zero returns [`RusticFramesError::DivisionByZero`].
 //!
-//! With the `simd` feature enabled, `add`, `subtract`, `multiply`, and
-//! `divide` on null-free `Float32` and `Float64` columns take a SIMD fast
-//! path; the scalar fallback is used otherwise.
+//! With the `simd` feature enabled, `add` and `subtract` on null-free
+//! `Int32` columns, and `add`, `subtract`, `multiply`, and `divide` on
+//! null-free `Float32` and `Float64` columns, take a SIMD fast path; the
+//! scalar fallback is used otherwise.
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
@@ -216,6 +217,23 @@ where
                 .as_primitive::<arrow::array::Int32Array>()
                 .ok_or_else(|| expected_array("Int32Array"))?;
 
+            #[cfg(feature = "simd")]
+            {
+                if arr1.null_count() == 0
+                    && arr2.null_count() == 0
+                    && matches!(op, OpKind::Add | OpKind::Sub)
+                {
+                    return simd_i32_binary_op(
+                        arr1.values(),
+                        arr2.values(),
+                        op,
+                        s1.name(),
+                        s2.name(),
+                        op_name,
+                    );
+                }
+            }
+
             let mut builder = arrow::array::Int32Builder::with_capacity(arr1.len());
             for i in 0..arr1.len() {
                 if arr1.is_valid(i) && arr2.is_valid(i) {
@@ -227,13 +245,13 @@ where
                     match op_i32(arr1.value(i), arr2.value(i)) {
                         Some(v) => builder.append_value(v),
                         None => {
-                            return Err(RusticFramesError::ArithmeticOverflow(format!(
-                                "{} {} {} overflows Int32 at index {}",
+                            return Err(overflow_error(
                                 arr1.value(i),
                                 op_name,
                                 arr2.value(i),
-                                i
-                            )));
+                                i,
+                                "Int32",
+                            ));
                         }
                     }
                 } else {
@@ -333,6 +351,90 @@ where
             s2.dtype()
         ))),
     }
+}
+
+// Cold-path helper: builds the `ArithmeticOverflow` error with a single
+// message format shared by the scalar and SIMD paths.
+#[cold]
+#[inline(never)]
+fn overflow_error<T: std::fmt::Display>(
+    a: T,
+    op_name: &str,
+    b: T,
+    index: usize,
+    type_label: &'static str,
+) -> RusticFramesError {
+    RusticFramesError::ArithmeticOverflow(format!(
+        "{} {} {} overflows {} at index {}",
+        a, op_name, b, type_label, index
+    ))
+}
+
+#[cfg(feature = "simd")]
+fn simd_i32_binary_op(
+    values1: &[i32],
+    values2: &[i32],
+    simd_op: OpKind,
+    name1: &str,
+    name2: &str,
+    op_name: &str,
+) -> Result<Series, RusticFramesError> {
+    use wide::i32x8;
+
+    const LANES: usize = 8;
+    let len = values1.len();
+    let num_chunks = len / LANES;
+    let remainder_start = num_chunks * LANES;
+
+    let mut builder = arrow::array::Int32Builder::with_capacity(len);
+
+    for i in 0..num_chunks {
+        let offset = i * LANES;
+        let v1 = i32x8::from(&values1[offset..offset + LANES]);
+        let v2 = i32x8::from(&values2[offset..offset + LANES]);
+        let (result, overflow) = match simd_op {
+            OpKind::Add => v1.overflowing_add(v2),
+            OpKind::Sub => v1.overflowing_sub(v2),
+            // Unreachable: the Int32 SIMD path is only entered for add/sub.
+            _ => unreachable!("SIMD i32 path only handles add and subtract"),
+        };
+        if overflow.any() {
+            let mask_arr: [i32; LANES] = overflow.into();
+            let lane = mask_arr
+                .iter()
+                .position(|&m| m != 0)
+                .expect("any() guarantees at least one overflowing lane");
+            let index = offset + lane;
+            return Err(overflow_error(
+                values1[index],
+                op_name,
+                values2[index],
+                index,
+                "Int32",
+            ));
+        }
+        let arr: [i32; LANES] = result.into();
+        builder.append_slice(&arr);
+    }
+
+    for i in remainder_start..len {
+        let result = match simd_op {
+            OpKind::Add => values1[i].checked_add(values2[i]),
+            OpKind::Sub => values1[i].checked_sub(values2[i]),
+            _ => unreachable!("SIMD i32 path only handles add and subtract"),
+        };
+        match result {
+            Some(v) => builder.append_value(v),
+            None => {
+                return Err(overflow_error(values1[i], op_name, values2[i], i, "Int32"));
+            }
+        }
+    }
+
+    Ok(Series::new(
+        format!("{} {} {}", name1, op_name, name2),
+        Arc::new(builder.finish()),
+    ))
 }
 
 #[cfg(feature = "simd")]
