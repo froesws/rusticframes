@@ -2291,6 +2291,36 @@ fn test_std_var_exact_zero() {
 }
 
 #[test]
+fn test_var_float64_chunk_boundaries() {
+    // Lengths around the 4-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback. The expected
+    // value is computed with a two-pass scalar formula.
+    for len in [0usize, 1, 2, 3, 4, 5, 8, 9, 17, 1000] {
+        let vals: Vec<f64> = (0..len).map(|i| i as f64).collect();
+        let s = Series::from("x", vals);
+        let result = s.var().unwrap();
+        if len < 2 {
+            assert!(result.is_nan(), "len {len}");
+            continue;
+        }
+        let n = len as f64;
+        let mean = (n - 1.0) / 2.0;
+        let expected: f64 = (0..len).map(|i| {
+            let d = i as f64 - mean;
+            d * d
+        }).sum::<f64>() / (n - 1.0);
+        assert!((result - expected).abs() < 1e-6, "len {len}: {result} vs {expected}");
+    }
+}
+
+#[test]
+fn test_var_float64_nan_propagates() {
+    let s = Series::from("x", vec![1.0, f64::NAN, 3.0, 4.0]);
+    assert!(s.var().unwrap().is_nan());
+    assert!(s.std().unwrap().is_nan());
+}
+
+#[test]
 fn test_sum_float64_exact_value() {
     let s = Series::from("x", vec![1.5, 2.5, 3.0]);
     let result = s.sum().unwrap();

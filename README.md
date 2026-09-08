@@ -13,7 +13,7 @@ All features are optional; the default build enables none of them.
 
 | Feature | Description |
 |---|---|
-| `simd` | SIMD-accelerated arithmetic: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64` (including columns with nulls), plus `add`/`subtract` on null-free `Int32` and `Int64` columns (via the `wide` crate). Also accelerates `sum`/`min`/`max` on null-free `Float64` columns. Everything else uses the scalar fallback. |
+| `simd` | SIMD-accelerated arithmetic: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64` (including columns with nulls), plus `add`/`subtract` on null-free `Int32` and `Int64` columns (via the `wide` crate). Also accelerates `sum`/`min`/`max`/`std`/`var` on null-free `Float64` columns. Everything else uses the scalar fallback. |
 
 ```toml
 rusticframes = { path = ".", features = ["simd"] }

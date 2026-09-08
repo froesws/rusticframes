@@ -3,9 +3,9 @@
 //! All functions ignore null values. Standard deviation and variance use
 //! the **sample** formula (n-1 denominator).
 //!
-//! With the `simd` feature enabled, `sum`, `min`, and `max` on null-free
-//! `Float64` columns take a SIMD fast path; the scalar fallback is used
-//! otherwise.
+//! With the `simd` feature enabled, `sum`, `min`, `max`, `std`, and `var`
+//! on null-free `Float64` columns take a SIMD fast path; the scalar
+//! fallback is used otherwise.
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
@@ -360,13 +360,110 @@ impl Series {
             DataType::Int32 => welford!(arrow::array::Int32Array),
             DataType::Int64 => welford!(arrow::array::Int64Array),
             DataType::Float32 => welford!(arrow::array::Float32Array),
-            DataType::Float64 => welford!(arrow::array::Float64Array),
+            DataType::Float64 => {
+                let arr = self
+                    .as_primitive::<arrow::array::Float64Array>()
+                    .ok_or_else(|| expected_array("Float64Array"))?;
+                welford_f64_impl(arr)
+            }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "std/var not supported for {:?}",
                 self.dtype()
             ))),
         }
     }
+}
+
+// Single-pass Welford accumulation for Float64 columns. Null-free columns
+// take the SIMD fast path (chunked partial accumulators merged afterwards)
+// when the `simd` feature is enabled.
+fn welford_f64_impl(
+    arr: &arrow::array::Float64Array,
+) -> Result<(f64, usize), RusticFramesError> {
+    if arr.null_count() == 0 {
+        #[cfg(feature = "simd")]
+        {
+            return Ok(simd_f64_welford(arr.values()));
+        }
+        #[cfg(not(feature = "simd"))]
+        {
+            let mut count = 0usize;
+            let mut mean = 0.0f64;
+            let mut m2 = 0.0f64;
+            for &x in arr.values() {
+                count += 1;
+                let delta = x - mean;
+                mean += delta / count as f64;
+                m2 += delta * (x - mean);
+            }
+            return Ok((m2, count));
+        }
+    }
+    let mut count = 0usize;
+    let mut mean = 0.0f64;
+    let mut m2 = 0.0f64;
+    for i in 0..arr.len() {
+        if arr.is_valid(i) {
+            let x = arr.value(i);
+            count += 1;
+            let delta = x - mean;
+            mean += delta / count as f64;
+            m2 += delta * (x - mean);
+        }
+    }
+    Ok((m2, count))
+}
+
+#[cfg(feature = "simd")]
+fn simd_f64_welford(values: &[f64]) -> (f64, usize) {
+    use wide::f64x4;
+
+    const LANES: usize = 4;
+    let len = values.len();
+    let num_chunks = len / LANES;
+    let remainder_start = num_chunks * LANES;
+
+    // One partial Welford accumulator per lane.
+    let mut count = f64x4::splat(0.0);
+    let mut mean = f64x4::splat(0.0);
+    let mut m2 = f64x4::splat(0.0);
+    for i in 0..num_chunks {
+        let offset = i * LANES;
+        let x = f64x4::from(&values[offset..offset + LANES]);
+        count += f64x4::splat(1.0);
+        let delta = x - mean;
+        mean += delta / count;
+        m2 += delta * (x - mean);
+    }
+
+    // Merge the lane accumulators (parallel-Welford merge, Chan et al.).
+    let counts: [f64; LANES] = count.into();
+    let means: [f64; LANES] = mean.into();
+    let m2s: [f64; LANES] = m2.into();
+    let mut total_count = 0usize;
+    let mut total_mean = 0.0f64;
+    let mut total_m2 = 0.0f64;
+    for l in 0..LANES {
+        let lane_count = counts[l] as usize;
+        if lane_count == 0 {
+            continue;
+        }
+        let delta = means[l] - total_mean;
+        let new_count = total_count + lane_count;
+        total_mean += delta * lane_count as f64 / new_count as f64;
+        total_m2 +=
+            m2s[l] + delta * delta * total_count as f64 * lane_count as f64 / new_count as f64;
+        total_count = new_count;
+    }
+
+    for &x in &values[remainder_start..] {
+        total_count += 1;
+        let delta = x - total_mean;
+        total_mean += delta / total_count as f64;
+        total_m2 += delta * (x - total_mean);
+    }
+
+    (total_m2, total_count)
 }
 
 // Sum of a Float64 column. Null-free columns take the SIMD fast path when
