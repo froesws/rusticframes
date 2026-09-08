@@ -7,8 +7,8 @@
 //!
 //! With the `simd` feature enabled, `add` and `subtract` on null-free
 //! `Int32` and `Int64` columns, and `add`, `subtract`, `multiply`, and
-//! `divide` on null-free `Float32` and `Float64` columns, take a SIMD fast
-//! path; the scalar fallback is used otherwise.
+//! `divide` on `Float32` and `Float64` columns (null-free or not), take a
+//! SIMD fast path; the scalar fallback is used otherwise.
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
@@ -335,34 +335,27 @@ where
 
             #[cfg(feature = "simd")]
             {
-                if arr1.null_count() == 0 && arr2.null_count() == 0 {
-                    return simd_f32_binary_op(
-                        arr1.values(),
-                        arr2.values(),
-                        &op_f32,
-                        op,
-                        s1.name(),
-                        s2.name(),
-                        op_name,
-                    );
-                }
+                simd_f32_binary_op(arr1, arr2, &op_f32, op, s1.name(), s2.name(), op_name)
             }
 
-            let mut builder = arrow::array::Float32Builder::with_capacity(arr1.len());
-            for i in 0..arr1.len() {
-                if arr1.is_valid(i) && arr2.is_valid(i) {
-                    if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
-                        return Err(RusticFramesError::DivisionByZero);
+            #[cfg(not(feature = "simd"))]
+            {
+                let mut builder = arrow::array::Float32Builder::with_capacity(arr1.len());
+                for i in 0..arr1.len() {
+                    if arr1.is_valid(i) && arr2.is_valid(i) {
+                        if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
+                            return Err(RusticFramesError::DivisionByZero);
+                        }
+                        builder.append_value(op_f32(arr1.value(i), arr2.value(i)));
+                    } else {
+                        builder.append_null();
                     }
-                    builder.append_value(op_f32(arr1.value(i), arr2.value(i)));
-                } else {
-                    builder.append_null();
                 }
+                Ok(Series::new(
+                    format!("{} {} {}", s1.name(), op_name, s2.name()),
+                    Arc::new(builder.finish()),
+                ))
             }
-            Ok(Series::new(
-                format!("{} {} {}", s1.name(), op_name, s2.name()),
-                Arc::new(builder.finish()),
-            ))
         }
         (DataType::Float64, DataType::Float64) if !op.is_mod_op() => {
             let arr1 = s1
@@ -374,37 +367,27 @@ where
 
             #[cfg(feature = "simd")]
             {
-                if arr1.null_count() == 0 && arr2.null_count() == 0 {
-                    if op.checks_division_by_zero() && arr2.values().contains(&0.0) {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                    return simd_f64_binary_op(
-                        arr1.values(),
-                        arr2.values(),
-                        &op_f64,
-                        op,
-                        s1.name(),
-                        s2.name(),
-                        op_name,
-                    );
-                }
+                simd_f64_binary_op(arr1, arr2, &op_f64, op, s1.name(), s2.name(), op_name)
             }
 
-            let mut builder = arrow::array::Float64Builder::with_capacity(arr1.len());
-            for i in 0..arr1.len() {
-                if arr1.is_valid(i) && arr2.is_valid(i) {
-                    if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
-                        return Err(RusticFramesError::DivisionByZero);
+            #[cfg(not(feature = "simd"))]
+            {
+                let mut builder = arrow::array::Float64Builder::with_capacity(arr1.len());
+                for i in 0..arr1.len() {
+                    if arr1.is_valid(i) && arr2.is_valid(i) {
+                        if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
+                            return Err(RusticFramesError::DivisionByZero);
+                        }
+                        builder.append_value(op_f64(arr1.value(i), arr2.value(i)));
+                    } else {
+                        builder.append_null();
                     }
-                    builder.append_value(op_f64(arr1.value(i), arr2.value(i)));
-                } else {
-                    builder.append_null();
                 }
+                Ok(Series::new(
+                    format!("{} {} {}", s1.name(), op_name, s2.name()),
+                    Arc::new(builder.finish()),
+                ))
             }
-            Ok(Series::new(
-                format!("{} {} {}", s1.name(), op_name, s2.name()),
-                Arc::new(builder.finish()),
-            ))
         }
         _ => Err(RusticFramesError::TypeMismatch(format!(
             "{} not supported between {:?} and {:?}",
@@ -432,238 +415,194 @@ fn overflow_error<T: std::fmt::Display>(
     ))
 }
 
+// Generates the SIMD add/subtract kernel for one integer type. The two
+// instantiations (i32 and i64) differ only in the scalar type, vector type,
+// builder, lane count, and error label.
 #[cfg(feature = "simd")]
-fn simd_i64_binary_op(
-    values1: &[i64],
-    values2: &[i64],
-    simd_op: OpKind,
-    name1: &str,
-    name2: &str,
-    op_name: &str,
-) -> Result<Series, RusticFramesError> {
-    use wide::i64x4;
+macro_rules! simd_int_binary_op {
+    ($name:ident, $scalar:ty, $vec:ty, $builder:ty, $label:literal, $lanes:expr) => {
+        fn $name(
+            values1: &[$scalar],
+            values2: &[$scalar],
+            simd_op: OpKind,
+            name1: &str,
+            name2: &str,
+            op_name: &str,
+        ) -> Result<Series, RusticFramesError> {
+            const LANES: usize = $lanes;
+            let len = values1.len();
+            let num_chunks = len / LANES;
+            let remainder_start = num_chunks * LANES;
 
-    const LANES: usize = 4;
-    let len = values1.len();
-    let num_chunks = len / LANES;
-    let remainder_start = num_chunks * LANES;
+            let mut builder = <$builder>::with_capacity(len);
 
-    let mut builder = arrow::array::Int64Builder::with_capacity(len);
-
-    for i in 0..num_chunks {
-        let offset = i * LANES;
-        let v1 = i64x4::from(&values1[offset..offset + LANES]);
-        let v2 = i64x4::from(&values2[offset..offset + LANES]);
-        let (result, overflow) = match simd_op {
-            OpKind::Add => v1.overflowing_add(v2),
-            OpKind::Sub => v1.overflowing_sub(v2),
-            // Unreachable: the Int64 SIMD path is only entered for add/sub.
-            _ => unreachable!("SIMD i64 path only handles add and subtract"),
-        };
-        if overflow.any() {
-            let mask_arr: [i64; LANES] = overflow.into();
-            let lane = mask_arr
-                .iter()
-                .position(|&m| m != 0)
-                .expect("any() guarantees at least one overflowing lane");
-            let index = offset + lane;
-            return Err(overflow_error(
-                values1[index],
-                op_name,
-                values2[index],
-                index,
-                "Int64",
-            ));
-        }
-        let arr: [i64; LANES] = result.into();
-        builder.append_slice(&arr);
-    }
-
-    for i in remainder_start..len {
-        let result = match simd_op {
-            OpKind::Add => values1[i].checked_add(values2[i]),
-            OpKind::Sub => values1[i].checked_sub(values2[i]),
-            _ => unreachable!("SIMD i64 path only handles add and subtract"),
-        };
-        match result {
-            Some(v) => builder.append_value(v),
-            None => {
-                return Err(overflow_error(values1[i], op_name, values2[i], i, "Int64"));
+            for i in 0..num_chunks {
+                let offset = i * LANES;
+                let v1 = <$vec>::from(&values1[offset..offset + LANES]);
+                let v2 = <$vec>::from(&values2[offset..offset + LANES]);
+                let (result, overflow) = match simd_op {
+                    OpKind::Add => v1.overflowing_add(v2),
+                    OpKind::Sub => v1.overflowing_sub(v2),
+                    // Unreachable: the integer SIMD path is only entered for add/sub.
+                    _ => unreachable!("SIMD integer path only handles add and subtract"),
+                };
+                if overflow.any() {
+                    let mask_arr: [$scalar; LANES] = overflow.into();
+                    let lane = mask_arr
+                        .iter()
+                        .position(|&m| m != 0)
+                        .expect("any() guarantees at least one overflowing lane");
+                    let index = offset + lane;
+                    return Err(overflow_error(
+                        values1[index],
+                        op_name,
+                        values2[index],
+                        index,
+                        $label,
+                    ));
+                }
+                let arr: [$scalar; LANES] = result.into();
+                builder.append_slice(&arr);
             }
-        }
-    }
 
-    Ok(Series::new(
-        format!("{} {} {}", name1, op_name, name2),
-        Arc::new(builder.finish()),
-    ))
-}
-
-#[cfg(feature = "simd")]
-fn simd_i32_binary_op(
-    values1: &[i32],
-    values2: &[i32],
-    simd_op: OpKind,
-    name1: &str,
-    name2: &str,
-    op_name: &str,
-) -> Result<Series, RusticFramesError> {
-    use wide::i32x8;
-
-    const LANES: usize = 8;
-    let len = values1.len();
-    let num_chunks = len / LANES;
-    let remainder_start = num_chunks * LANES;
-
-    let mut builder = arrow::array::Int32Builder::with_capacity(len);
-
-    for i in 0..num_chunks {
-        let offset = i * LANES;
-        let v1 = i32x8::from(&values1[offset..offset + LANES]);
-        let v2 = i32x8::from(&values2[offset..offset + LANES]);
-        let (result, overflow) = match simd_op {
-            OpKind::Add => v1.overflowing_add(v2),
-            OpKind::Sub => v1.overflowing_sub(v2),
-            // Unreachable: the Int32 SIMD path is only entered for add/sub.
-            _ => unreachable!("SIMD i32 path only handles add and subtract"),
-        };
-        if overflow.any() {
-            let mask_arr: [i32; LANES] = overflow.into();
-            let lane = mask_arr
-                .iter()
-                .position(|&m| m != 0)
-                .expect("any() guarantees at least one overflowing lane");
-            let index = offset + lane;
-            return Err(overflow_error(
-                values1[index],
-                op_name,
-                values2[index],
-                index,
-                "Int32",
-            ));
-        }
-        let arr: [i32; LANES] = result.into();
-        builder.append_slice(&arr);
-    }
-
-    for i in remainder_start..len {
-        let result = match simd_op {
-            OpKind::Add => values1[i].checked_add(values2[i]),
-            OpKind::Sub => values1[i].checked_sub(values2[i]),
-            _ => unreachable!("SIMD i32 path only handles add and subtract"),
-        };
-        match result {
-            Some(v) => builder.append_value(v),
-            None => {
-                return Err(overflow_error(values1[i], op_name, values2[i], i, "Int32"));
+            for i in remainder_start..len {
+                let result = match simd_op {
+                    OpKind::Add => values1[i].checked_add(values2[i]),
+                    OpKind::Sub => values1[i].checked_sub(values2[i]),
+                    _ => unreachable!("SIMD integer path only handles add and subtract"),
+                };
+                match result {
+                    Some(v) => builder.append_value(v),
+                    None => {
+                        return Err(overflow_error(values1[i], op_name, values2[i], i, $label));
+                    }
+                }
             }
-        }
-    }
 
-    Ok(Series::new(
-        format!("{} {} {}", name1, op_name, name2),
-        Arc::new(builder.finish()),
-    ))
+            Ok(Series::new(
+                format!("{} {} {}", name1, op_name, name2),
+                Arc::new(builder.finish()),
+            ))
+        }
+    };
+}
+
+// Generates the SIMD arithmetic kernel for one float type. The two
+// instantiations (f32 and f64) differ only in the scalar type, vector type,
+// array/builder types, and lane count.
+#[cfg(feature = "simd")]
+macro_rules! simd_float_binary_op {
+    ($name:ident, $scalar:ty, $vec:ty, $array_ty:ty, $builder:ty, $lanes:expr) => {
+        fn $name<F>(
+            arr1: &$array_ty,
+            arr2: &$array_ty,
+            op: &F,
+            simd_op: OpKind,
+            name1: &str,
+            name2: &str,
+            op_name: &str,
+        ) -> Result<Series, RusticFramesError>
+        where
+            F: Fn($scalar, $scalar) -> $scalar,
+        {
+            const LANES: usize = $lanes;
+            let values1 = arr1.values();
+            let values2 = arr2.values();
+            let len = arr1.len();
+            let num_chunks = len / LANES;
+            let remainder_start = num_chunks * LANES;
+            let null_free = arr1.null_count() == 0 && arr2.null_count() == 0;
+
+            let mut builder = <$builder>::with_capacity(len);
+
+            for i in 0..num_chunks {
+                let offset = i * LANES;
+                let v1 = <$vec>::from(&values1[offset..offset + LANES]);
+                let v2 = <$vec>::from(&values2[offset..offset + LANES]);
+                if simd_op.checks_division_by_zero()
+                    && null_free
+                    && v2.simd_eq(<$vec>::splat(0.0)).any()
+                {
+                    return Err(RusticFramesError::DivisionByZero);
+                }
+                let result = match simd_op {
+                    OpKind::Add => v1 + v2,
+                    OpKind::Sub => v1 - v2,
+                    OpKind::Mul => v1 * v2,
+                    OpKind::Div => v1 / v2,
+                    // Unreachable: modulo is i32-only and never reaches the float SIMD path.
+                    OpKind::Mod => unreachable!("modulo is i32-only"),
+                };
+                let arr: [$scalar; LANES] = result.into();
+                if null_free {
+                    builder.append_slice(&arr);
+                } else {
+                    for (l, &v) in arr.iter().enumerate() {
+                        let idx = offset + l;
+                        if arr1.is_valid(idx) && arr2.is_valid(idx) {
+                            if simd_op.checks_division_by_zero() && values2[idx] == 0.0 {
+                                return Err(RusticFramesError::DivisionByZero);
+                            }
+                            builder.append_value(v);
+                        } else {
+                            builder.append_null();
+                        }
+                    }
+                }
+            }
+
+            for i in remainder_start..len {
+                if arr1.is_valid(i) && arr2.is_valid(i) {
+                    if simd_op.checks_division_by_zero() && values2[i] == 0.0 {
+                        return Err(RusticFramesError::DivisionByZero);
+                    }
+                    builder.append_value(op(values1[i], values2[i]));
+                } else {
+                    builder.append_null();
+                }
+            }
+
+            Ok(Series::new(
+                format!("{} {} {}", name1, op_name, name2),
+                Arc::new(builder.finish()),
+            ))
+        }
+    };
 }
 
 #[cfg(feature = "simd")]
-fn simd_f32_binary_op<F>(
-    values1: &[f32],
-    values2: &[f32],
-    op: &F,
-    simd_op: OpKind,
-    name1: &str,
-    name2: &str,
-    op_name: &str,
-) -> Result<Series, RusticFramesError>
-where
-    F: Fn(f32, f32) -> f32,
-{
-    use wide::f32x8;
-
-    const LANES: usize = 8;
-    let len = values1.len();
-    let num_chunks = len / LANES;
-    let remainder_start = num_chunks * LANES;
-
-    let mut builder = arrow::array::Float32Builder::with_capacity(len);
-
-    for i in 0..num_chunks {
-        let offset = i * LANES;
-        let v1 = f32x8::from(&values1[offset..offset + LANES]);
-        let v2 = f32x8::from(&values2[offset..offset + LANES]);
-        if simd_op.checks_division_by_zero() && v2.simd_eq(f32x8::splat(0.0)).any() {
-            return Err(RusticFramesError::DivisionByZero);
-        }
-        let result = match simd_op {
-            OpKind::Add => v1 + v2,
-            OpKind::Sub => v1 - v2,
-            OpKind::Mul => v1 * v2,
-            OpKind::Div => v1 / v2,
-            // Unreachable: modulo is i32-only and never reaches the f32 SIMD path.
-            OpKind::Mod => unreachable!("modulo is i32-only"),
-        };
-        let arr: [f32; LANES] = result.into();
-        builder.append_slice(&arr);
-    }
-
-    for i in remainder_start..len {
-        if simd_op.checks_division_by_zero() && values2[i] == 0.0 {
-            return Err(RusticFramesError::DivisionByZero);
-        }
-        builder.append_value(op(values1[i], values2[i]));
-    }
-
-    Ok(Series::new(
-        format!("{} {} {}", name1, op_name, name2),
-        Arc::new(builder.finish()),
-    ))
-}
-
+simd_int_binary_op!(
+    simd_i32_binary_op,
+    i32,
+    wide::i32x8,
+    arrow::array::Int32Builder,
+    "Int32",
+    8
+);
 #[cfg(feature = "simd")]
-fn simd_f64_binary_op<F>(
-    values1: &[f64],
-    values2: &[f64],
-    op: &F,
-    simd_op: OpKind,
-    name1: &str,
-    name2: &str,
-    op_name: &str,
-) -> Result<Series, RusticFramesError>
-where
-    F: Fn(f64, f64) -> f64,
-{
-    use wide::f64x4;
-
-    const LANES: usize = 4;
-    let len = values1.len();
-    let num_chunks = len / LANES;
-    let remainder_start = num_chunks * LANES;
-
-    let mut builder = arrow::array::Float64Builder::with_capacity(len);
-
-    for i in 0..num_chunks {
-        let offset = i * LANES;
-        let v1 = f64x4::from(&values1[offset..offset + LANES]);
-        let v2 = f64x4::from(&values2[offset..offset + LANES]);
-        let result = match simd_op {
-            OpKind::Add => v1 + v2,
-            OpKind::Sub => v1 - v2,
-            OpKind::Mul => v1 * v2,
-            OpKind::Div => v1 / v2,
-            // Unreachable: modulo is i32-only and never reaches the f64 SIMD path.
-            OpKind::Mod => unreachable!("modulo is i32-only"),
-        };
-        let arr: [f64; LANES] = result.into();
-        builder.append_slice(&arr);
-    }
-
-    for i in remainder_start..len {
-        builder.append_value(op(values1[i], values2[i]));
-    }
-
-    Ok(Series::new(
-        format!("{} {} {}", name1, op_name, name2),
-        Arc::new(builder.finish()),
-    ))
-}
+simd_int_binary_op!(
+    simd_i64_binary_op,
+    i64,
+    wide::i64x4,
+    arrow::array::Int64Builder,
+    "Int64",
+    4
+);
+#[cfg(feature = "simd")]
+simd_float_binary_op!(
+    simd_f32_binary_op,
+    f32,
+    wide::f32x8,
+    arrow::array::Float32Array,
+    arrow::array::Float32Builder,
+    8
+);
+#[cfg(feature = "simd")]
+simd_float_binary_op!(
+    simd_f64_binary_op,
+    f64,
+    wide::f64x4,
+    arrow::array::Float64Array,
+    arrow::array::Float64Builder,
+    4
+);

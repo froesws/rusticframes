@@ -2193,6 +2193,70 @@ fn test_arithmetic_int64_mixed_type_errors() {
 }
 
 #[test]
+fn test_add_float64_nulls_across_chunk_boundaries() {
+    // Nulls in the SIMD chunk, in the scalar remainder, and on both sides
+    // must propagate without affecting the valid lanes.
+    let a = Series::from(
+        "a",
+        vec![
+            Some(1.0),
+            None,
+            Some(3.0),
+            Some(4.0),
+            Some(5.0),
+            Some(6.0),
+            Some(7.0),
+            Some(8.0),
+            Some(9.0),
+        ],
+    );
+    let b = Series::from(
+        "b",
+        vec![
+            Some(10.0),
+            Some(2.0),
+            None,
+            Some(4.0),
+            Some(5.0),
+            Some(6.0),
+            Some(7.0),
+            Some(8.0),
+            None,
+        ],
+    );
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "11");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+    assert_eq!(c.value_at(3).unwrap(), "8");
+    assert_eq!(c.value_at(8).unwrap(), "null");
+}
+
+#[test]
+fn test_divide_float64_zero_on_null_lane_is_ignored() {
+    // A zero divisor on a lane that is null on either side must not
+    // trigger DivisionByZero: only valid pairs are checked.
+    let a = Series::from("a", vec![Some(1.0), None, Some(8.0), Some(6.0)]);
+    let b = Series::from("b", vec![Some(2.0), Some(0.0), Some(2.0), None]);
+    let c = a.divide(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "0.5");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "4");
+    assert_eq!(c.value_at(3).unwrap(), "null");
+}
+
+#[test]
+fn test_divide_float32_zero_on_null_lane_is_ignored() {
+    let a = Series::from("a", vec![Some(1.0f32), Some(4.0), None, Some(3.0)]);
+    let b = Series::from("b", vec![Some(2.0f32), Some(4.0), Some(0.0), Some(3.0)]);
+    let c = a.divide(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "0.5");
+    assert_eq!(c.value_at(1).unwrap(), "1");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+    assert_eq!(c.value_at(3).unwrap(), "1");
+}
+
+#[test]
 fn test_modulo_float64_type_mismatch() {
     let a = Series::from("a", vec![10.0, 20.0]);
     let b = Series::from("b", vec![3.0, 4.0]);
