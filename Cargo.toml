@@ -27,7 +27,7 @@ strip = true
 opt-level = 3
 
 # Optional features:
-# - simd: SIMD-accelerated Float64 arithmetic (add/sub/mul/div) on
+# - simd: SIMD-accelerated Float32/Float64 arithmetic (add/sub/mul/div) on
 #   null-free columns, via the `wide` crate. Disabled by default.
 [features]
 default = []

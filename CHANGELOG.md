@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
+
 ### Planned
 
 - **Multithreading with Rayon** — parallel group-by aggregations, joins, and series aggregations.

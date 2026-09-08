@@ -1858,6 +1858,103 @@ fn test_arithmetic_empty_series() {
 }
 
 #[test]
+fn test_add_float32_success() {
+    let a = Series::from("a", vec![1.5f32, 2.5, 3.5]);
+    let b = Series::from("b", vec![0.5f32, 1.0, 1.5]);
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.len(), 3);
+    assert_eq!(c.value_at(0).unwrap(), "2");
+    assert_eq!(c.value_at(1).unwrap(), "3.5");
+    assert_eq!(c.value_at(2).unwrap(), "5");
+}
+
+#[test]
+fn test_subtract_float32_success() {
+    let a = Series::from("a", vec![10.0f32, 7.5, 5.0]);
+    let b = Series::from("b", vec![3.0f32, 1.5, 5.0]);
+    let c = a.subtract(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "7");
+    assert_eq!(c.value_at(1).unwrap(), "6");
+    assert_eq!(c.value_at(2).unwrap(), "0");
+}
+
+#[test]
+fn test_multiply_float32_success() {
+    let a = Series::from("a", vec![2.0f32, 3.0, 4.0]);
+    let b = Series::from("b", vec![1.5f32, 2.0, 0.5]);
+    let c = a.multiply(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "3");
+    assert_eq!(c.value_at(1).unwrap(), "6");
+    assert_eq!(c.value_at(2).unwrap(), "2");
+}
+
+#[test]
+fn test_divide_float32_success() {
+    let a = Series::from("a", vec![10.0f32, 6.0, 3.0]);
+    let b = Series::from("b", vec![2.0f32, 3.0, 0.5]);
+    let c = a.divide(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "5");
+    assert_eq!(c.value_at(1).unwrap(), "2");
+    assert_eq!(c.value_at(2).unwrap(), "6");
+}
+
+#[test]
+fn test_arithmetic_float32_null_propagation() {
+    let a = Series::from("a", vec![Some(1.0f32), None, Some(3.0)]);
+    let b = Series::from("b", vec![Some(2.0f32), Some(2.0), None]);
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "3");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+}
+
+#[test]
+fn test_divide_float32_by_zero_errors() {
+    let a = Series::from("a", vec![1.0f32, 2.0]);
+    let b = Series::from("b", vec![0.0f32, 4.0]);
+    assert!(matches!(
+        a.divide(&b).unwrap_err(),
+        RusticFramesError::DivisionByZero
+    ));
+}
+
+#[test]
+fn test_add_float32_special_values() {
+    let a = Series::from("a", vec![f32::NAN, f32::INFINITY, 1.0]);
+    let b = Series::from("b", vec![1.0, 1.0, f32::NAN]);
+    let c = a.add(&b).unwrap();
+    assert!(c.value_at(0).unwrap().contains("NaN"));
+    assert!(c.value_at(1).unwrap().contains("inf"));
+    assert!(c.value_at(2).unwrap().contains("NaN"));
+}
+
+#[test]
+fn test_arithmetic_float32_chunk_boundaries() {
+    // Lengths around the 8-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback.
+    for len in [0usize, 1, 7, 8, 9, 16, 17, 1000] {
+        let a: Vec<f32> = (0..len).map(|i| i as f32).collect();
+        let b: Vec<f32> = (0..len).map(|i| (i * 2) as f32).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.add(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(c.value_at(i).unwrap(), (i as f32 + (i * 2) as f32).to_string());
+            }
+        }
+    }
+}
+
+#[test]
+fn test_arithmetic_float32_mixed_type_errors() {
+    let a = Series::from("a", vec![1.0f32, 2.0]);
+    let b = Series::from("b", vec![1i32, 2]);
+    assert!(a.add(&b).is_err());
+}
+
+#[test]
 fn test_modulo_float64_type_mismatch() {
     let a = Series::from("a", vec![10.0, 20.0]);
     let b = Series::from("b", vec![3.0, 4.0]);
