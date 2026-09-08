@@ -28,7 +28,8 @@ opt-level = 3
 
 # Optional features:
 # - simd: SIMD-accelerated arithmetic on null-free columns (Float32/Float64
-#   add/sub/mul/div, Int32 add/sub), via the `wide` crate. Disabled by default.
+#   add/sub/mul/div, Int32/Int64 add/sub), via the `wide` crate. Disabled by
+#   default.
 [features]
 default = []
 simd = ["dep:wide"]

@@ -2046,6 +2046,153 @@ fn test_add_int32_with_nulls_skips_overflow_check() {
 }
 
 #[test]
+fn test_add_int64_success() {
+    let a = Series::from("a", vec![1i64, 2, 3]);
+    let b = Series::from("b", vec![4i64, 5, 6]);
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "5");
+    assert_eq!(c.value_at(1).unwrap(), "7");
+    assert_eq!(c.value_at(2).unwrap(), "9");
+}
+
+#[test]
+fn test_subtract_int64_success() {
+    let a = Series::from("a", vec![10i64, 7, 5]);
+    let b = Series::from("b", vec![3i64, 1, 5]);
+    let c = a.subtract(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "7");
+    assert_eq!(c.value_at(2).unwrap(), "0");
+}
+
+#[test]
+fn test_multiply_int64_success() {
+    let a = Series::from("a", vec![2i64, 3]);
+    let b = Series::from("b", vec![4i64, 5]);
+    let c = a.multiply(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "8");
+    assert_eq!(c.value_at(1).unwrap(), "15");
+}
+
+#[test]
+fn test_divide_int64_success() {
+    let a = Series::from("a", vec![10i64, 6]);
+    let b = Series::from("b", vec![2i64, 3]);
+    let c = a.divide(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "5");
+    assert_eq!(c.value_at(1).unwrap(), "2");
+}
+
+#[test]
+fn test_modulo_int64_success() {
+    let a = Series::from("a", vec![10i64, 15]);
+    let b = Series::from("b", vec![3i64, 4]);
+    let c = a.modulo(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "1");
+    assert_eq!(c.value_at(1).unwrap(), "3");
+}
+
+#[test]
+fn test_add_int64_chunk_boundaries() {
+    // Lengths around the 4-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback.
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+        let a: Vec<i64> = (0..len).map(|i| i as i64).collect();
+        let b: Vec<i64> = (0..len).map(|i| (i * 7) as i64).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.add(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    (i as i64 + (i * 7) as i64).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_subtract_int64_chunk_boundaries() {
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+        let a: Vec<i64> = (0..len).map(|i| (i * 11) as i64).collect();
+        let b: Vec<i64> = (0..len).map(|i| (i * 4) as i64).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.subtract(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    ((i * 11) as i64 - (i * 4) as i64).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_add_int64_overflow_in_later_chunk() {
+    let mut a: Vec<i64> = vec![0; 10];
+    a[9] = i64::MAX;
+    let mut b: Vec<i64> = vec![0; 10];
+    b[9] = 1;
+    let err = Series::from("a", a)
+        .add(&Series::from("b", b))
+        .unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int64 at index 9"));
+}
+
+#[test]
+fn test_subtract_int64_overflow_at_min() {
+    let mut a: Vec<i64> = vec![0; 5];
+    a[4] = i64::MIN;
+    let mut b: Vec<i64> = vec![0; 5];
+    b[4] = 1;
+    let err = Series::from("a", a)
+        .subtract(&Series::from("b", b))
+        .unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int64 at index 4"));
+}
+
+#[test]
+fn test_multiply_int64_overflow_scalar_path() {
+    let a = Series::from("a", vec![i64::MAX, 1]);
+    let b = Series::from("b", vec![2i64, 1]);
+    let err = a.multiply(&b).unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int64 at index 0"));
+}
+
+#[test]
+fn test_divide_int64_by_zero_errors() {
+    let a = Series::from("a", vec![10i64, 20]);
+    let b = Series::from("b", vec![0i64, 4]);
+    assert!(matches!(
+        a.divide(&b).unwrap_err(),
+        RusticFramesError::DivisionByZero
+    ));
+}
+
+#[test]
+fn test_add_int64_null_propagation() {
+    let a = Series::from("a", vec![Some(1i64), None, Some(3)]);
+    let b = Series::from("b", vec![Some(2i64), Some(2), None]);
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "3");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+}
+
+#[test]
+fn test_arithmetic_int64_mixed_type_errors() {
+    let a = Series::from("a", vec![1i64, 2]);
+    let b = Series::from("b", vec![1.0f64, 2.0]);
+    assert!(a.add(&b).is_err());
+}
+
+#[test]
 fn test_modulo_float64_type_mismatch() {
     let a = Series::from("a", vec![10.0, 20.0]);
     let b = Series::from("b", vec![3.0, 4.0]);

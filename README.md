@@ -13,7 +13,7 @@ All features are optional; the default build enables none of them.
 
 | Feature | Description |
 |---|---|
-| `simd` | SIMD-accelerated arithmetic on null-free columns: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64`, plus `add`/`subtract` for `Int32` (via the `wide` crate). Columns with nulls use the scalar fallback. |
+| `simd` | SIMD-accelerated arithmetic on null-free columns: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64`, plus `add`/`subtract` for `Int32` and `Int64` (via the `wide` crate). Columns with nulls use the scalar fallback. |
 
 ```toml
 rusticframes = { path = ".", features = ["simd"] }
@@ -418,6 +418,6 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 - **All aggregations return `Float64`.** This simplifies the API (single output type) but loses precision for `i64` values above 2^53.
 
-- **Optional SIMD arithmetic.** With the `simd` feature enabled, element-wise `add`/`subtract`/`multiply`/`divide` on null-free `Float32` (8-lane) and `Float64` (4-lane) columns, plus `add`/`subtract` on null-free `Int32` (8-lane) columns, use a SIMD path (via the `wide` crate); columns with nulls use the scalar fallback. The feature is disabled by default.
+- **Optional SIMD arithmetic.** With the `simd` feature enabled, element-wise `add`/`subtract`/`multiply`/`divide` on null-free `Float32` (8-lane) and `Float64` (4-lane) columns, plus `add`/`subtract` on null-free `Int32` (8-lane) and `Int64` (4-lane) columns, use a SIMD path (via the `wide` crate); columns with nulls use the scalar fallback. The feature is disabled by default.
 
 - **Row selection via Arrow kernels.** Filter, sort, shuffle, join, and null-handling rebuild columns through `arrow::compute::take`/`filter`/`zip`, so every Arrow type the kernels support works without per-type match arms.
