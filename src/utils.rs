@@ -9,6 +9,11 @@
 use arrow::array::Array;
 use std::sync::Arc;
 
+/// Minimum column length (in elements) for the parallel kernels to kick in.
+/// Below this threshold the rayon overhead outweighs the gains, so the
+/// scalar paths run instead.
+pub(crate) const PAR_MIN_LEN: usize = 65_536;
+
 /// Builds an index array of `u32` values for use with [`take_rows`].
 /// Returns an error instead of silently truncating indices above `u32::MAX`.
 pub(crate) fn indices_to_u32(

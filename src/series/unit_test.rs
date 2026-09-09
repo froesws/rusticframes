@@ -2386,6 +2386,40 @@ fn test_sum_float64_with_nulls_chunk_boundaries() {
 }
 
 #[test]
+fn test_sum_int32_above_parallel_threshold() {
+    // Long enough to take the parallel path when the `rayon` feature is
+    // enabled; the result must be identical either way.
+    let len = 200_000usize;
+    let vals: Vec<i32> = (0..len).map(|i| (i % 1000) as i32).collect();
+    let s = Series::from("x", vals);
+    let expected: f64 = (0..len).map(|i| (i % 1000) as f64).sum();
+    assert_eq!(s.sum().unwrap(), expected);
+}
+
+#[test]
+fn test_sum_float64_above_parallel_threshold_with_nulls() {
+    let len = 200_000usize;
+    let vals: Vec<Option<f64>> = (0..len)
+        .map(|i| if i % 7 == 0 { None } else { Some((i % 999) as f64) })
+        .collect();
+    let s = Series::from("x", vals);
+    let expected: f64 = (0..len)
+        .filter(|i| i % 7 != 0)
+        .map(|i| (i % 999) as f64)
+        .sum();
+    assert_eq!(s.sum().unwrap(), expected);
+}
+
+#[test]
+fn test_sum_int64_above_parallel_threshold() {
+    let len = 200_000usize;
+    let vals: Vec<i64> = (0..len).map(|i| i as i64).collect();
+    let s = Series::from("x", vals);
+    let expected: f64 = (len as f64) * (len as f64 - 1.0) / 2.0;
+    assert_eq!(s.sum().unwrap(), expected);
+}
+
+#[test]
 fn test_count_non_null_utf8() {
     let s = Series::from("x", vec![Some("a"), None, Some("b")]);
     assert_eq!(s.count_non_null(), 2);

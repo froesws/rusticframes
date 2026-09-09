@@ -6,6 +6,10 @@
 //! With the `simd` feature enabled, `sum`, `min`, `max`, `std`, and `var`
 //! on null-free `Float64` columns take a SIMD fast path; the scalar
 //! fallback is used otherwise.
+//!
+//! With the `rayon` feature enabled, columns longer than
+//! [`crate::utils::PAR_MIN_LEN`] take a multithreaded path (chunked partial
+//! results combined deterministically).
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
@@ -18,6 +22,12 @@ macro_rules! sum_int_body {
         let arr = $slf
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
+        #[cfg(feature = "rayon")]
+        {
+            if let Some(sum) = par_sum_int(arr) {
+                return Ok(sum);
+            }
+        }
         // Fast path: no nulls, iterate contiguous values slice.
         // Uses i128 accumulator to prevent intermediate overflow when summing
         // many large i32/i64 values. The final cast to f64 may lose precision
@@ -43,6 +53,12 @@ macro_rules! sum_f64_body {
         let arr = $slf
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
+        #[cfg(feature = "rayon")]
+        {
+            if let Some(sum) = par_sum_f64(arr) {
+                return Ok(sum);
+            }
+        }
         if arr.null_count() == 0 {
             let sum: f64 = arr.values().iter().map(|&v| v as f64).sum();
             Ok(sum)
@@ -57,6 +73,48 @@ macro_rules! sum_f64_body {
         }
     }};
 }
+
+// Generates the parallel sum kernel for one accumulator type. Returns
+// `None` when the column is shorter than `PAR_MIN_LEN`, signalling the
+// caller to use the scalar path.
+#[cfg(feature = "rayon")]
+macro_rules! par_sum_impl {
+    ($name:ident, $acc:ty, $finish:expr) => {
+        fn $name<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<f64>
+        where
+            T: arrow::datatypes::ArrowPrimitiveType,
+            T::Native: Copy + Into<$acc>,
+        {
+            use rayon::prelude::*;
+            if arr.len() < crate::utils::PAR_MIN_LEN {
+                return None;
+            }
+            let sum: $acc = if arr.null_count() == 0 {
+                arr.values()
+                    .par_chunks(1024)
+                    .map(|chunk| chunk.iter().map(|&v| v.into()).sum::<$acc>())
+                    .sum()
+            } else {
+                (0..arr.len())
+                    .into_par_iter()
+                    .map(|i| {
+                        if arr.is_valid(i) {
+                            arr.value(i).into()
+                        } else {
+                            Default::default()
+                        }
+                    })
+                    .sum()
+            };
+            Some($finish(sum))
+        }
+    };
+}
+
+#[cfg(feature = "rayon")]
+par_sum_impl!(par_sum_int, i128, |sum: i128| sum as f64);
+#[cfg(feature = "rayon")]
+par_sum_impl!(par_sum_f64, f64, |sum| sum);
 
 macro_rules! minmax_body {
     ($slf:expr, $array_ty:ty, $cmp:tt, $is_nan:expr) => {{
@@ -466,9 +524,16 @@ fn simd_f64_welford(values: &[f64]) -> (f64, usize) {
     (total_m2, total_count)
 }
 
-// Sum of a Float64 column. Null-free columns take the SIMD fast path when
-// the `simd` feature is enabled; null-containing columns sum scalar.
+// Sum of a Float64 column. Large columns take the parallel path when the
+// `rayon` feature is enabled; null-free columns take the SIMD fast path
+// when the `simd` feature is enabled; otherwise the scalar loop runs.
 fn sum_f64_impl(arr: &arrow::array::Float64Array) -> f64 {
+    #[cfg(feature = "rayon")]
+    {
+        if let Some(sum) = par_sum_f64(arr) {
+            return sum;
+        }
+    }
     if arr.null_count() == 0 {
         #[cfg(feature = "simd")]
         {
