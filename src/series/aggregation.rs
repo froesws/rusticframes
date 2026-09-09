@@ -116,52 +116,103 @@ par_sum_impl!(par_sum_int, i128, |sum: i128| sum as f64);
 #[cfg(feature = "rayon")]
 par_sum_impl!(par_sum_f64, f64, |sum| sum);
 
+// Scalar min/max over a row range, skipping nulls and NaN values. Values
+// are compared in their native type (a per-element f64 cast would merge
+// distinct i64 values above 2^53), so the result does not depend on row
+// order. Shared by the sequential, SIMD-fallback, and parallel paths.
+fn minmax_range<T, F>(
+    arr: &arrow::array::PrimitiveArray<T>,
+    range: std::ops::Range<usize>,
+    is_nan: &F,
+    is_max: bool,
+) -> Option<T::Native>
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Copy + PartialOrd,
+    F: Fn(T::Native) -> bool,
+{
+    let mut best: Option<T::Native> = None;
+    for i in range {
+        if arr.is_valid(i) {
+            let v = arr.value(i);
+            if is_nan(v) {
+                continue;
+            }
+            best = Some(match best {
+                None => v,
+                Some(m) => {
+                    if (is_max && v > m) || (!is_max && v < m) {
+                        v
+                    } else {
+                        m
+                    }
+                }
+            });
+        }
+    }
+    best
+}
+
+// Parallel min/max of a primitive column. Each chunk computes its own
+// best value skipping nulls and NaN values; the chunk results are folded
+// sequentially in order, so the outcome is deterministic. Returns `None`
+// when the column is shorter than `PAR_MIN_LEN`, signalling the caller to
+// use the scalar path.
+#[cfg(feature = "rayon")]
+fn par_minmax<T, F>(
+    arr: &arrow::array::PrimitiveArray<T>,
+    is_nan: &F,
+    is_max: bool,
+) -> Option<Option<T::Native>>
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Copy + PartialOrd,
+    F: Fn(T::Native) -> bool + Sync,
+{
+    use rayon::prelude::*;
+    if arr.len() < crate::utils::PAR_MIN_LEN {
+        return None;
+    }
+    let num_chunks = arr.len().div_ceil(1024);
+    let chunk_bests: Vec<Option<T::Native>> = (0..num_chunks)
+        .into_par_iter()
+        .map(|c| {
+            let start = c * 1024;
+            let end = ((c + 1) * 1024).min(arr.len());
+            minmax_range(arr, start..end, is_nan, is_max)
+        })
+        .collect();
+    let mut best: Option<T::Native> = None;
+    for chunk_result in chunk_bests {
+        let Some(v) = chunk_result else {
+            continue;
+        };
+        best = Some(match best {
+            None => v,
+            Some(m) => {
+                if (is_max && v > m) || (!is_max && v < m) {
+                    v
+                } else {
+                    m
+                }
+            }
+        });
+    }
+    Some(best)
+}
+
 macro_rules! minmax_body {
-    ($slf:expr, $array_ty:ty, $cmp:tt, $is_nan:expr) => {{
+    ($slf:expr, $array_ty:ty, $is_nan:expr, $is_max:expr) => {{
         let arr = $slf
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
-        // Compare in the native type (a per-element f64 cast would merge
-        // distinct i64 values above 2^53) and skip NaN values, so the
-        // result does not depend on row order. The `$cmp` token tree
-        // receives `<` (min) or `>` (max) as a Rust operator.
-        let mut best = None;
-        if arr.null_count() == 0 {
-            for &v in arr.values() {
-                if $is_nan(v) {
-                    continue;
-                }
-                best = Some(match best {
-                    None => v,
-                    Some(m) => {
-                        if v $cmp m {
-                            v
-                        } else {
-                            m
-                        }
-                    }
-                });
-            }
-        } else {
-            for i in 0..arr.len() {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    if $is_nan(v) {
-                        continue;
-                    }
-                    best = Some(match best {
-                        None => v,
-                        Some(m) => {
-                            if v $cmp m {
-                                v
-                            } else {
-                                m
-                            }
-                        }
-                    });
-                }
+        #[cfg(feature = "rayon")]
+        {
+            if let Some(best) = par_minmax(arr, &$is_nan, $is_max) {
+                return Ok(best.map(|b| b as f64));
             }
         }
+        let best = minmax_range(arr, 0..arr.len(), &$is_nan, $is_max);
         Ok(best.map(|b| b as f64))
     }};
 }
@@ -249,10 +300,10 @@ impl Series {
     /// ```
     pub fn min(&self) -> Result<Option<f64>, RusticFramesError> {
         match self.dtype() {
-            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, <, |_: i32| false),
-            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, <, |_: i64| false),
+            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, |_: i32| false, false),
+            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, |_: i64| false, false),
             DataType::Float32 => {
-                minmax_body!(self, arrow::array::Float32Array, <, |v: f32| v.is_nan())
+                minmax_body!(self, arrow::array::Float32Array, |v: f32| v.is_nan(), false)
             }
             DataType::Float64 => {
                 let arr = self
@@ -260,10 +311,10 @@ impl Series {
                     .ok_or_else(|| expected_array("Float64Array"))?;
                 Ok(minmax_f64_impl(arr, false))
             }
-            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, <, |_: i32| false),
-            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, <, |_: i64| false),
+            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, |_: i32| false, false),
+            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, |_: i64| false, false),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, <, |_: i64| false)
+                minmax_body!(self, arrow::array::TimestampMillisecondArray, |_: i64| false, false)
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "min() not supported for {:?}",
@@ -289,10 +340,10 @@ impl Series {
     /// ```
     pub fn max(&self) -> Result<Option<f64>, RusticFramesError> {
         match self.dtype() {
-            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, >, |_: i32| false),
-            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, >, |_: i64| false),
+            DataType::Int32 => minmax_body!(self, arrow::array::Int32Array, |_: i32| false, true),
+            DataType::Int64 => minmax_body!(self, arrow::array::Int64Array, |_: i64| false, true),
             DataType::Float32 => {
-                minmax_body!(self, arrow::array::Float32Array, >, |v: f32| v.is_nan())
+                minmax_body!(self, arrow::array::Float32Array, |v: f32| v.is_nan(), true)
             }
             DataType::Float64 => {
                 let arr = self
@@ -300,10 +351,10 @@ impl Series {
                     .ok_or_else(|| expected_array("Float64Array"))?;
                 Ok(minmax_f64_impl(arr, true))
             }
-            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, >, |_: i32| false),
-            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, >, |_: i64| false),
+            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, |_: i32| false, true),
+            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, |_: i64| false, true),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, >, |_: i64| false)
+                minmax_body!(self, arrow::array::TimestampMillisecondArray, |_: i64| false, true)
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "max() not supported for {:?}",
@@ -554,55 +605,23 @@ fn sum_f64_impl(arr: &arrow::array::Float64Array) -> f64 {
 }
 
 // Minimum (is_max = false) or maximum (is_max = true) of a Float64 column,
-// skipping NaN values. Null-free columns take the SIMD fast path when the
-// `simd` feature is enabled.
+// skipping NaN values. Large columns take the parallel path when the
+// `rayon` feature is enabled; null-free columns take the SIMD fast path
+// when the `simd` feature is enabled.
 fn minmax_f64_impl(arr: &arrow::array::Float64Array, is_max: bool) -> Option<f64> {
-    if arr.null_count() == 0 {
-        #[cfg(feature = "simd")]
-        {
+    #[cfg(feature = "rayon")]
+    {
+        if let Some(best) = par_minmax(arr, &|v: f64| v.is_nan(), is_max) {
+            return best.map(|b| b as f64);
+        }
+    }
+    #[cfg(feature = "simd")]
+    {
+        if arr.null_count() == 0 {
             return simd_f64_minmax(arr.values(), is_max);
         }
-        #[cfg(not(feature = "simd"))]
-        {
-            let mut best = None;
-            for &v in arr.values() {
-                if v.is_nan() {
-                    continue;
-                }
-                best = Some(match best {
-                    None => v,
-                    Some(m) => {
-                        if (is_max && v > m) || (!is_max && v < m) {
-                            v
-                        } else {
-                            m
-                        }
-                    }
-                });
-            }
-            return best;
-        }
     }
-    let mut best = None;
-    for i in 0..arr.len() {
-        if arr.is_valid(i) {
-            let v = arr.value(i);
-            if v.is_nan() {
-                continue;
-            }
-            best = Some(match best {
-                None => v,
-                Some(m) => {
-                    if (is_max && v > m) || (!is_max && v < m) {
-                        v
-                    } else {
-                        m
-                    }
-                }
-            });
-        }
-    }
-    best
+    minmax_range(arr, 0..arr.len(), &|v: f64| v.is_nan(), is_max)
 }
 
 #[cfg(feature = "simd")]

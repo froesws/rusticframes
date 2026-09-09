@@ -2420,6 +2420,43 @@ fn test_sum_int64_above_parallel_threshold() {
 }
 
 #[test]
+fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
+    // Long enough to take the parallel path when the `rayon` feature is
+    // enabled; the result must be identical either way.
+    let len = 200_000usize;
+    let vals: Vec<Option<f64>> = (0..len)
+        .map(|i| match i % 13 {
+            0 => None,
+            1 => Some(f64::NAN),
+            _ => Some((i % 10_000) as f64 - 5_000.0),
+        })
+        .collect();
+    let s = Series::from("x", vals);
+    assert_eq!(s.min().unwrap(), Some(-5_000.0));
+    assert_eq!(s.max().unwrap(), Some(4_999.0));
+}
+
+#[test]
+fn test_min_max_above_parallel_threshold_all_nan() {
+    let vals: Vec<f64> = vec![f64::NAN; 200_000];
+    let s = Series::from("x", vals);
+    assert_eq!(s.min().unwrap(), None);
+    assert_eq!(s.max().unwrap(), None);
+}
+
+#[test]
+fn test_min_max_int64_above_parallel_threshold_native_compare() {
+    // Values above 2^53 must be compared natively even in the parallel path.
+    let len = 200_000usize;
+    let mut vals: Vec<i64> = (0..len).map(|i| (i % 1000) as i64).collect();
+    vals[150_000] = 9_007_199_254_740_993;
+    vals[150_001] = 9_007_199_254_740_994;
+    let s = Series::from("x", vals);
+    assert_eq!(s.max().unwrap(), Some(9_007_199_254_740_994.0));
+    assert_eq!(s.min().unwrap(), Some(0.0));
+}
+
+#[test]
 fn test_count_non_null_utf8() {
     let s = Series::from("x", vec![Some("a"), None, Some("b")]);
     assert_eq!(s.count_non_null(), 2);
