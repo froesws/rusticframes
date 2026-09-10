@@ -14,6 +14,8 @@
 use crate::error::RusticFramesError;
 use crate::expected_array;
 use crate::series::Series;
+#[cfg(feature = "rayon")]
+use crate::utils::ToF64;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
 
@@ -635,42 +637,6 @@ fn minmax_f64_impl(arr: &arrow::array::Float64Array, is_max: bool) -> Option<f64
         }
     }
     minmax_range(arr, 0..arr.len(), &|v: f64| v.is_nan(), is_max)
-}
-
-// Local scalar-to-f64 conversion used by the generic parallel helpers.
-// `From` is not implemented for `i64 -> f64` (precision loss), so the
-// conversion uses `as` explicitly.
-#[cfg(feature = "rayon")]
-trait ToF64 {
-    fn to_f64(self) -> f64;
-}
-
-#[cfg(feature = "rayon")]
-impl ToF64 for i32 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-#[cfg(feature = "rayon")]
-impl ToF64 for i64 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-#[cfg(feature = "rayon")]
-impl ToF64 for f32 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-#[cfg(feature = "rayon")]
-impl ToF64 for f64 {
-    fn to_f64(self) -> f64 {
-        self
-    }
 }
 
 // Parallel Welford accumulation: each chunk computes a partial

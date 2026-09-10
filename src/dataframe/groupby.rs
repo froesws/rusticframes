@@ -13,41 +13,16 @@
 //! Aggregations (`sum`, `mean`, `min`, `max`) always return `Float64`
 //! columns, which means `i64` values above 2^53 lose precision.
 
-use crate::utils::numeric_keys;
+use crate::utils::{ToF64, numeric_keys};
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
-// Lossless-ish numeric conversion to f64 for aggregation. std only provides
-// `From<i32>`/`From<f32>` for f64, so i64 needs a manual conversion.
-trait ToF64 {
-    fn to_f64(self) -> f64;
-}
-
-impl ToF64 for i32 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-impl ToF64 for i64 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-impl ToF64 for f32 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
-
-impl ToF64 for f64 {
-    fn to_f64(self) -> f64 {
-        self
-    }
-}
+/// Minimum number of groups for the parallel aggregation path to kick in
+/// (`rayon` feature). Below this, the sequential loop runs instead.
+#[cfg(feature = "rayon")]
+const PAR_GROUPS: usize = 1024;
 
 // Sums the values at `indices` of a primitive array, skipping nulls.
 // The result is accumulated in f64, matching the documented API contract.
@@ -263,36 +238,42 @@ pub struct GroupedDataFrame {
 //   $body:         block executed once per group
 macro_rules! for_each_group {
     ($self:ident, $indices_name:ident, $body:block) => {{
-        let mut firsts = Vec::with_capacity($self.group_count());
-        if let Some(ig) = &$self.int_groups {
-            let mut entries: Vec<(u64, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
-            entries.sort_unstable_by_key(|(k, _)| *k);
-            for (_, $indices_name) in entries {
-                firsts.push($indices_name[0]);
-                $body
-            }
-        } else {
-            let mut entries: Vec<(&String, &Vec<usize>)> = $self.str_groups.iter().collect();
-            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
-            for (_, $indices_name) in entries {
-                firsts.push($indices_name[0]);
-                $body
-            }
+        let entries = $self.sorted_group_indices();
+        let mut firsts = Vec::with_capacity(entries.len());
+        for $indices_name in entries {
+            firsts.push($indices_name[0]);
+            $body
         }
         firsts
     }};
 }
 
 // Helper macro: resolves the aggregation column to a typed primitive array
-// once (outside the group loop), then applies `$agg_fn` per group.
+// once (outside the group loop), then applies `$agg_fn` per group. With the
+// `rayon` feature enabled and enough groups, the groups are processed in
+// parallel and the results are reassembled in deterministic key order.
 macro_rules! group_agg {
     ($self:ident, $agg_col:expr, $array_ty:ty, $out:ident, $agg_fn:path) => {{
         let arr = $agg_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array(stringify!($array_ty)))?;
-        for_each_group!($self, indices, {
-            $out.push($agg_fn(arr, indices));
-        })
+        #[cfg(feature = "rayon")]
+        {
+            if let Some((firsts, results)) = $self.par_agg(arr, $agg_fn) {
+                $out = results;
+                firsts
+            } else {
+                for_each_group!($self, indices, {
+                    $out.push($agg_fn(arr, indices));
+                })
+            }
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            for_each_group!($self, indices, {
+                $out.push($agg_fn(arr, indices));
+            })
+        }
     }};
 }
 
@@ -351,6 +332,71 @@ impl GroupedDataFrame {
         } else {
             base.to_string()
         }
+    }
+
+    // Returns the group index lists in deterministic key order (numeric keys
+    // ascending, strings lexicographic), matching the `for_each_group` order.
+    fn sorted_group_indices(&self) -> Vec<&Vec<usize>> {
+        if let Some(ig) = &self.int_groups {
+            let mut entries: Vec<(u64, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
+            entries.sort_unstable_by_key(|(k, _)| *k);
+            entries.into_iter().map(|(_, v)| v).collect()
+        } else {
+            let mut entries: Vec<(&String, &Vec<usize>)> = self.str_groups.iter().collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            entries.into_iter().map(|(_, v)| v).collect()
+        }
+    }
+
+    // The sorted group entries when there are enough of them for the
+    // parallel path; `None` otherwise.
+    #[cfg(feature = "rayon")]
+    fn par_entries(&self) -> Option<Vec<&Vec<usize>>> {
+        let entries = self.sorted_group_indices();
+        if entries.len() < PAR_GROUPS {
+            None
+        } else {
+            Some(entries)
+        }
+    }
+
+    // Parallel aggregation over the groups. Returns `None` when there are
+    // fewer than `PAR_GROUPS` groups, signalling the caller to fall back to
+    // the sequential loop. The indexed collect preserves the deterministic
+    // key order of the input entries.
+    #[cfg(feature = "rayon")]
+    fn par_agg<T, F>(
+        &self,
+        arr: &PrimitiveArray<T>,
+        agg: F,
+    ) -> Option<(Vec<usize>, Vec<f64>)>
+    where
+        T: ArrowPrimitiveType,
+        T::Native: ToF64 + Copy,
+        F: Fn(&PrimitiveArray<T>, &[usize]) -> f64 + Sync,
+    {
+        use rayon::prelude::*;
+        let entries = self.par_entries()?;
+        let pairs: Vec<(usize, f64)> = entries
+            .par_iter()
+            .map(|indices| (indices[0], agg(arr, indices)))
+            .collect();
+        let (firsts, results) = pairs.into_iter().unzip();
+        Some((firsts, results))
+    }
+
+    // Parallel count over the groups. Same `None` signalling convention as
+    // `par_agg`.
+    #[cfg(feature = "rayon")]
+    fn par_group_count(&self) -> Option<Vec<(usize, i64)>> {
+        use rayon::prelude::*;
+        let entries = self.par_entries()?;
+        Some(
+            entries
+                .par_iter()
+                .map(|indices| (indices[0], indices.len() as i64))
+                .collect(),
+        )
     }
 
     // Computes a numeric aggregation over each group and assembles the
@@ -528,9 +574,26 @@ impl GroupedDataFrame {
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
         let mut counts: Vec<i64> = Vec::with_capacity(self.group_count());
-        let firsts = for_each_group!(self, indices, {
-            counts.push(indices.len() as i64);
-        });
+        let firsts = {
+            #[cfg(feature = "rayon")]
+            {
+                if let Some(pairs) = self.par_group_count() {
+                    let (firsts, cnts): (Vec<usize>, Vec<i64>) = pairs.into_iter().unzip();
+                    counts = cnts;
+                    firsts
+                } else {
+                    for_each_group!(self, indices, {
+                        counts.push(indices.len() as i64);
+                    })
+                }
+            }
+            #[cfg(not(feature = "rayon"))]
+            {
+                for_each_group!(self, indices, {
+                    counts.push(indices.len() as i64);
+                })
+            }
+        };
         let key_series = self.key_series(&firsts)?;
         let count_name = self.agg_name("count");
         let count_series = Series::from(count_name.as_str(), counts);

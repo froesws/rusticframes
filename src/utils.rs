@@ -15,6 +15,37 @@ use std::sync::Arc;
 #[cfg(feature = "rayon")]
 pub(crate) const PAR_MIN_LEN: usize = 65_536;
 
+/// Lossless-ish numeric conversion to `f64` for aggregation. std only
+/// provides `From<i32>`/`From<f32>` for `f64`, so `i64` needs a manual
+/// (precision-losing) conversion with `as`.
+pub(crate) trait ToF64 {
+    fn to_f64(self) -> f64;
+}
+
+impl ToF64 for i32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for i64 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for f32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl ToF64 for f64 {
+    fn to_f64(self) -> f64 {
+        self
+    }
+}
+
 /// Builds an index array of `u32` values for use with [`take_rows`].
 /// Returns an error instead of silently truncating indices above `u32::MAX`.
 pub(crate) fn indices_to_u32(

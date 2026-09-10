@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Parallel `sum` for `Int32`/`Int64`/`Float32`/`Float64` columns longer than 65 536 elements (`rayon` feature).
 - Parallel `min`/`max` for all supported numeric and date types, with deterministic NaN-skipping semantics (`rayon` feature).
 - Parallel `std`/`var` via chunked Welford accumulation with a sequential merge (`rayon` feature).
+- Parallel group-by aggregations (`count`/`sum`/`mean`/`min`/`max`) for tables with at least 1024 groups, preserving deterministic key order (`rayon` feature).
 
 - SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
 - SIMD-accelerated `add`/`subtract` for null-free `Int32` and `Int64` columns, with per-lane overflow detection.

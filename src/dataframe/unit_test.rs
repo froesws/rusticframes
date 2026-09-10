@@ -457,6 +457,62 @@ fn test_groupby_all_unique() {
     }
 }
 
+#[test]
+fn test_groupby_above_parallel_threshold() {
+    // 2000 groups: enough to take the parallel path when the `rayon`
+    // feature is enabled. Keys must come out in deterministic order and
+    // the aggregations must match either way.
+    let n_groups = 2000usize;
+    let rows_per_group = 100usize;
+    let len = n_groups * rows_per_group;
+    let keys: Vec<i32> = (0..len).map(|i| (i / rows_per_group) as i32).collect();
+    let vals: Vec<i32> = (0..len).map(|i| (i % rows_per_group) as i32).collect();
+    let df = DataFrame::new(vec![
+        Series::from("k", keys),
+        Series::from("v", vals),
+    ])
+    .unwrap();
+
+    let grouped = df.group_by("k").unwrap();
+    assert_eq!(grouped.count().unwrap().shape(), (n_groups, 2));
+
+    let sums = grouped.sum("v").unwrap();
+    let means = grouped.mean("v").unwrap();
+    let mins = grouped.min("v").unwrap();
+    let maxs = grouped.max("v").unwrap();
+
+    let expected_sum = ((rows_per_group as f64) * (rows_per_group as f64 - 1.0) / 2.0)
+        .to_string();
+    let expected_mean = ((rows_per_group as f64 - 1.0) / 2.0).to_string();
+    for g in 0..n_groups {
+        assert_eq!(sums.row(g).unwrap()[0], g.to_string(), "sum key order");
+        assert_eq!(sums.row(g).unwrap()[1], expected_sum, "sum group {g}");
+        assert_eq!(means.row(g).unwrap()[1], expected_mean, "mean group {g}");
+        assert_eq!(mins.row(g).unwrap()[1], "0", "min group {g}");
+        assert_eq!(maxs.row(g).unwrap()[1], "99", "max group {g}");
+    }
+}
+
+#[test]
+fn test_groupby_string_above_parallel_threshold() {
+    // String keys exercise the borrowed-key group map in the parallel path.
+    let n_groups = 1500usize;
+    let len = n_groups * 50;
+    let keys: Vec<String> = (0..len)
+        .map(|i| format!("group-{:04}", i / 50))
+        .collect();
+    let vals: Vec<i32> = (0..len).map(|i| (i % 50) as i32).collect();
+    let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
+
+    let grouped = df.group_by("k").unwrap();
+    let counts = grouped.count().unwrap();
+    assert_eq!(counts.shape(), (n_groups, 2));
+    for g in 0..n_groups {
+        assert_eq!(counts.row(g).unwrap()[0], format!("group-{g:04}"));
+        assert_eq!(counts.row(g).unwrap()[1], "50");
+    }
+}
+
 // Helper for join tests: creates a departments DataFrame (4 rows, 2 cols).
 fn load_departments() -> DataFrame {
     let dept_id = Series::from("department_id", vec![10i32, 20, 30, 50]);
