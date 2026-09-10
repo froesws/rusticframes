@@ -29,8 +29,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Planned
 
-- **Multithreading with Rayon** — parallel group-by aggregations, joins, and series aggregations.
-- **Extended SIMD** — accelerated arithmetic for `f32`/`i32`/`i64` and columns with nulls, plus SIMD aggregations and key conversion.
 - **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
 
 ## [0.1.0] - 2026-09-10

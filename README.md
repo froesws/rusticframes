@@ -14,6 +14,7 @@ All features are optional; the default build enables none of them.
 | Feature | Description |
 |---|---|
 | `simd` | SIMD-accelerated arithmetic: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64` (including columns with nulls), plus `add`/`subtract` on null-free `Int32` and `Int64` columns (via the `wide` crate). Also accelerates `sum`/`min`/`max`/`std`/`var` on null-free `Float64` columns. Everything else uses the scalar fallback. |
+| `rayon` | Multithreaded kernels (via the `rayon` crate): aggregations, group-by aggregations, join left-side scans, sorting, and numeric key extraction, for inputs above 65 536 elements (or 1024 groups). Smaller inputs use the sequential paths. |
 
 ```toml
 rusticframes = { path = ".", features = ["simd"] }
@@ -402,8 +403,6 @@ MIT — see [LICENSE](LICENSE).
 
 Planned improvements for the next release:
 
-- **Multithreading with Rayon** — parallel group-by aggregations, joins, and series aggregations.
-- **Extended SIMD** — accelerated arithmetic for `f32`/`i32`/`i64` and columns with nulls, plus SIMD aggregations and key conversion.
 - **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
 
 ## Architecture
@@ -419,5 +418,7 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 - **All aggregations return `Float64`.** This simplifies the API (single output type) but loses precision for `i64` values above 2^53.
 
 - **Optional SIMD arithmetic.** With the `simd` feature enabled, element-wise `add`/`subtract`/`multiply`/`divide` on `Float32` (8-lane) and `Float64` (4-lane) columns — with or without nulls — plus `add`/`subtract` on null-free `Int32` (8-lane) and `Int64` (4-lane) columns, use a SIMD path (via the `wide` crate); everything else uses the scalar fallback. The feature is disabled by default.
+
+- **Optional parallel kernels.** With the `rayon` feature enabled, aggregations, group-by aggregations, join left-side scans, sorting, and numeric key extraction run multithreaded above a size threshold (65 536 elements, or 1024 groups). Results keep the deterministic output order of the sequential paths. The feature is disabled by default.
 
 - **Row selection via Arrow kernels.** Filter, sort, shuffle, join, and null-handling rebuild columns through `arrow::compute::take`/`filter`/`zip`, so every Arrow type the kernels support works without per-type match arms.
