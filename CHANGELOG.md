@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Parallel group-by aggregations (`count`/`sum`/`mean`/`min`/`max`) for tables with at least 1024 groups, preserving deterministic key order (`rayon` feature).
 - Parallel left-side scan in joins for left sides longer than 65 536 rows, preserving left-row output order (`rayon` feature).
 - Parallel sort for key sets longer than 65 536 elements (`rayon` feature).
+- Parallel numeric key extraction for columns longer than 65 536 elements (`rayon` feature).
 
 - SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
 - SIMD-accelerated `add`/`subtract` for null-free `Int32` and `Int64` columns, with per-lane overflow detection.

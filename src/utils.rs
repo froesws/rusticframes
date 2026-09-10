@@ -177,27 +177,38 @@ fn simd_f64_total_order_keys(values: &[f64]) -> Vec<u64> {
     out
 }
 
-// Extracts the values of one primitive array type into `keys` in a single
-// typed pass, converting each value to a total-order u64 with `convert`.
-fn extract_keys<T>(
+// Fills `keys` with the total-order u64 keys of one primitive array type,
+// converting each value with `convert`. Columns longer than `PAR_MIN_LEN`
+// take the parallel path when the `rayon` feature is enabled.
+fn fill_keys<T>(
     col: &crate::Series,
-    keys: &mut Vec<Option<u64>>,
-    convert: impl Fn(T::Native) -> u64,
+    keys: &mut [Option<u64>],
+    convert: impl Fn(T::Native) -> u64 + Sync,
 ) -> Result<(), crate::error::RusticFramesError>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
-    T::Native: Copy,
+    T::Native: Copy + Send,
 {
     use arrow::array::PrimitiveArray;
     let arr = col
         .as_primitive::<PrimitiveArray<T>>()
         .ok_or_else(|| expected_array("primitive array"))?;
-    for i in 0..col.len() {
-        keys.push(if arr.is_valid(i) {
-            Some(convert(arr.value(i)))
-        } else {
-            None
-        });
+    #[cfg(feature = "rayon")]
+    {
+        if keys.len() >= crate::utils::PAR_MIN_LEN {
+            use rayon::prelude::*;
+            keys.par_chunks_mut(1024).enumerate().for_each(|(ci, chunk)| {
+                let start = ci * 1024;
+                for (l, slot) in chunk.iter_mut().enumerate() {
+                    let i = start + l;
+                    *slot = arr.is_valid(i).then(|| convert(arr.value(i)));
+                }
+            });
+            return Ok(());
+        }
+    }
+    for (i, slot) in keys.iter_mut().enumerate() {
+        *slot = arr.is_valid(i).then(|| convert(arr.value(i)));
     }
     Ok(())
 }
@@ -211,6 +222,9 @@ where
 /// is injective for each distinct f64 value, `-0.0` is normalized to `+0.0`,
 /// and NaN is canonicalized so NaN matches NaN. Values above 2^53 lose
 /// precision when converted to f64 and may merge.
+///
+/// With the `rayon` feature enabled, columns longer than
+/// [`PAR_MIN_LEN`](crate::utils::PAR_MIN_LEN) are extracted in parallel.
 pub(crate) fn numeric_keys(
     col: &crate::Series,
 ) -> Result<Vec<Option<u64>>, crate::error::RusticFramesError> {
@@ -220,56 +234,56 @@ pub(crate) fn numeric_keys(
         TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
     };
 
-    let mut keys = Vec::with_capacity(col.len());
+    let mut keys = vec![None; col.len()];
     match col.dtype() {
         DataType::Int8 => {
-            extract_keys::<Int8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<Int8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Int16 => {
-            extract_keys::<Int16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<Int16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Int32 => {
-            extract_keys::<Int32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<Int32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Int64 => {
-            extract_keys::<Int64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+            fill_keys::<Int64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
         }
         DataType::UInt8 => {
-            extract_keys::<UInt8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<UInt8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::UInt16 => {
-            extract_keys::<UInt16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<UInt16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::UInt32 => {
-            extract_keys::<UInt32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<UInt32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::UInt64 => {
-            extract_keys::<UInt64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+            fill_keys::<UInt64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
         }
         DataType::Date32 => {
-            extract_keys::<Date32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<Date32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Date64 => {
-            extract_keys::<Date64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+            fill_keys::<Date64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
         }
         DataType::Timestamp(unit, _) => match unit {
             arrow::datatypes::TimeUnit::Second => {
-                extract_keys::<TimestampSecondType>(col, &mut keys, |v| {
+                fill_keys::<TimestampSecondType>(col, &mut keys, |v| {
                     f64_total_order_key(v as f64)
                 })?
             }
             arrow::datatypes::TimeUnit::Millisecond => {
-                extract_keys::<TimestampMillisecondType>(col, &mut keys, |v| {
+                fill_keys::<TimestampMillisecondType>(col, &mut keys, |v| {
                     f64_total_order_key(v as f64)
                 })?
             }
             arrow::datatypes::TimeUnit::Microsecond => {
-                extract_keys::<TimestampMicrosecondType>(col, &mut keys, |v| {
+                fill_keys::<TimestampMicrosecondType>(col, &mut keys, |v| {
                     f64_total_order_key(v as f64)
                 })?
             }
             arrow::datatypes::TimeUnit::Nanosecond => {
-                extract_keys::<TimestampNanosecondType>(col, &mut keys, |v| {
+                fill_keys::<TimestampNanosecondType>(col, &mut keys, |v| {
                     f64_total_order_key(v as f64)
                 })?
             }
@@ -281,25 +295,26 @@ pub(crate) fn numeric_keys(
                     .as_primitive::<arrow::array::Float64Array>()
                     .ok_or_else(|| expected_array("Float64Array"))?;
                 if arr.null_count() == 0 {
-                    keys.extend(simd_f64_total_order_keys(arr.values()).into_iter().map(Some));
+                    let simd = simd_f64_total_order_keys(arr.values());
+                    for (slot, v) in keys.iter_mut().zip(simd) {
+                        *slot = Some(v);
+                    }
                     return Ok(keys);
                 }
             }
-            extract_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?
+            fill_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?
         }
         DataType::Float32 => {
-            extract_keys::<Float32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
+            fill_keys::<Float32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
         }
         DataType::Boolean => {
             // BooleanArray is not a PrimitiveArray, so it is handled inline.
             let arr = col
                 .as_primitive::<arrow::array::BooleanArray>()
                 .ok_or_else(|| expected_array("BooleanArray"))?;
-            for i in 0..col.len() {
-                keys.push(if arr.is_valid(i) {
-                    Some(f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 }))
-                } else {
-                    None
+            for (i, slot) in keys.iter_mut().enumerate() {
+                *slot = arr.is_valid(i).then(|| {
+                    f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 })
                 });
             }
         }
@@ -311,6 +326,47 @@ pub(crate) fn numeric_keys(
         }
     }
     Ok(keys)
+}
+
+#[cfg(all(test, feature = "rayon"))]
+mod rayon_tests {
+    use super::*;
+    use arrow::datatypes::Float64Type;
+
+    #[test]
+    fn test_fill_keys_above_parallel_threshold_matches_reference() {
+        let len = 200_000usize;
+        let vals: Vec<Option<f64>> = (0..len)
+            .map(|i| match i % 11 {
+                0 => None,
+                1 => Some(0.0),
+                2 => Some(-0.0),
+                3 => Some(f64::NAN),
+                _ => Some((i % 1000) as f64 - 500.0),
+            })
+            .collect();
+        let col = crate::Series::from("x", vals.clone());
+        let mut keys = vec![None; len];
+        fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
+        let expected: Vec<Option<u64>> = vals
+            .iter()
+            .map(|v| v.map(f64_total_order_key))
+            .collect();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn test_fill_keys_below_parallel_threshold_matches_reference() {
+        let vals: Vec<Option<f64>> = vec![Some(1.5), None, Some(-3.0), Some(f64::NAN)];
+        let col = crate::Series::from("x", vals.clone());
+        let mut keys = vec![None; vals.len()];
+        fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
+        let expected: Vec<Option<u64>> = vals
+            .iter()
+            .map(|v| v.map(f64_total_order_key))
+            .collect();
+        assert_eq!(keys, expected);
+    }
 }
 
 #[cfg(all(test, feature = "simd"))]
