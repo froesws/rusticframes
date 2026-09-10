@@ -1,3 +1,4 @@
+use arrow::array::Array;
 use crate::{DataFrame, Numeric, RusticFramesError, Series};
 
 // Creates a simple 2-column DataFrame for quick assertion tests.
@@ -252,6 +253,52 @@ fn test_filter_result_to_new_dataframe() {
 }
 
 // --- SORT EDGE CASES ---
+
+#[test]
+fn test_sort_above_parallel_threshold_asc() {
+    // Long enough to take the parallel sort when the `rayon` feature is
+    // enabled; the result must be sorted either way.
+    let len = 200_000usize;
+    let vals: Vec<i32> = (0..len).map(|i| ((len - i - 1) % 100_000) as i32).collect();
+    let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
+    let sorted = df.sort_by_asc("v").unwrap();
+    let col = sorted.select("v").unwrap();
+    let arr = col.as_primitive::<arrow::array::Int32Array>().unwrap();
+    for i in 1..len {
+        assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
+    }
+}
+
+#[test]
+fn test_sort_above_parallel_threshold_desc_with_nulls() {
+    let len = 200_000usize;
+    let vals: Vec<Option<f64>> = (0..len)
+        .map(|i| match i % 5 {
+            0 => None,
+            1 => Some(f64::NAN),
+            _ => Some((i % 50_000) as f64),
+        })
+        .collect();
+    let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
+    let sorted = df.sort_by_desc("v").unwrap();
+    let col = sorted.select("v").unwrap();
+    let arr = col.as_primitive::<arrow::array::Float64Array>().unwrap();
+    // Nulls always sort first, then NaN, then values descending.
+    assert!(arr.is_null(0));
+    assert!(arr.is_null(len / 5 - 1));
+    assert!(!arr.is_null(len / 5));
+    assert!(arr.value(len / 5).is_nan());
+    assert!(!arr.value(2 * len / 5).is_nan());
+    assert_eq!(arr.value(2 * len / 5), 49_999.0);
+    for i in 2 * len / 5 + 1..len {
+        assert!(
+            arr.value(i - 1) >= arr.value(i),
+            "out of order at {i}: {} >= {}",
+            arr.value(i - 1),
+            arr.value(i)
+        );
+    }
+}
 
 #[test]
 fn test_sort_preserves_row_integrity() {

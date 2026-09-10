@@ -1,4 +1,7 @@
 //! Column-based sorting for `DataFrame`.
+//!
+//! With the `rayon` feature enabled, sorting key sets longer than
+//! [`crate::utils::PAR_MIN_LEN`] uses a parallel sort.
 
 use crate::expected_array;
 use crate::{DataFrame, RusticFramesError};
@@ -25,15 +28,38 @@ fn cmp_nulls_first_desc<K: Ord>(a: &Option<K>, b: &Option<K>) -> Ordering {
     }
 }
 
+// Sorts the keyed pairs with the given comparator, using the parallel sort
+// for large key sets when the `rayon` feature is enabled.
+#[cfg(feature = "rayon")]
+fn sort_keyed_by<K: Send + Sync>(
+    keyed: &mut [(Option<K>, usize)],
+    cmp: impl Fn(&(Option<K>, usize), &(Option<K>, usize)) -> Ordering + Sync,
+) {
+    if keyed.len() >= crate::utils::PAR_MIN_LEN {
+        use rayon::prelude::*;
+        keyed.par_sort_unstable_by(cmp);
+    } else {
+        keyed.sort_unstable_by(cmp);
+    }
+}
+
+#[cfg(not(feature = "rayon"))]
+fn sort_keyed_by<K: Send + Sync>(
+    keyed: &mut [(Option<K>, usize)],
+    cmp: impl Fn(&(Option<K>, usize), &(Option<K>, usize)) -> Ordering,
+) {
+    keyed.sort_unstable_by(cmp);
+}
+
 // Sorts `(key, index)` pairs ascending. The keys are extracted in a single
 // O(n) pass, so the O(n log n) comparisons never touch the source array.
-fn sort_keyed_asc<K: Ord>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
-    keyed.sort_unstable_by(|a, b| cmp_nulls_first(&a.0, &b.0));
+fn sort_keyed_asc<K: Ord + Send + Sync>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
+    sort_keyed_by(&mut keyed, |a, b| cmp_nulls_first(&a.0, &b.0));
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
-fn sort_keyed_desc<K: Ord>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
-    keyed.sort_unstable_by(|a, b| cmp_nulls_first_desc(&a.0, &b.0));
+fn sort_keyed_desc<K: Ord + Send + Sync>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
+    sort_keyed_by(&mut keyed, |a, b| cmp_nulls_first_desc(&a.0, &b.0));
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
@@ -55,8 +81,8 @@ impl TotalCmp for f64 {
     }
 }
 
-fn sort_keyed_float_asc<F: TotalCmp + Copy>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
-    keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+fn sort_keyed_float_asc<F: TotalCmp + Copy + Send + Sync>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+    sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
@@ -65,8 +91,8 @@ fn sort_keyed_float_asc<F: TotalCmp + Copy>(mut keyed: Vec<(Option<F>, usize)>) 
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
-fn sort_keyed_float_desc<F: TotalCmp + Copy>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
-    keyed.sort_unstable_by(|a, b| match (&a.0, &b.0) {
+fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+    sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
