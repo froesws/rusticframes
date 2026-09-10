@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// Minimum column length (in elements) for the parallel kernels to kick in.
 /// Below this threshold the rayon overhead outweighs the gains, so the
 /// scalar paths run instead.
+#[cfg(feature = "rayon")]
 pub(crate) const PAR_MIN_LEN: usize = 65_536;
 
 /// Builds an index array of `u32` values for use with [`take_rows`].
@@ -243,11 +244,11 @@ pub(crate) fn numeric_keys(
             }
         },
         DataType::Float64 => {
-            let arr = col
-                .as_primitive::<arrow::array::Float64Array>()
-                .ok_or_else(|| expected_array("Float64Array"))?;
             #[cfg(feature = "simd")]
             {
+                let arr = col
+                    .as_primitive::<arrow::array::Float64Array>()
+                    .ok_or_else(|| expected_array("Float64Array"))?;
                 if arr.null_count() == 0 {
                     keys.extend(simd_f64_total_order_keys(arr.values()).into_iter().map(Some));
                     return Ok(keys);

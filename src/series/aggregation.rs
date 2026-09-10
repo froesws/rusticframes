@@ -450,6 +450,12 @@ impl Series {
                 let arr = self
                     .as_primitive::<$array_ty>()
                     .ok_or_else(|| expected_array(stringify!($array_ty)))?;
+                #[cfg(feature = "rayon")]
+                {
+                    if let Some(partial) = par_welford(arr) {
+                        return Ok(partial);
+                    }
+                }
                 let mut count = 0usize;
                 let mut mean = 0.0f64;
                 let mut m2 = 0.0f64;
@@ -483,12 +489,19 @@ impl Series {
     }
 }
 
-// Single-pass Welford accumulation for Float64 columns. Null-free columns
+// Single-pass Welford accumulation for Float64 columns. Large columns take
+// the parallel path when the `rayon` feature is enabled; null-free columns
 // take the SIMD fast path (chunked partial accumulators merged afterwards)
 // when the `simd` feature is enabled.
 fn welford_f64_impl(
     arr: &arrow::array::Float64Array,
 ) -> Result<(f64, usize), RusticFramesError> {
+    #[cfg(feature = "rayon")]
+    {
+        if let Some(partial) = par_welford(arr) {
+            return Ok(partial);
+        }
+    }
     if arr.null_count() == 0 {
         #[cfg(feature = "simd")]
         {
@@ -612,7 +625,7 @@ fn minmax_f64_impl(arr: &arrow::array::Float64Array, is_max: bool) -> Option<f64
     #[cfg(feature = "rayon")]
     {
         if let Some(best) = par_minmax(arr, &|v: f64| v.is_nan(), is_max) {
-            return best.map(|b| b as f64);
+            return best;
         }
     }
     #[cfg(feature = "simd")]
@@ -622,6 +635,97 @@ fn minmax_f64_impl(arr: &arrow::array::Float64Array, is_max: bool) -> Option<f64
         }
     }
     minmax_range(arr, 0..arr.len(), &|v: f64| v.is_nan(), is_max)
+}
+
+// Local scalar-to-f64 conversion used by the generic parallel helpers.
+// `From` is not implemented for `i64 -> f64` (precision loss), so the
+// conversion uses `as` explicitly.
+#[cfg(feature = "rayon")]
+trait ToF64 {
+    fn to_f64(self) -> f64;
+}
+
+#[cfg(feature = "rayon")]
+impl ToF64 for i32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+#[cfg(feature = "rayon")]
+impl ToF64 for i64 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+#[cfg(feature = "rayon")]
+impl ToF64 for f32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+#[cfg(feature = "rayon")]
+impl ToF64 for f64 {
+    fn to_f64(self) -> f64 {
+        self
+    }
+}
+
+// Parallel Welford accumulation: each chunk computes a partial
+// (count, mean, M2) triple, which are merged sequentially afterwards
+// (parallel-Welford merge, Chan et al.). Returns `None` when the column is
+// shorter than `PAR_MIN_LEN`, signalling the caller to use the scalar path.
+#[cfg(feature = "rayon")]
+fn par_welford<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(f64, usize)>
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Copy + ToF64,
+{
+    use rayon::prelude::*;
+    if arr.len() < crate::utils::PAR_MIN_LEN {
+        return None;
+    }
+    let chunk = |range: std::ops::Range<usize>| -> (usize, f64, f64) {
+        let mut count = 0usize;
+        let mut mean = 0.0f64;
+        let mut m2 = 0.0f64;
+        for i in range {
+            if arr.is_valid(i) {
+                let x = arr.value(i).to_f64();
+                count += 1;
+                let delta = x - mean;
+                mean += delta / count as f64;
+                m2 += delta * (x - mean);
+            }
+        }
+        (count, mean, m2)
+    };
+    let num_chunks = arr.len().div_ceil(1024);
+    let partials: Vec<(usize, f64, f64)> = (0..num_chunks)
+        .into_par_iter()
+        .map(|c| {
+            let start = c * 1024;
+            let end = ((c + 1) * 1024).min(arr.len());
+            chunk(start..end)
+        })
+        .collect();
+    let mut total_count = 0usize;
+    let mut total_mean = 0.0f64;
+    let mut total_m2 = 0.0f64;
+    for (count, mean, m2) in partials {
+        if count == 0 {
+            continue;
+        }
+        let delta = mean - total_mean;
+        let new_count = total_count + count;
+        total_mean += delta * count as f64 / new_count as f64;
+        total_m2 +=
+            m2 + delta * delta * total_count as f64 * count as f64 / new_count as f64;
+        total_count = new_count;
+    }
+    Some((total_m2, total_count))
 }
 
 #[cfg(feature = "simd")]

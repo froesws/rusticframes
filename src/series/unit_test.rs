@@ -2321,6 +2321,39 @@ fn test_var_float64_nan_propagates() {
 }
 
 #[test]
+fn test_var_above_parallel_threshold_with_nulls() {
+    // Long enough to take the parallel path when the `rayon` feature is
+    // enabled; the result must match the two-pass scalar formula.
+    let len = 200_000usize;
+    let vals: Vec<Option<f64>> = (0..len)
+        .map(|i| if i % 11 == 0 { None } else { Some((i % 500) as f64 - 250.0) })
+        .collect();
+    let s = Series::from("x", vals);
+    let valid: Vec<f64> = (0..len)
+        .filter(|i| i % 11 != 0)
+        .map(|i| (i % 500) as f64 - 250.0)
+        .collect();
+    let n = valid.len() as f64;
+    let mean = valid.iter().sum::<f64>() / n;
+    let expected = valid.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0);
+    let result = s.var().unwrap();
+    assert!((result - expected).abs() < 1e-6, "{result} vs {expected}");
+}
+
+#[test]
+fn test_std_int64_above_parallel_threshold() {
+    let len = 200_000usize;
+    let vals: Vec<i64> = (0..len).map(|i| (i % 1000) as i64).collect();
+    let s = Series::from("x", vals);
+    let valid: Vec<f64> = (0..len).map(|i| (i % 1000) as f64).collect();
+    let n = valid.len() as f64;
+    let mean = valid.iter().sum::<f64>() / n;
+    let expected = (valid.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0)).sqrt();
+    let result = s.std().unwrap();
+    assert!((result - expected).abs() < 1e-6, "{result} vs {expected}");
+}
+
+#[test]
 fn test_sum_float64_exact_value() {
     let s = Series::from("x", vec![1.5, 2.5, 3.0]);
     let result = s.sum().unwrap();
