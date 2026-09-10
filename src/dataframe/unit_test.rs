@@ -624,6 +624,59 @@ fn test_join_left_all_right_cols_null_for_unmatched() {
 }
 
 #[test]
+fn test_join_inner_above_parallel_threshold() {
+    // Left side long enough to take the parallel path when the `rayon`
+    // feature is enabled; output must keep left-row order either way.
+    let len = 200_000usize;
+    let left_ids: Vec<i32> = (0..len).map(|i| i as i32).collect();
+    let left_vals: Vec<i32> = (0..len).map(|i| (i % 1000) as i32).collect();
+    let left = DataFrame::new(vec![
+        Series::from("id", left_ids),
+        Series::from("v", left_vals),
+    ])
+    .unwrap();
+
+    let right_ids: Vec<i32> = (0..len).step_by(2).map(|i| i as i32).collect();
+    let right_vals: Vec<i32> = right_ids.iter().map(|i| i * 10).collect();
+    let right = DataFrame::new(vec![
+        Series::from("id", right_ids),
+        Series::from("w", right_vals),
+    ])
+    .unwrap();
+
+    let joined = left.join_inner(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len / 2, 3));
+    // Spot-check that left-row order is preserved in the output.
+    let first = joined.row(0).unwrap();
+    assert_eq!(first[0], "0");
+    assert_eq!(first[2], "0");
+    let last = joined.row(len / 2 - 1).unwrap();
+    assert_eq!(last[0], (len - 2).to_string());
+}
+
+#[test]
+fn test_join_left_above_parallel_threshold_with_unmatched() {
+    // Every third left row matches; the rest must produce null right columns
+    // while the output keeps left-row order.
+    let len = 200_000usize;
+    let left_ids: Vec<i32> = (0..len).map(|i| i as i32).collect();
+    let left = DataFrame::new(vec![Series::from("id", left_ids)]).unwrap();
+    let right_ids: Vec<i32> = (0..len).step_by(3).map(|i| i as i32).collect();
+    let right = DataFrame::new(vec![
+        Series::from("id", right_ids),
+        Series::from("w", vec![1i32; (0..len).step_by(3).count()]),
+    ])
+    .unwrap();
+
+    let joined = left.join_left(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[1], "1");
+    assert_eq!(joined.row(1).unwrap()[1], "null");
+    assert_eq!(joined.row(2).unwrap()[1], "null");
+    assert_eq!(joined.row(3).unwrap()[1], "1");
+}
+
+#[test]
 fn test_join_outer_keeps_all_both_sides() {
     let emp = load_employees();
     let dept = load_departments();
