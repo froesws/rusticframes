@@ -2092,6 +2092,75 @@ fn test_modulo_int64_success() {
 }
 
 #[test]
+fn test_modulo_int64_by_zero_errors() {
+    let a = Series::from("a", vec![10i64, 15]);
+    let b = Series::from("b", vec![0i64, 3]);
+    assert!(matches!(
+        a.modulo(&b).unwrap_err(),
+        RusticFramesError::DivisionByZero
+    ));
+}
+
+#[test]
+fn test_modulo_int64_negative_numbers() {
+    // Rust's `%` remainder semantics: the result takes the dividend's sign.
+    let a = Series::from("a", vec![-10i64, 10, -7]);
+    let b = Series::from("b", vec![3i64, -3, 4]);
+    let c = a.modulo(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "-1");
+    assert_eq!(c.value_at(1).unwrap(), "1");
+    assert_eq!(c.value_at(2).unwrap(), "-3");
+}
+
+#[test]
+fn test_modulo_int64_min_by_neg_one_errors() {
+    let a = Series::from("a", vec![i64::MIN]);
+    let b = Series::from("b", vec![-1i64]);
+    let err = a.modulo(&b).unwrap_err();
+    assert!(format!("{}", err).contains("overflows Int64"));
+}
+
+#[test]
+fn test_arithmetic_float64_chunk_boundaries() {
+    // Lengths around the 4-lane SIMD chunk size exercise the fast path,
+    // the scalar remainder, and the full-scalar fallback.
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+        let a: Vec<f64> = (0..len).map(|i| i as f64).collect();
+        let b: Vec<f64> = (0..len).map(|i| (i * 2 + 1) as f64).collect();
+        let sa = Series::from("a", a);
+        let sb = Series::from("b", b);
+        let c = sa.add(&sb).unwrap();
+        assert_eq!(c.len(), len);
+        for i in [0, len.saturating_sub(1)] {
+            if len > 0 {
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    (i as f64 + (i * 2 + 1) as f64).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_divide_float64_chunk_boundaries() {
+    for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
+        let a: Vec<f64> = (0..len).map(|i| (i * 3) as f64).collect();
+        let b: Vec<f64> = (0..len).map(|i| (i + 1) as f64).collect();
+        let c = Series::from("a", a)
+            .divide(&Series::from("b", b))
+            .unwrap();
+        assert_eq!(c.len(), len);
+        if len > 0 {
+            assert_eq!(c.value_at(0).unwrap(), "0");
+            let last = len - 1;
+            let expected = (last * 3) as f64 / (last + 1) as f64;
+            assert_eq!(c.value_at(last).unwrap(), expected.to_string());
+        }
+    }
+}
+
+#[test]
 fn test_add_int64_chunk_boundaries() {
     // Lengths around the 4-lane SIMD chunk size exercise the fast path,
     // the scalar remainder, and the full-scalar fallback.
