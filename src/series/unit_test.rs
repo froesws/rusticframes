@@ -2326,6 +2326,97 @@ fn test_divide_float32_zero_on_null_lane_is_ignored() {
 }
 
 #[test]
+fn test_add_float32_nulls_across_chunk_boundaries() {
+    // 20 values cross the 8-lane chunk boundary with nulls in the chunk,
+    // the remainder, and on both sides.
+    let a = Series::from(
+        "a",
+        vec![
+            Some(1.0f32),
+            None,
+            Some(3.0),
+            Some(4.0),
+            Some(5.0),
+            Some(6.0),
+            Some(7.0),
+            Some(8.0),
+            Some(9.0),
+            Some(10.0),
+            Some(11.0),
+            Some(12.0),
+            Some(13.0),
+            Some(14.0),
+            Some(15.0),
+            Some(16.0),
+            None,
+            Some(18.0),
+            Some(19.0),
+            Some(20.0),
+        ],
+    );
+    let b = Series::from(
+        "b",
+        vec![
+            Some(10.0f32),
+            Some(2.0),
+            None,
+            Some(4.0),
+            Some(5.0),
+            Some(6.0),
+            Some(7.0),
+            Some(8.0),
+            Some(9.0),
+            Some(10.0),
+            Some(11.0),
+            Some(12.0),
+            Some(13.0),
+            Some(14.0),
+            Some(15.0),
+            None,
+            Some(17.0),
+            Some(18.0),
+            Some(19.0),
+            Some(20.0),
+        ],
+    );
+    let c = a.add(&b).unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "11");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+    assert_eq!(c.value_at(3).unwrap(), "8");
+    assert_eq!(c.value_at(9).unwrap(), "20");
+    assert_eq!(c.value_at(15).unwrap(), "null");
+    assert_eq!(c.value_at(16).unwrap(), "null");
+    assert_eq!(c.value_at(17).unwrap(), "36");
+    assert_eq!(c.value_at(19).unwrap(), "40");
+}
+
+#[test]
+fn test_multiply_float64_nulls_across_chunk_boundaries() {
+    // Nine values cross the 4-lane chunk boundary with nulls in both the
+    // chunk and the scalar remainder.
+    let len = 9usize;
+    let a: Vec<Option<f64>> = (0..len)
+        .map(|i| if i % 4 == 1 { None } else { Some((i + 1) as f64) })
+        .collect();
+    let b: Vec<Option<f64>> = (0..len)
+        .map(|i| if i % 3 == 2 { None } else { Some(2.0) })
+        .collect();
+    let c = Series::from("a", a)
+        .multiply(&Series::from("b", b))
+        .unwrap();
+    assert_eq!(c.value_at(0).unwrap(), "2");
+    assert_eq!(c.value_at(1).unwrap(), "null");
+    assert_eq!(c.value_at(2).unwrap(), "null");
+    assert_eq!(c.value_at(3).unwrap(), "8");
+    assert_eq!(c.value_at(4).unwrap(), "10");
+    assert_eq!(c.value_at(5).unwrap(), "null");
+    assert_eq!(c.value_at(6).unwrap(), "14");
+    assert_eq!(c.value_at(7).unwrap(), "16");
+    assert_eq!(c.value_at(8).unwrap(), "null");
+}
+
+#[test]
 fn test_modulo_float64_type_mismatch() {
     let a = Series::from("a", vec![10.0, 20.0]);
     let b = Series::from("b", vec![3.0, 4.0]);
