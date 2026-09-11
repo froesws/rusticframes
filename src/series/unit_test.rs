@@ -2613,6 +2613,32 @@ fn test_sum_int64_above_parallel_threshold() {
 }
 
 #[test]
+fn test_sum_int32_above_parallel_threshold_with_nulls() {
+    let len = 200_000usize;
+    let vals: Vec<Option<i32>> = (0..len)
+        .map(|i| if i % 5 == 0 { None } else { Some((i % 1000) as i32) })
+        .collect();
+    let s = Series::from("x", vals);
+    let expected: f64 = (0..len)
+        .filter(|i| i % 5 != 0)
+        .map(|i| (i % 1000) as f64)
+        .sum();
+    assert_eq!(s.sum().unwrap(), expected);
+}
+
+#[test]
+fn test_aggregations_all_null_above_parallel_threshold() {
+    let vals: Vec<Option<f64>> = vec![None; 200_000];
+    let s = Series::from("x", vals);
+    assert_eq!(s.sum().unwrap(), 0.0);
+    assert_eq!(s.min().unwrap(), None);
+    assert_eq!(s.max().unwrap(), None);
+    assert!(s.mean().unwrap().is_nan());
+    assert!(s.var().unwrap().is_nan());
+    assert!(s.std().unwrap().is_nan());
+}
+
+#[test]
 fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
     // Long enough to take the parallel path when the `rayon` feature is
     // enabled; the result must be identical either way.

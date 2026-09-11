@@ -301,6 +301,21 @@ fn test_sort_above_parallel_threshold_desc_with_nulls() {
 }
 
 #[test]
+fn test_sort_string_keys_above_parallel_threshold() {
+    let len = 200_000usize;
+    let keys: Vec<String> = (0..len)
+        .map(|i| format!("k{:06}", (len - i - 1) % 50_000))
+        .collect();
+    let df = DataFrame::new(vec![Series::from("s", keys)]).unwrap();
+    let sorted = df.sort_by_asc("s").unwrap();
+    let col = sorted.select("s").unwrap();
+    let arr = col.as_primitive::<arrow::array::StringArray>().unwrap();
+    for i in 1..len {
+        assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
+    }
+}
+
+#[test]
 fn test_sort_preserves_row_integrity() {
     let s1 = Series::from("age", vec![30, 25, 35, 25, 40]);
     let s2 = Series::from("name", vec!["Alice", "Bob", "Charlie", "David", "Eve"]);
@@ -560,6 +575,43 @@ fn test_groupby_string_above_parallel_threshold() {
     }
 }
 
+#[test]
+fn test_groupby_min_max_nan_above_parallel_threshold() {
+    // At scale, NaN must still be skipped per group, and an all-NaN group
+    // must return NaN (not +/- infinity from the sentinels).
+    let n_groups = 1500usize;
+    let per_group = 100usize;
+    let len = n_groups * per_group;
+    let keys: Vec<i32> = (0..len).map(|i| (i / per_group) as i32).collect();
+    let vals: Vec<f64> = (0..len)
+        .map(|i| {
+            let g = i / per_group;
+            let pos = i % per_group;
+            if g == 7 || pos == 0 {
+                f64::NAN
+            } else {
+                pos as f64
+            }
+        })
+        .collect();
+    let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
+
+    let grouped = df.group_by("k").unwrap();
+    let mins = grouped.min("v").unwrap();
+    let maxs = grouped.max("v").unwrap();
+    for g in 0..n_groups {
+        let min_row = mins.row(g).unwrap();
+        let max_row = maxs.row(g).unwrap();
+        if g == 7 {
+            assert_eq!(min_row[1], "NaN", "all-NaN group min {g}");
+            assert_eq!(max_row[1], "NaN", "all-NaN group max {g}");
+        } else {
+            assert_eq!(min_row[1], "1", "min group {g}");
+            assert_eq!(max_row[1], "99", "max group {g}");
+        }
+    }
+}
+
 // Helper for join tests: creates a departments DataFrame (4 rows, 2 cols).
 fn load_departments() -> DataFrame {
     let dept_id = Series::from("department_id", vec![10i32, 20, 30, 50]);
@@ -721,6 +773,85 @@ fn test_join_left_above_parallel_threshold_with_unmatched() {
     assert_eq!(joined.row(1).unwrap()[1], "null");
     assert_eq!(joined.row(2).unwrap()[1], "null");
     assert_eq!(joined.row(3).unwrap()[1], "1");
+}
+
+#[test]
+fn test_join_outer_above_parallel_threshold() {
+    // Outer join through the parallel scan, including the sequential
+    // right-only row append: half the left rows match, half are unmatched,
+    // and one right row has no left counterpart.
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "id",
+        (0..len).map(|i| i as i32).collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", (0..100_000).map(|i| i as i32).collect::<Vec<_>>()),
+        Series::from("w", vec![7i32; 100_000]),
+    ])
+    .unwrap();
+
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[1], "7");
+    assert_eq!(joined.row(99_999).unwrap()[1], "7");
+    assert_eq!(joined.row(100_000).unwrap()[0], "100000");
+    assert_eq!(joined.row(100_000).unwrap()[1], "null");
+    assert_eq!(joined.row(len - 1).unwrap()[0], "199999");
+    assert_eq!(joined.row(len - 1).unwrap()[1], "null");
+}
+
+#[test]
+fn test_join_outer_above_parallel_threshold_right_only_rows() {
+    // The right-only row (id 300000) must be appended after the matched
+    // and unmatched-left rows, with the key overlaid on the key column.
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "id",
+        (0..len).map(|i| i as i32).collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from(
+            "id",
+            (0..100_000).chain([300_000]).map(|i| i as i32).collect::<Vec<_>>(),
+        ),
+        Series::from("w", vec![7i32; 100_001]),
+    ])
+    .unwrap();
+
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len + 1, 2));
+    let last = joined.row(len).unwrap();
+    assert_eq!(last[0], "300000");
+    assert_eq!(last[1], "7");
+}
+
+#[test]
+fn test_join_inner_string_keys_above_parallel_threshold() {
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "k",
+        (0..len)
+            .map(|i| format!("key-{}", i % 100_000))
+            .collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from(
+            "k",
+            (0..100_000).map(|i| format!("key-{}", i)).collect::<Vec<_>>(),
+        ),
+        Series::from("w", vec![3i32; 100_000]),
+    ])
+    .unwrap();
+
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[0], "key-0");
+    assert_eq!(joined.row(1).unwrap()[0], "key-1");
+    assert_eq!(joined.row(len - 1).unwrap()[0], "key-99999");
 }
 
 #[test]
