@@ -7,6 +7,7 @@
 
 use crate::DataFrame;
 use crate::error::RusticFramesError;
+use arrow::array::Array;
 
 impl DataFrame {
     /// Stacks `frames` vertically, rows of the first frame first.
@@ -15,8 +16,56 @@ impl DataFrame {
     /// all have the same column names, and
     /// [`RusticFramesError::TypeMismatch`] if a column's data type differs
     /// between frames. An empty slice gives an empty `DataFrame`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let a = DataFrame::new(vec![Series::from("x", vec![1i32, 2])]).unwrap();
+    /// let b = DataFrame::new(vec![Series::from("x", vec![3i32])]).unwrap();
+    /// let all = DataFrame::concat(&[a, b]).unwrap();
+    /// assert_eq!(all.shape(), (3, 1));
+    /// ```
     pub fn concat(frames: &[DataFrame]) -> Result<DataFrame, RusticFramesError> {
-        todo!("M0: concat ({} frames)", frames.len())
+        let Some(first) = frames.first() else {
+            return DataFrame::new(Vec::new());
+        };
+        let names = first.column_names();
+        // Check every frame before copying anything.
+        for (i, frame) in frames.iter().enumerate().skip(1) {
+            if frame.shape().1 != names.len() || !names.iter().all(|n| frame.has_column(n)) {
+                return Err(RusticFramesError::SchemaMismatch(format!(
+                    "frame {i} has columns {:?}, expected {:?}",
+                    frame.column_names(),
+                    names
+                )));
+            }
+            for base in first.columns() {
+                let other = frame.select(base.name())?;
+                if other.dtype() != base.dtype() {
+                    return Err(RusticFramesError::TypeMismatch(format!(
+                        "column '{}' is {:?} in frame {i} but {:?} in frame 0",
+                        base.name(),
+                        other.dtype(),
+                        base.dtype()
+                    )));
+                }
+            }
+        }
+        let columns = first
+            .columns()
+            .iter()
+            .map(|base| {
+                let parts = frames
+                    .iter()
+                    .map(|f| f.select(base.name()).map(|s| s.data().as_ref()))
+                    .collect::<Result<Vec<&dyn Array>, _>>()?;
+                // `derived` keeps the first frame's name and date format.
+                Ok(base.derived(base.name(), arrow::compute::concat(&parts)?))
+            })
+            .collect::<Result<Vec<_>, RusticFramesError>>()?;
+        DataFrame::new(columns)
     }
 }
 
@@ -34,7 +83,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_rows_are_stacked_in_order() {
         let a = frame(vec![1, 2], vec![Some("a"), Some("b")]);
         let b = frame(vec![3], vec![Some("c")]);
@@ -46,7 +94,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_columns_are_matched_by_name() {
         let a = frame(vec![1], vec![Some("a")]);
         let b = DataFrame::new(vec![
@@ -61,7 +108,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_different_column_sets_are_rejected() {
         let a = frame(vec![1], vec![Some("a")]);
         let missing = DataFrame::new(vec![Series::from("id", vec![2i64])]).unwrap();
@@ -81,7 +127,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_different_column_types_are_rejected() {
         let a = frame(vec![1], vec![Some("a")]);
         let b = DataFrame::new(vec![
@@ -94,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_nulls_and_empty_frames() {
         let a = frame(vec![1], vec![None]);
         let empty = frame(vec![], vec![]);
@@ -105,7 +149,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_no_frames_and_one_frame() {
         assert_eq!(DataFrame::concat(&[]).unwrap().shape(), (0, 0));
         let a = frame(vec![1, 2], vec![Some("a"), None]);
@@ -116,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: concat not implemented yet"]
     fn test_dates_keep_the_first_frames_format() {
         let a = DataFrame::new(vec![
             Series::from_date32("d", vec![19701]).with_date_format("DD/MM/YYYY"),
