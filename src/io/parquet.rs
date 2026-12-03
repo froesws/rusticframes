@@ -7,6 +7,9 @@ use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch};
 use arrow::array::RecordBatch;
 use arrow::compute::concat_batches;
+use arrow::datatypes::SchemaRef;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::fs::File;
 use std::io::BufWriter;
 
@@ -23,35 +26,38 @@ use std::io::BufWriter;
 /// println!("{:?}", df.shape());
 /// ```
 pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
-    let file = File::open(path)?;
+    let builder = open(path)?;
+    let schema = builder.schema().clone();
+    let batch = read_all(builder, &schema)?;
+    batch_to_dataframe(&schema, batch)
+}
 
+type Builder = ParquetRecordBatchReaderBuilder<File>;
+
+// Opens `path` as a Parquet reader builder, rejecting empty files.
+fn open(path: &str) -> Result<Builder, RusticFramesError> {
+    let file = File::open(path)?;
     if file.metadata()?.len() == 0 {
         return Err(RusticFramesError::InvalidSchema(
             "file is empty".to_string(),
         ));
     }
+    Builder::try_new(file).map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))
+}
 
-    let builder = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?;
-
-    let schema = builder.schema().clone();
+// Reads every row the builder selects into a single batch with `schema`.
+fn read_all(builder: Builder, schema: &SchemaRef) -> Result<RecordBatch, RusticFramesError> {
     // Batch size equal to the total row count yields a single batch,
     // skipping the full data copy in concat_batches.
     let total_rows = builder.metadata().file_metadata().num_rows() as usize;
     let reader = builder.with_batch_size(total_rows.max(1)).build()?;
-
     let mut batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
-
-    let batch = if batches.is_empty() {
-        RecordBatch::new_empty(schema.clone())
-    } else if batches.len() == 1 {
-        batches.remove(0)
-    } else {
-        concat_batches(&schema, batches.iter())
-            .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?
-    };
-
-    batch_to_dataframe(&schema, batch)
+    match batches.len() {
+        0 => Ok(RecordBatch::new_empty(schema.clone())),
+        1 => Ok(batches.remove(0)),
+        _ => concat_batches(schema, batches.iter())
+            .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string())),
+    }
 }
 
 /// Reads only the given columns of a Parquet file, in the given order.
@@ -73,7 +79,37 @@ pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
 /// assert_eq!(df.column_names(), vec!["l_shipdate", "l_discount"]);
 /// ```
 pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, RusticFramesError> {
-    todo!("M0: read_parquet_columns ({path}, {columns:?})")
+    let builder = open(path)?;
+    if columns.is_empty() {
+        return DataFrame::new(Vec::new());
+    }
+    // Resolve names to top-level column indices, rejecting unknown and
+    // repeated names before any data is read.
+    let file_schema = builder.schema().clone();
+    let mut indices = Vec::with_capacity(columns.len());
+    for &name in columns {
+        let i = file_schema
+            .index_of(name)
+            .map_err(|_| RusticFramesError::ColumnNotFound(name.to_string()))?;
+        if indices.contains(&i) {
+            return Err(RusticFramesError::DuplicateColumnName(name.to_string()));
+        }
+        indices.push(i);
+    }
+    // Only the projected columns are decoded, and they come back in file
+    // order. (`builder.schema()` keeps describing the whole file, so the
+    // projected schema is derived here.)
+    let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
+    let mut file_order = indices.clone();
+    file_order.sort_unstable();
+    let schema = SchemaRef::new(file_schema.project(&file_order)?);
+    let batch = read_all(builder.with_projection(mask), &schema)?;
+    let by_name = batch_to_dataframe(&schema, batch)?;
+    let series = columns
+        .iter()
+        .map(|name| by_name.select(name).cloned())
+        .collect::<Result<Vec<_>, _>>()?;
+    DataFrame::new(series)
 }
 
 /// Writes a `DataFrame` to a Parquet file using Snappy compression.
@@ -160,7 +196,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_returns_requested_columns_in_requested_order() {
         let file = sample_file("proj_order");
         let df = read_parquet_columns(file.path.to_str().unwrap(), &["float", "text"]).unwrap();
@@ -170,7 +205,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_match_full_read() {
         let file = sample_file("proj_full");
         let path = file.path.to_str().unwrap();
@@ -187,7 +221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_unknown_name_errors() {
         let file = sample_file("proj_missing");
         let err = read_parquet_columns(file.path.to_str().unwrap(), &["int", "nope"]).unwrap_err();
@@ -195,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_duplicate_name_errors() {
         let file = sample_file("proj_dup");
         let err = read_parquet_columns(file.path.to_str().unwrap(), &["int", "int"]).unwrap_err();
@@ -203,7 +235,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_empty_selection_has_no_columns() {
         let file = sample_file("proj_none");
         let df = read_parquet_columns(file.path.to_str().unwrap(), &[]).unwrap();
@@ -211,7 +242,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_across_row_groups() {
         // Several row groups and batches: values must come back in order.
         let n = 10_000i64;
@@ -243,7 +273,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: read_parquet_columns not implemented yet"]
     fn parquet_columns_missing_and_empty_files_error_like_read_parquet() {
         let err =
             read_parquet_columns("/nonexistent/missing_rusticframes.parquet", &["a"]).unwrap_err();
