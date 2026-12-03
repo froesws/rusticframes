@@ -14,25 +14,34 @@
 //! `"literal"`, and [`Expr::alias`] sets any name. An arithmetic expression
 //! is named after its operands, `"{left} {op} {right}"`: each operand
 //! appears under its own result name, except that a literal appears as its
-//! value (dates as `YYYY-MM-DD`) and an operand that is itself arithmetic
-//! is wrapped in parentheses. `col("price") * (lit(1.0) - col("disc"))` is
-//! named `"price * (1 - disc)"`.
+//! value (dates as `YYYY-MM-DD`, whole floats with a decimal point so that
+//! `2.0` and `2` differ) and an operand that is itself arithmetic is
+//! wrapped in parentheses. `col("price") * (lit(1.0) - col("disc"))` is
+//! named `"price * (1.0 - disc)"`.
 //!
 //! # Arithmetic
 //!
-//! `+ - * / %` combine two expressions and evaluate with the matching
+//! `+ - * % /` combine two expressions and evaluate with the matching
 //! [`Series`] method, so the same rules apply: both sides must have the
 //! same type, nulls propagate, overflow is
-//! [`RusticFramesError::ArithmeticOverflow`], a zero divisor is
-//! [`RusticFramesError::DivisionByZero`] and `%` is integer-only.
+//! [`RusticFramesError::ArithmeticOverflow`], a zero divisor in `%` is
+//! [`RusticFramesError::DivisionByZero`] and `%` is integer-only. Series
+//! arithmetic supports `Int32`, `Int64`, `Float32` and `Float64`, so other
+//! integer widths give [`RusticFramesError::TypeMismatch`].
+//!
+//! `/` is pandas' true division instead: two integer operands (of any
+//! widths) are both converted to `Float64`, the result is `Float64`, and a
+//! zero divisor gives `inf`, `-inf` or `NaN` rather than an error.
 //!
 //! The one convenience is literal coercion. When exactly one side is a
-//! literal and the other side is numeric, the literal is converted to the
-//! other side's type, so `col("qty") * lit(2)` works on an `Int32` column.
-//! The conversion must be lossless: `2.5` for an `Int32` column, or
-//! `3_000_000_000` for an `Int32` column, is a
-//! [`RusticFramesError::TypeMismatch`], never a truncation. When both sides
-//! are literals, an `Int64` literal combined with a `Float64` literal
+//! literal and the other side is numeric, an `Int64` literal is converted
+//! to the other side's type, so `col("qty") * lit(2)` works on an `Int32`
+//! column. The conversion must be lossless: `3_000_000_000` for an `Int32`
+//! column is a [`RusticFramesError::TypeMismatch`], never a truncation. A
+//! `Float64` literal is never converted to an integer type: next to an
+//! integer column the column is converted to `Float64` and the operation
+//! runs there, so `Int32` `col("qty") * lit(2.0)` is `Float64`. When both
+//! sides are literals, an `Int64` literal combined with a `Float64` literal
 //! becomes `Float64`.
 //!
 //! # Comparisons
@@ -42,12 +51,13 @@
 //! side is null, named like arithmetic (`col("a").gt(lit(1))` is `"a > 1"`).
 //! Column against column needs the same type, otherwise
 //! [`RusticFramesError::TypeMismatch`]; so does a literal of another kind
-//! (a string against a number). A number literal next to a numeric column
+//! (a string against a number). An `Int64` literal next to a numeric column
 //! is converted to the column's type when that is lossless, as in
-//! arithmetic. When it is not (`2.5` against an `Int32` column) the
+//! arithmetic. When it is not (`300` against an `Int8` column) the
 //! comparison is still correct: it runs in `Float64`, where integers above
-//! 2^53 compare approximately. String, boolean and date literals are used
-//! as they are.
+//! 2^53 compare approximately. A `Float64` literal next to an integer
+//! column always runs the comparison in `Float64`, as pandas does. String,
+//! boolean and date literals are used as they are.
 //!
 //! NaN follows IEEE and pandas, not Arrow's total order: on float operands
 //! every comparison involving NaN is `false`, except `!=`, which is `true`
@@ -436,13 +446,14 @@ impl Expr {
     /// ])
     /// .unwrap();
     /// let revenue = (col("price") * (lit(1.0) - col("disc"))).evaluate(&df).unwrap();
-    /// assert_eq!(revenue.name(), "price * (1 - disc)");
+    /// assert_eq!(revenue.name(), "price * (1.0 - disc)");
     /// assert_eq!(revenue.value_at(1).unwrap(), "150");
     /// ```
     ///
-    /// Comparisons give a boolean mask; a number literal is converted to
+    /// Comparisons give a boolean mask; an integer literal is converted to
     /// the column's type, or the comparison runs in `Float64` when it
-    /// cannot be:
+    /// cannot be (and always for a float literal next to an integer
+    /// column):
     ///
     /// ```
     /// use rusticframes::{DataFrame, Series, col, lit};
@@ -554,22 +565,17 @@ fn evaluate_binary(
             _ => (literal_series(a, None, len)?, literal_series(b, None, len)?),
         },
         (Expr::Literal(a), other) => {
-            let r = other.evaluate(df)?;
-            let l = literal_series(a, coercion_target(a, &r), len)?;
+            let (r, l) = literal_operands(other.evaluate(df)?, a, len)?;
             (l, r)
         }
-        (other, Expr::Literal(b)) => {
-            let l = other.evaluate(df)?;
-            let r = literal_series(b, coercion_target(b, &l), len)?;
-            (l, r)
-        }
+        (other, Expr::Literal(b)) => literal_operands(other.evaluate(df)?, b, len)?,
         _ => (left.evaluate(df)?, right.evaluate(df)?),
     };
     let result = match op {
         BinaryOp::Add => l.add(&r),
         BinaryOp::Sub => l.subtract(&r),
         BinaryOp::Mul => l.multiply(&r),
-        BinaryOp::Div => l.divide(&r),
+        BinaryOp::Div => true_divide(&l, &r),
         BinaryOp::Rem => l.modulo(&r),
         _ => unreachable!("comparisons and logic are evaluated separately"),
     }?;
@@ -678,7 +684,10 @@ fn compare_with_literal(
 ) -> Result<BooleanArray, RusticFramesError> {
     let mut column = column.clone();
     let mut scalar = repeat(value, 1);
-    if let Some(dtype) = coercion_target(value, &column).cloned() {
+    if let Some(dtype) = coerced_type(value, column.dtype()) {
+        if column.dtype() != &dtype {
+            column = column.derived(column.name(), cast(column.data(), &dtype)?);
+        }
         let converted = cast(&scalar, &dtype).ok().filter(|c| round_trips(value, c));
         match converted {
             Some(converted) => scalar = converted,
@@ -868,11 +877,15 @@ fn evaluate_starts_with(
     Ok(Series::new(s.name(), Arc::new(mask)))
 }
 
-// The type a literal is converted to, if it is combined with `other`: only
-// number literals are converted, and only to a numeric type.
-fn coercion_target<'a>(value: &Literal, other: &'a Series) -> Option<&'a DataType> {
-    let numeric = matches!(
-        other.dtype(),
+// The type a number literal and a column of type `dtype` are combined in,
+// or `None` if the literal is used as it is (not a number, or the column is
+// not numeric). An `Int64` literal becomes the column's type (the caller
+// checks that this loses nothing). A `Float64` literal never becomes an
+// integer type: next to an integer column both sides are `Float64`, as in
+// pandas.
+fn coerced_type(value: &Literal, dtype: &DataType) -> Option<DataType> {
+    let integer = matches!(
+        dtype,
         DataType::Int8
             | DataType::Int16
             | DataType::Int32
@@ -881,11 +894,51 @@ fn coercion_target<'a>(value: &Literal, other: &'a Series) -> Option<&'a DataTyp
             | DataType::UInt16
             | DataType::UInt32
             | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
     );
-    let number = matches!(value, Literal::Int64(_) | Literal::Float64(_));
-    (numeric && number).then_some(other.dtype())
+    let float = matches!(dtype, DataType::Float32 | DataType::Float64);
+    match value {
+        Literal::Int64(_) if integer || float => Some(dtype.clone()),
+        Literal::Float64(_) if integer => Some(DataType::Float64),
+        Literal::Float64(_) if float => Some(dtype.clone()),
+        _ => None,
+    }
+}
+
+// `column` and the literal `value` (repeated to `len`) as two series of one
+// type, following `coerced_type`.
+fn literal_operands(
+    column: Series,
+    value: &Literal,
+    len: usize,
+) -> Result<(Series, Series), RusticFramesError> {
+    let Some(dtype) = coerced_type(value, column.dtype()) else {
+        return Ok((column, literal_series(value, None, len)?));
+    };
+    let literal = literal_series(value, Some(&dtype), len)?;
+    if column.dtype() == &dtype {
+        return Ok((column, literal));
+    }
+    let data = cast(column.data(), &dtype)?;
+    Ok((column.derived(column.name(), data), literal))
+}
+
+// `left / right` as pandas' true division: two integer operands (of any
+// widths) are divided as `Float64`, and a zero divisor gives inf or NaN
+// instead of an error. Other operands follow `Series::divide`.
+fn true_divide(left: &Series, right: &Series) -> Result<Series, RusticFramesError> {
+    let (left, right) = if left.dtype().is_integer() && right.dtype().is_integer() {
+        let as_float = |s: &Series| -> Result<Series, RusticFramesError> {
+            Ok(s.derived(s.name(), cast(s.data(), &DataType::Float64)?))
+        };
+        (as_float(left)?, as_float(right)?)
+    } else {
+        (left.clone(), right.clone())
+    };
+    if left.len() == right.len() && left.dtype() == right.dtype() && left.dtype().is_floating() {
+        let quotient = arrow::compute::kernels::numeric::div(left.data(), right.data())?;
+        return Ok(left.derived(left.name(), quotient));
+    }
+    left.divide(&right)
 }
 
 // The literal repeated `len` times, converted to `target` if given.
@@ -973,7 +1026,15 @@ fn named(expr: &Expr, series: Series) -> Series {
 fn literal_display(value: &Literal) -> String {
     match value {
         Literal::Int64(v) => v.to_string(),
-        Literal::Float64(v) => v.to_string(),
+        Literal::Float64(v) => {
+            let text = v.to_string();
+            // A whole float keeps a decimal point, so `2.0` and `2` differ.
+            if v.is_finite() && !text.contains('.') {
+                format!("{text}.0")
+            } else {
+                text
+            }
+        }
         Literal::Utf8(v) => v.clone(),
         Literal::Boolean(v) => v.to_string(),
         Literal::Date32(days) => {
@@ -1206,7 +1267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: float literals and true division not implemented yet"]
     fn test_float_literal_is_never_coerced_to_an_integer() {
         let df1 = DataFrame::new(vec![
             Series::from("i", vec![3i32, 1]),
@@ -1257,7 +1317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: float literals and true division not implemented yet"]
     fn test_division_is_true_division() {
         let df = numbers();
         // Two integer columns divide as Float64, like pandas.
@@ -1307,7 +1366,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: float literals and true division not implemented yet"]
     fn test_whole_float_literals_are_named_with_a_decimal_point() {
         let df = DataFrame::new(vec![
             Series::from("a", vec![1i64, 2]),
