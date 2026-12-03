@@ -1250,6 +1250,94 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M1: literal coercion through aliases not implemented yet"]
+    fn test_literal_coercion_looks_through_aliases() {
+        let df = DataFrame::new(vec![
+            Series::from("i", vec![1i32, 2]),
+            Series::from("f", vec![0.5f32, 1.0]),
+        ])
+        .unwrap();
+        let check = |e: Expr, dtype: DataType, name: &str, expected: [&str; 2]| {
+            let s = e.evaluate(&df).unwrap();
+            assert_eq!(s.dtype(), &dtype, "{name}");
+            assert_eq!(s.name(), name);
+            assert_eq!(values(&s), expected);
+        };
+        // The same as `col("i") + lit(1)`, named after the alias.
+        check(
+            col("i") + lit(1).alias("one"),
+            DataType::Int32,
+            "i + one",
+            ["2", "3"],
+        );
+        check(
+            lit(1).alias("one") + col("i"),
+            DataType::Int32,
+            "one + i",
+            ["2", "3"],
+        );
+        check(
+            col("i") + lit(1).alias("one").alias("uno"),
+            DataType::Int32,
+            "i + uno",
+            ["2", "3"],
+        );
+        // A float literal: Float64 next to an integer column, f32 next to Float32.
+        check(
+            lit(2.5).alias("x") * col("i"),
+            DataType::Float64,
+            "x * i",
+            ["2.5", "5"],
+        );
+        check(
+            col("i") / lit(2).alias("two"),
+            DataType::Float64,
+            "i / two",
+            ["0.5", "1"],
+        );
+        check(
+            col("f") * lit(0.1).alias("tenth"),
+            DataType::Float32,
+            "f * tenth",
+            ["0.05", "0.1"],
+        );
+        // Comparisons.
+        check(
+            col("i").lt(lit(2).alias("two")),
+            DataType::Boolean,
+            "i < two",
+            ["true", "false"],
+        );
+        check(
+            lit(2.5).alias("x").gt(col("i")),
+            DataType::Boolean,
+            "x > i",
+            ["true", "true"],
+        );
+        check(
+            col("f").eq(lit(0.1).alias("tenth")),
+            DataType::Boolean,
+            "f == tenth",
+            ["false", "false"],
+        );
+        // Two aliased literals.
+        check(
+            lit(1).alias("a") + lit(2.5).alias("b"),
+            DataType::Float64,
+            "a + b",
+            ["3.5", "3.5"],
+        );
+        // An aliased literal is still a literal when alone.
+        let s = lit(1).alias("one").evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Int64);
+        // An aliased column is still a column.
+        let s = (col("i") + col("i").alias("j") + lit(1).alias("one"))
+            .evaluate(&df)
+            .unwrap();
+        assert_eq!(values(&s), ["3", "5"]);
+    }
+
+    #[test]
     fn test_expressions_compare_structurally() {
         assert_eq!(col("a"), col("a"));
         assert_ne!(col("a"), col("b"));
