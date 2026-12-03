@@ -2199,6 +2199,86 @@ fn test_join_rejects_bool_with_int() {
 }
 
 #[test]
+fn test_join_timestamps_same_unit_different_tz_match() {
+    use arrow::array::TimestampSecondArray;
+    let utc = Series::new(
+        "k",
+        std::sync::Arc::new(TimestampSecondArray::from(vec![10i64]).with_timezone("UTC")),
+    );
+    let naive = ts_series("k", arrow::datatypes::TimeUnit::Second, vec![10]);
+    let left = DataFrame::new(vec![utc]).unwrap();
+    let right = DataFrame::new(vec![naive, Series::from("v", vec![1i32])]).unwrap();
+    assert_eq!(left.join_inner(&right, "k", "k").unwrap().shape().0, 1);
+    assert_eq!(left.join_outer(&right, "k", "k").unwrap().shape().0, 1);
+}
+
+#[test]
+fn test_join_outer_int32_with_int64_keys() {
+    let left = DataFrame::new(vec![
+        Series::from("id", vec![1i32, 2]),
+        Series::from("l", vec!["a", "b"]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![2i64, 3]),
+        Series::from("r", vec![20i32, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+    let id = joined.select("id").unwrap();
+    assert_eq!(id.dtype(), &arrow::datatypes::DataType::Int64);
+    assert_eq!(
+        sorted_rows(&joined),
+        vec![
+            vec!["1", "a", "null"],
+            vec!["2", "b", "20"],
+            vec!["3", "null", "30"]
+        ]
+    );
+}
+
+#[test]
+fn test_join_outer_mixed_widths_and_signedness() {
+    // u32 x i8 -> Int64; u8 x u16 -> UInt16; i32 x f32 -> Float64.
+    let cases: Vec<(Series, Series, arrow::datatypes::DataType)> = vec![
+        (
+            Series::from("k", vec![1u32, 4_000_000_000]),
+            Series::from("k", vec![-1i8, 1]),
+            arrow::datatypes::DataType::Int64,
+        ),
+        (
+            Series::from("k", vec![1u8]),
+            Series::from("k", vec![1u16, 300]),
+            arrow::datatypes::DataType::UInt16,
+        ),
+        (
+            Series::from("k", vec![1i32]),
+            Series::from("k", vec![1.0f32, 2.5]),
+            arrow::datatypes::DataType::Float64,
+        ),
+    ];
+    for (l, r, expected) in cases {
+        let left = DataFrame::new(vec![l]).unwrap();
+        let right = DataFrame::new(vec![r, Series::from("v", vec![0i32, 1])]).unwrap();
+        let joined = left.join_outer(&right, "k", "k").unwrap();
+        assert_eq!(joined.select("k").unwrap().dtype(), &expected);
+        assert_eq!(joined.select("k").unwrap().data().null_count(), 0);
+    }
+}
+
+#[test]
+fn test_join_outer_uint64_overflowing_int64_errors_instead_of_wrapping() {
+    let left = DataFrame::new(vec![Series::from("k", vec![-1i64])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![u64::MAX]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    assert!(left.join_outer(&right, "k", "k").is_err());
+}
+
+#[test]
 fn test_groupby_numeric_key_order_is_numeric() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![2.5f64, -1.0, 10.0, 0.0, -0.5]),

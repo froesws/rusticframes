@@ -334,9 +334,55 @@ fn par_match_pairs(
     Ok(Some((out_left, out_right)))
 }
 
+// Common output type for an outer-join key column whose two sides have
+// different (but join-compatible) types. Integers widen to the smallest
+// type holding both sides; a signed/`UInt64` mix goes to `Int64` (values
+// that do not fit make the cast fail rather than wrap); any float side
+// gives `Float64`. Temporal keys with the same unit but different timezones
+// keep the left type.
+fn common_key_type(left: &DataType, right: &DataType) -> DataType {
+    use DataType::*;
+    if left == right {
+        return left.clone();
+    }
+    // (is_signed, bit width) for integer types.
+    let int_info = |t: &DataType| match t {
+        Int8 => Some((true, 8)),
+        Int16 => Some((true, 16)),
+        Int32 => Some((true, 32)),
+        Int64 => Some((true, 64)),
+        UInt8 => Some((false, 8)),
+        UInt16 => Some((false, 16)),
+        UInt32 => Some((false, 32)),
+        UInt64 => Some((false, 64)),
+        _ => None,
+    };
+    match (int_info(left), int_info(right)) {
+        (Some((ls, lw)), Some((rs, rw))) => {
+            let signed = ls || rs;
+            // An unsigned side needs one extra bit when stored as signed.
+            let need = |s: bool, w: u32| if signed && !s { w * 2 } else { w };
+            let width = need(ls, lw).max(need(rs, rw));
+            match (signed, width) {
+                (true, 8) => Int8,
+                (true, 16) => Int16,
+                (true, 32) => Int32,
+                (true, _) => Int64,
+                (false, 8) => UInt8,
+                (false, 16) => UInt16,
+                (false, 32) => UInt32,
+                (false, _) => UInt64,
+            }
+        }
+        (None, None) if !left.is_numeric() => left.clone(),
+        _ => Float64,
+    }
+}
+
 // For outer joins, overlays right-key values onto the left key column for
 // right-only rows. The zip kernel keeps the left value where present and
-// falls back to the right value otherwise.
+// falls back to the right value otherwise. When the key types differ
+// (e.g. Int32 vs Int64), both sides are first cast to a common type.
 fn overlay_outer_key(
     new_columns: &mut [Series],
     key_pos: usize,
@@ -346,6 +392,32 @@ fn overlay_outer_key(
 ) -> Result<(), RusticFramesError> {
     let left_taken = new_columns[key_pos].data();
     let right_taken = take_rows(right_key.data().as_ref(), right_idx_array)?;
+    let target = common_key_type(left_taken.data_type(), right_taken.data_type());
+    let strict = arrow::compute::CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    let cast = |a: &arrow::array::ArrayRef| -> Result<arrow::array::ArrayRef, RusticFramesError> {
+        if a.data_type() == &target {
+            Ok(a.clone())
+        } else if let (DataType::Timestamp(u1, _), DataType::Timestamp(u2, _)) =
+            (a.data_type(), &target)
+            && u1 == u2
+        {
+            // Same unit, different timezone: identical UTC values, so only
+            // the type label changes (a cast would need tz parsing).
+            let data = a
+                .to_data()
+                .into_builder()
+                .data_type(target.clone())
+                .build()?;
+            Ok(arrow::array::make_array(data))
+        } else {
+            Ok(arrow::compute::cast_with_options(a, &target, &strict)?)
+        }
+    };
+    let left_taken = &cast(left_taken)?;
+    let right_taken = cast(&right_taken)?;
     let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
     let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
     new_columns[key_pos] = new_columns[key_pos].derived(left_on, overlaid);
