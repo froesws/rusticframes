@@ -5,9 +5,9 @@
 //!
 //! Both key columns must be strings or both must be numeric; mixing the two
 //! returns a [`RusticFramesError::TypeMismatch`]. Numeric keys are compared
-//! in the `f64` domain (see [`crate::utils::numeric_keys`]), so `Int32 1`,
-//! `Int64 1`, and `Float64 1.0` match each other; NaN matches NaN and values
-//! above 2^53 lose precision.
+//! by exact value (see `utils::numeric_keys`), so `Int32 1`, `Int64 1`,
+//! and `Float64 1.0` match each other; NaN matches NaN and integers never
+//! lose precision (IDs above 2^53 stay distinct).
 //!
 //! # Examples
 //!
@@ -28,7 +28,9 @@
 //! let joined = left.join_inner(&right, "id", "id").unwrap();
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
-use crate::utils::{indices_to_u32_with_sentinel, numeric_keys, opt_indices_to_u32, take_rows};
+use crate::utils::{
+    NumKey, indices_to_u32_with_sentinel, numeric_keys, opt_indices_to_u32, take_rows,
+};
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::Array;
@@ -46,17 +48,17 @@ enum JoinType {
 // right row index (`None` for unmatched Left/Outer output rows).
 type JoinIndexLists = (Vec<usize>, Vec<Option<usize>>);
 
-// Typed join map for key-lookup performance. Numeric keys are total-order
-// u64 in the f64 domain (see `numeric_keys`) and avoid allocating a String
+// Typed join map for key-lookup performance. Numeric keys are exact
+// total-order `NumKey`s (see `numeric_keys`) and avoid allocating a String
 // per row. String keys fall back to a `HashMap<String, Vec<usize>>`. This is
 // the same dual-HashMap pattern used in `groupby.rs::GroupedDataFrame`.
 enum JoinMap {
-    Int(HashMap<u64, Vec<usize>>),
+    Int(HashMap<NumKey, Vec<usize>>),
     Str(HashMap<String, Vec<usize>>),
 }
 
 impl JoinMap {
-    fn lookup_int(&self, key: u64) -> Option<&Vec<usize>> {
+    fn lookup_int(&self, key: NumKey) -> Option<&Vec<usize>> {
         match self {
             JoinMap::Int(map) => map.get(&key),
             JoinMap::Str(_) => None,
@@ -94,7 +96,7 @@ impl JoinMap {
             ))
         } else {
             let keys = numeric_keys(col)?;
-            let mut map: HashMap<u64, Vec<usize>> = HashMap::with_capacity(len);
+            let mut map: HashMap<NumKey, Vec<usize>> = HashMap::with_capacity(len);
             for (i, key) in keys.iter().enumerate() {
                 if let Some(k) = key {
                     map.entry(*k).or_default().push(i);

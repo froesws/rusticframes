@@ -1,8 +1,8 @@
 //! Group-by operations for `DataFrame`.
 //!
 //! Grouping uses a dual-HashMap strategy: numeric key types are converted
-//! to total-order `u64` keys (f64 domain — see [`crate::utils::numeric_keys`])
-//! for use in an `AHashMap<u64, Vec<usize>>`, while string keys use
+//! to exact total-order keys (see `utils::numeric_keys`) for use in
+//! an `AHashMap<NumKey, Vec<usize>>`, while string keys use
 //! `AHashMap<String, Vec<usize>>`. This avoids allocating a `String` for
 //! every row in the common numeric-key case.
 //!
@@ -13,7 +13,7 @@
 //! Aggregations (`sum`, `mean`, `min`, `max`) always return `Float64`
 //! columns, which means `i64` values above 2^53 lose precision.
 
-use crate::utils::{ToF64, numeric_keys};
+use crate::utils::{NumKey, ToF64, numeric_keys};
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, PrimitiveArray};
@@ -152,7 +152,7 @@ impl DataFrame {
         );
         if is_numeric {
             let keys = numeric_keys(group_col)?;
-            let mut groups: HashMap<u64, Vec<usize>> = HashMap::with_capacity(len);
+            let mut groups: HashMap<NumKey, Vec<usize>> = HashMap::with_capacity(len);
             for (i, key) in keys.iter().enumerate() {
                 if let Some(k) = key {
                     groups.entry(*k).or_default().push(i);
@@ -220,9 +220,9 @@ pub struct GroupedDataFrame {
     dataframe: DataFrame,
     /// Name of the column used as the grouping key.
     group_column: String,
-    /// Groups keyed by total-order u64 (numeric/date types). `None` when
+    /// Groups keyed by exact total-order `NumKey` (numeric/date types). `None` when
     /// grouping by string column.
-    int_groups: Option<HashMap<u64, Vec<usize>>>,
+    int_groups: Option<HashMap<NumKey, Vec<usize>>>,
     /// Groups keyed by String (Utf8 columns or fallback for untyped keys).
     str_groups: HashMap<String, Vec<usize>>,
 }
@@ -338,7 +338,7 @@ impl GroupedDataFrame {
     // ascending, strings lexicographic), matching the `for_each_group` order.
     fn sorted_group_indices(&self) -> Vec<&Vec<usize>> {
         if let Some(ig) = &self.int_groups {
-            let mut entries: Vec<(u64, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
+            let mut entries: Vec<(NumKey, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
             entries.sort_unstable_by_key(|(k, _)| *k);
             entries.into_iter().map(|(_, v)| v).collect()
         } else {

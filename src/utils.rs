@@ -122,66 +122,61 @@ pub fn expected_array(expected_type_name: &str) -> crate::error::RusticFramesErr
     crate::error::RusticFramesError::TypeMismatch(format!("Expected {}", expected_type_name))
 }
 
-// Encodes a float value as a totally ordered `u64` key (IEEE 754 total
-// order): negatives map before positives, `-0.0` is normalized to `+0.0`,
-// and every NaN encoding collapses to the canonical NaN so `NaN == NaN` as
-// a key. The mapping is injective for every distinct f64 value.
-fn f64_total_order_key(v: f64) -> u64 {
-    let bits = if v == 0.0 {
-        0u64
-    } else if v.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        v.to_bits()
-    };
-    if bits & (1u64 << 63) == 0 {
-        bits ^ (1u64 << 63)
-    } else {
-        !bits
-    }
+/// Join/group-by key for numeric, temporal and boolean columns.
+///
+/// Keys are totally ordered and compare equal exactly when the source values
+/// are equal as numbers: every integer (up to the full `i64`/`u64` range) is
+/// encoded exactly, and a float equals an integer key only when it holds that
+/// exact integer value (`Int64 1 == Float64 1.0`, but `2^53 + 1` never merges
+/// with `2^53`).
+pub(crate) type NumKey = u128;
+
+// Layout of a `NumKey` (128 bits, ascending order == numeric order):
+//
+// * lower band  `[0, 2^63)`: floats below `-2^63` (incl. `-inf`), encoded with
+//   their IEEE total-order key, which is `< 2^63` for negative values.
+// * middle band: values in `[-2^63, 2^64)`, encoded as
+//   `(floor(v) + 2^63 + 1) << 63 | frac_bits`, where `frac_bits` is the bit
+//   pattern of the fractional part (`0` for integers, `< 2^62` otherwise;
+//   positive float bit patterns are monotonic).
+// * upper band: floats `>= 2^64` (incl. `+inf`), then NaN, offset above the
+//   middle band by their raw (positive) bit patterns.
+const FRAC_BITS: u32 = 63;
+const UPPER_BASE: u128 = ((3u128 << 63) + 1) << FRAC_BITS;
+
+#[inline]
+fn int_key(v: i128) -> NumKey {
+    debug_assert!((-(1i128 << 63)..(1i128 << 64)).contains(&v));
+    ((v + (1i128 << 63) + 1) as u128) << FRAC_BITS
 }
 
-// Vectorized equivalent of `f64_total_order_key`, processing four values
-// per chunk. The bit-twiddling is expressed with the mask operations that
-// `wide`'s unsigned types provide (no full arithmetic on `u64x4`).
-#[cfg(feature = "simd")]
-fn simd_f64_total_order_keys(values: &[f64]) -> Vec<u64> {
-    use wide::{f64x4, u64x4};
-
-    const LANES: usize = 4;
-    let len = values.len();
-    let num_chunks = len / LANES;
-    let remainder_start = num_chunks * LANES;
-    let mut out = Vec::with_capacity(len);
-
-    for i in 0..num_chunks {
-        let offset = i * LANES;
-        let v = f64x4::from(&values[offset..offset + LANES]);
-        let mut bits = v.to_bits();
-        let zero_mask = v.simd_eq(f64x4::splat(0.0));
-        bits = zero_mask.select(u64x4::splat(0), bits);
-        let nan_mask = v.simd_ne(v);
-        bits = nan_mask.select(u64x4::splat(f64::NAN.to_bits()), bits);
-        let is_neg = bits.unbounded_shr_scalar(63).simd_eq(u64x4::splat(1));
-        let key = is_neg.select(!bits, bits ^ u64x4::splat(1u64 << 63));
-        let arr: [u64; LANES] = key.into();
-        out.extend_from_slice(&arr);
+#[inline]
+fn f64_key(v: f64) -> NumKey {
+    const LO: f64 = -9_223_372_036_854_775_808.0; // -2^63
+    const HI: f64 = 18_446_744_073_709_551_616.0; // 2^64
+    if v.is_nan() {
+        return UPPER_BASE + u128::from(f64::NAN.to_bits());
     }
-
-    for &v in &values[remainder_start..] {
-        out.push(f64_total_order_key(v));
+    if v < LO {
+        // Negative: the IEEE total-order key is `!bits`, which is < 2^63.
+        return u128::from(!v.to_bits());
     }
-
-    out
+    if v >= HI {
+        return UPPER_BASE + u128::from(v.to_bits());
+    }
+    let fl = v.floor();
+    // Exact: `v - floor(v)` never rounds, and `-0.0` becomes `+0.0`.
+    let frac = v - fl;
+    int_key(fl as i128) | u128::from(frac.to_bits())
 }
 
-// Fills `keys` with the total-order u64 keys of one primitive array type,
-// converting each value with `convert`. Columns longer than `PAR_MIN_LEN`
-// take the parallel path when the `rayon` feature is enabled.
+// Fills `keys` with the `NumKey`s of one primitive array type, converting
+// each value with `convert`. Columns longer than `PAR_MIN_LEN` take the
+// parallel path when the `rayon` feature is enabled.
 fn fill_keys<T>(
     col: &crate::Series,
-    keys: &mut [Option<u64>],
-    convert: impl Fn(T::Native) -> u64 + Sync,
+    keys: &mut [Option<NumKey>],
+    convert: impl Fn(T::Native) -> NumKey + Sync,
 ) -> Result<(), crate::error::RusticFramesError>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
@@ -213,107 +208,63 @@ where
     Ok(())
 }
 
-/// Extracts a column's values as `Option<u64>` keys in one typed pass.
+/// Extracts a column's values as `Option<NumKey>` keys in one typed pass.
 ///
 /// Used by join and groupby operations so the dtype dispatch and downcast
-/// happen once per column instead of once per row. All numeric keys are
-/// compared in the `f64` domain: integers, floats, dates, timestamps, and
-/// booleans unify (`Int32 1 == Int64 1 == Float64 1.0 == true`). The mapping
-/// is injective for each distinct f64 value, `-0.0` is normalized to `+0.0`,
-/// and NaN is canonicalized so NaN matches NaN. Values above 2^53 lose
-/// precision when converted to f64 and may merge.
+/// happen once per column instead of once per row. Integers, dates and
+/// timestamps are encoded exactly (no precision loss across the full
+/// `i64`/`u64` range); floats share the same ordered key space, so
+/// `Int32 1 == Int64 1 == Float64 1.0`. `-0.0` is normalized to `+0.0` and
+/// NaN is canonicalized so NaN matches NaN. Ascending key order is ascending
+/// numeric order.
 ///
 /// With the `rayon` feature enabled, columns longer than
 /// [`PAR_MIN_LEN`](crate::utils::PAR_MIN_LEN) are extracted in parallel.
 pub(crate) fn numeric_keys(
     col: &crate::Series,
-) -> Result<Vec<Option<u64>>, crate::error::RusticFramesError> {
+) -> Result<Vec<Option<NumKey>>, crate::error::RusticFramesError> {
     use arrow::datatypes::{
         DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-        Int64Type, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-        TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+        Int64Type, TimeUnit, TimestampMicrosecondType, TimestampMillisecondType,
+        TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type,
+        UInt64Type,
     };
 
     let mut keys = vec![None; col.len()];
     match col.dtype() {
-        DataType::Int8 => {
-            fill_keys::<Int8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::Int16 => {
-            fill_keys::<Int16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::Int32 => {
-            fill_keys::<Int32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::Int64 => {
-            fill_keys::<Int64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
-        }
-        DataType::UInt8 => {
-            fill_keys::<UInt8Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::UInt16 => {
-            fill_keys::<UInt16Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::UInt32 => {
-            fill_keys::<UInt32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::UInt64 => {
-            fill_keys::<UInt64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
-        }
-        DataType::Date32 => {
-            fill_keys::<Date32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
-        DataType::Date64 => {
-            fill_keys::<Date64Type>(col, &mut keys, |v| f64_total_order_key(v as f64))?
-        }
+        DataType::Int8 => fill_keys::<Int8Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::Int16 => fill_keys::<Int16Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::Int32 => fill_keys::<Int32Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::Int64 => fill_keys::<Int64Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::UInt8 => fill_keys::<UInt8Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::UInt16 => fill_keys::<UInt16Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::UInt32 => fill_keys::<UInt32Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::UInt64 => fill_keys::<UInt64Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::Date32 => fill_keys::<Date32Type>(col, &mut keys, |v| int_key(v.into()))?,
+        DataType::Date64 => fill_keys::<Date64Type>(col, &mut keys, |v| int_key(v.into()))?,
         DataType::Timestamp(unit, _) => match unit {
-            arrow::datatypes::TimeUnit::Second => {
-                fill_keys::<TimestampSecondType>(col, &mut keys, |v| f64_total_order_key(v as f64))?
+            TimeUnit::Second => {
+                fill_keys::<TimestampSecondType>(col, &mut keys, |v| int_key(v.into()))?
             }
-            arrow::datatypes::TimeUnit::Millisecond => {
-                fill_keys::<TimestampMillisecondType>(col, &mut keys, |v| {
-                    f64_total_order_key(v as f64)
-                })?
+            TimeUnit::Millisecond => {
+                fill_keys::<TimestampMillisecondType>(col, &mut keys, |v| int_key(v.into()))?
             }
-            arrow::datatypes::TimeUnit::Microsecond => {
-                fill_keys::<TimestampMicrosecondType>(col, &mut keys, |v| {
-                    f64_total_order_key(v as f64)
-                })?
+            TimeUnit::Microsecond => {
+                fill_keys::<TimestampMicrosecondType>(col, &mut keys, |v| int_key(v.into()))?
             }
-            arrow::datatypes::TimeUnit::Nanosecond => {
-                fill_keys::<TimestampNanosecondType>(col, &mut keys, |v| {
-                    f64_total_order_key(v as f64)
-                })?
+            TimeUnit::Nanosecond => {
+                fill_keys::<TimestampNanosecondType>(col, &mut keys, |v| int_key(v.into()))?
             }
         },
-        DataType::Float64 => {
-            #[cfg(feature = "simd")]
-            {
-                let arr = col
-                    .as_primitive::<arrow::array::Float64Array>()
-                    .ok_or_else(|| expected_array("Float64Array"))?;
-                if arr.null_count() == 0 {
-                    let simd = simd_f64_total_order_keys(arr.values());
-                    for (slot, v) in keys.iter_mut().zip(simd) {
-                        *slot = Some(v);
-                    }
-                    return Ok(keys);
-                }
-            }
-            fill_keys::<Float64Type>(col, &mut keys, f64_total_order_key)?
-        }
-        DataType::Float32 => {
-            fill_keys::<Float32Type>(col, &mut keys, |v| f64_total_order_key(f64::from(v)))?
-        }
+        DataType::Float64 => fill_keys::<Float64Type>(col, &mut keys, f64_key)?,
+        DataType::Float32 => fill_keys::<Float32Type>(col, &mut keys, |v| f64_key(v.into()))?,
         DataType::Boolean => {
             // BooleanArray is not a PrimitiveArray, so it is handled inline.
             let arr = col
                 .as_primitive::<arrow::array::BooleanArray>()
                 .ok_or_else(|| expected_array("BooleanArray"))?;
             for (i, slot) in keys.iter_mut().enumerate() {
-                *slot = arr
-                    .is_valid(i)
-                    .then(|| f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 }));
+                *slot = arr.is_valid(i).then(|| int_key(i128::from(arr.value(i))));
             }
         }
         _ => {
@@ -324,6 +275,73 @@ pub(crate) fn numeric_keys(
         }
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn keys(s: &crate::Series) -> Vec<Option<NumKey>> {
+        numeric_keys(s).unwrap()
+    }
+
+    #[test]
+    fn test_int64_keys_above_2_pow_53_stay_distinct() {
+        let base = 1i64 << 53;
+        let s = crate::Series::from("id", vec![base, base + 1, i64::MAX, i64::MAX - 1]);
+        let k = keys(&s);
+        assert_ne!(k[0], k[1]);
+        assert_ne!(k[2], k[3]);
+    }
+
+    #[test]
+    fn test_uint64_keys_full_range_distinct_and_ordered() {
+        let s = crate::Series::from("id", vec![0u64, u64::MAX - 1, u64::MAX]);
+        let k = keys(&s);
+        assert!(k[0] < k[1] && k[1] < k[2]);
+    }
+
+    #[test]
+    fn test_float_and_int_keys_unify_only_on_exact_values() {
+        let i = keys(&crate::Series::from("i", vec![1i64, -3, (1i64 << 53) + 1]));
+        let f = keys(&crate::Series::from(
+            "f",
+            vec![1.0f64, -3.0, (1i64 << 53) as f64],
+        ));
+        assert_eq!(i[0], f[0]);
+        assert_eq!(i[1], f[1]);
+        assert_ne!(i[2], f[2]);
+    }
+
+    #[test]
+    fn test_key_order_matches_numeric_order() {
+        let vals = [
+            f64::NEG_INFINITY,
+            -1e300,
+            -9_223_372_036_854_775_808.0,
+            -2.5,
+            -1.0,
+            -0.5,
+            0.0,
+            0.25,
+            0.5,
+            1.0,
+            1.5,
+            9_007_199_254_740_992.0,
+            1.8e19,
+            1e300,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        let k: Vec<NumKey> = vals.iter().map(|&v| f64_key(v)).collect();
+        for w in k.windows(2) {
+            assert!(w[0] < w[1], "{w:?}");
+        }
+        assert_eq!(f64_key(-0.0), f64_key(0.0));
+        assert_eq!(f64_key(f64::NAN), f64_key(-f64::NAN));
+        assert!(int_key(i64::MIN.into()) < f64_key(-2.5));
+        assert!(int_key(u64::MAX.into()) < f64_key(1.9e19));
+    }
 }
 
 #[cfg(all(test, feature = "rayon"))]
@@ -345,8 +363,8 @@ mod rayon_tests {
             .collect();
         let col = crate::Series::from("x", vals.clone());
         let mut keys = vec![None; len];
-        fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
-        let expected: Vec<Option<u64>> = vals.iter().map(|v| v.map(f64_total_order_key)).collect();
+        fill_keys::<Float64Type>(&col, &mut keys, f64_key).unwrap();
+        let expected: Vec<Option<NumKey>> = vals.iter().map(|v| v.map(f64_key)).collect();
         assert_eq!(keys, expected);
     }
 
@@ -355,42 +373,8 @@ mod rayon_tests {
         let vals: Vec<Option<f64>> = vec![Some(1.5), None, Some(-3.0), Some(f64::NAN)];
         let col = crate::Series::from("x", vals.clone());
         let mut keys = vec![None; vals.len()];
-        fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
-        let expected: Vec<Option<u64>> = vals.iter().map(|v| v.map(f64_total_order_key)).collect();
+        fill_keys::<Float64Type>(&col, &mut keys, f64_key).unwrap();
+        let expected: Vec<Option<NumKey>> = vals.iter().map(|v| v.map(f64_key)).collect();
         assert_eq!(keys, expected);
-    }
-}
-
-#[cfg(all(test, feature = "simd"))]
-mod simd_tests {
-    use super::{f64_total_order_key, simd_f64_total_order_keys};
-
-    #[test]
-    fn test_simd_f64_total_order_keys_matches_scalar() {
-        let values: Vec<f64> = (0..100)
-            .map(|i| i as f64 - 50.0)
-            .chain([
-                0.0,
-                -0.0,
-                f64::NAN,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                9_007_199_254_740_993.0,
-                f64::MIN_POSITIVE,
-            ])
-            .collect();
-        let scalar: Vec<u64> = values.iter().map(|&v| f64_total_order_key(v)).collect();
-        let simd = simd_f64_total_order_keys(&values);
-        assert_eq!(simd, scalar);
-    }
-
-    #[test]
-    fn test_simd_f64_total_order_keys_chunk_boundaries() {
-        for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
-            let values: Vec<f64> = (0..len).map(|i| (i as f64 - 500.0) / 3.0).collect();
-            let scalar: Vec<u64> = values.iter().map(|&v| f64_total_order_key(v)).collect();
-            let simd = simd_f64_total_order_keys(&values);
-            assert_eq!(simd, scalar, "len {len}");
-        }
     }
 }

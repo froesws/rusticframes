@@ -2091,3 +2091,87 @@ fn test_shuffle_int64_column() {
     let shuffled = df.shuffle().unwrap();
     assert_eq!(shuffled.shape(), (3, 1));
 }
+
+// ---------------------------------------------------------------------------
+// Regression tests: exact keys, key domains, typed min/max, display.
+// ---------------------------------------------------------------------------
+
+fn ts_series(name: &str, unit: arrow::datatypes::TimeUnit, vals: Vec<i64>) -> Series {
+    use arrow::array::*;
+    use arrow::datatypes::TimeUnit;
+    let arr: arrow::array::ArrayRef = match unit {
+        TimeUnit::Second => std::sync::Arc::new(TimestampSecondArray::from(vals)),
+        TimeUnit::Millisecond => std::sync::Arc::new(TimestampMillisecondArray::from(vals)),
+        TimeUnit::Microsecond => std::sync::Arc::new(TimestampMicrosecondArray::from(vals)),
+        TimeUnit::Nanosecond => std::sync::Arc::new(TimestampNanosecondArray::from(vals)),
+    };
+    Series::new(name, arr)
+}
+
+#[test]
+fn test_join_int64_ids_above_2_pow_53_do_not_merge() {
+    let base = 1i64 << 53;
+    let left = DataFrame::new(vec![
+        Series::from("id", vec![base, base + 1]),
+        Series::from("l", vec!["x", "y"]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![base + 1]),
+        Series::from("r", vec!["only-y"]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap()[1], "y");
+}
+
+#[test]
+fn test_join_uint64_near_max_is_exact() {
+    let left = DataFrame::new(vec![Series::from("id", vec![u64::MAX, u64::MAX - 1])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![u64::MAX]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    assert_eq!(left.join_inner(&right, "id", "id").unwrap().shape().0, 1);
+}
+
+#[test]
+fn test_join_int_float_match_only_exact_values() {
+    let left = DataFrame::new(vec![Series::from("k", vec![1i64, 2, (1i64 << 53) + 1])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0f64, 2.5, (1i64 << 53) as f64]),
+        Series::from("v", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap(), vec!["1", "10"]);
+}
+
+#[test]
+fn test_groupby_timestamp_ns_100ns_apart_are_distinct_groups() {
+    use arrow::datatypes::TimeUnit;
+    let t = 1_700_000_000_000_000_000i64;
+    let ts = ts_series("ts", TimeUnit::Nanosecond, vec![t, t + 100, t + 100]);
+    let df = DataFrame::new(vec![ts, Series::from("v", vec![1i32, 2, 3])]).unwrap();
+    let counts = df.group_by("ts").unwrap().count().unwrap();
+    assert_eq!(counts.shape().0, 2);
+    assert_eq!(counts.row(0).unwrap()[1], "1");
+    assert_eq!(counts.row(1).unwrap()[1], "2");
+}
+
+#[test]
+fn test_groupby_numeric_key_order_is_numeric() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![2.5f64, -1.0, 10.0, 0.0, -0.5]),
+        Series::from("v", vec![1i32, 1, 1, 1, 1]),
+    ])
+    .unwrap();
+    let counts = df.group_by("k").unwrap().count().unwrap();
+    let keys: Vec<String> = (0..counts.shape().0)
+        .map(|i| counts.row(i).unwrap()[0].clone())
+        .collect();
+    assert_eq!(keys, vec!["-1", "-0.5", "0", "2.5", "10"]);
+}
