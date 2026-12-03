@@ -36,7 +36,11 @@
 //! becomes `Float64`.
 
 use crate::{DataFrame, RusticFramesError, Series};
-use arrow::array::{ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, StringArray};
+use arrow::array::{
+    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, StringArray,
+};
+use arrow::compute::cast;
+use arrow::datatypes::{DataType, Float64Type, Int64Type};
 use std::ops::{Add, Div, Mul, Rem, Sub};
 use std::sync::Arc;
 
@@ -218,6 +222,22 @@ impl Expr {
     /// assert_eq!(col("x").alias("y").evaluate(&df).unwrap().name(), "y");
     /// assert_eq!(lit(1.5).evaluate(&df).unwrap().len(), 2);
     /// ```
+    ///
+    /// Arithmetic, here TPC-H's revenue; the result is named after its
+    /// operands:
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("price", vec![100.0, 200.0]),
+    ///     Series::from("disc", vec![0.1, 0.25]),
+    /// ])
+    /// .unwrap();
+    /// let revenue = (col("price") * (lit(1.0) - col("disc"))).evaluate(&df).unwrap();
+    /// assert_eq!(revenue.name(), "price * (1 - disc)");
+    /// assert_eq!(revenue.value_at(1).unwrap(), "150");
+    /// ```
     pub fn evaluate(&self, df: &DataFrame) -> Result<Series, RusticFramesError> {
         match self {
             Expr::Column(name) => Ok(df.select(name)?.clone()),
@@ -254,26 +274,158 @@ impl_operator!(Mul, mul, Mul);
 impl_operator!(Div, div, Div);
 impl_operator!(Rem, rem, Rem);
 
-// Evaluates `left op right` against `df`.
+// Evaluates `left op right` against `df`, applying literal coercion.
 fn evaluate_binary(
     op: BinaryOp,
     left: &Expr,
     right: &Expr,
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: arithmetic expressions ({} {} {} over {:?} rows)",
+    let len = df.shape().0;
+    let (l, r) = match (left, right) {
+        (Expr::Literal(a), Expr::Literal(b)) => match (a, b) {
+            (Literal::Int64(_), Literal::Float64(_)) => (
+                literal_series(a, Some(&DataType::Float64), len)?,
+                literal_series(b, None, len)?,
+            ),
+            (Literal::Float64(_), Literal::Int64(_)) => (
+                literal_series(a, None, len)?,
+                literal_series(b, Some(&DataType::Float64), len)?,
+            ),
+            _ => (literal_series(a, None, len)?, literal_series(b, None, len)?),
+        },
+        (Expr::Literal(a), other) => {
+            let r = other.evaluate(df)?;
+            let l = literal_series(a, coercion_target(a, &r), len)?;
+            (l, r)
+        }
+        (other, Expr::Literal(b)) => {
+            let l = other.evaluate(df)?;
+            let r = literal_series(b, coercion_target(b, &l), len)?;
+            (l, r)
+        }
+        _ => (left.evaluate(df)?, right.evaluate(df)?),
+    };
+    let result = match op {
+        BinaryOp::Add => l.add(&r),
+        BinaryOp::Sub => l.subtract(&r),
+        BinaryOp::Mul => l.multiply(&r),
+        BinaryOp::Div => l.divide(&r),
+        BinaryOp::Rem => l.modulo(&r),
+    }?;
+    let name = format!(
+        "{} {} {}",
         operand_name(left),
         op.symbol(),
-        operand_name(right),
-        df.shape().0
-    )
+        operand_name(right)
+    );
+    Ok(result.derived(name, result.data().clone()))
+}
+
+// The type a literal is converted to, if it is combined with `other`: only
+// number literals are converted, and only to a numeric type.
+fn coercion_target<'a>(value: &Literal, other: &'a Series) -> Option<&'a DataType> {
+    let numeric = matches!(
+        other.dtype(),
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+    );
+    let number = matches!(value, Literal::Int64(_) | Literal::Float64(_));
+    (numeric && number).then_some(other.dtype())
+}
+
+// The literal repeated `len` times, converted to `target` if given.
+fn literal_series(
+    value: &Literal,
+    target: Option<&DataType>,
+    len: usize,
+) -> Result<Series, RusticFramesError> {
+    let data = match target {
+        None => repeat(value, len),
+        Some(dtype) => {
+            let mismatch = || {
+                RusticFramesError::TypeMismatch(format!(
+                    "literal {} cannot be converted to {dtype} without losing information",
+                    literal_display(value)
+                ))
+            };
+            // Check the conversion on one value, then convert the column.
+            let one = cast(&repeat(value, 1), dtype).map_err(|_| mismatch())?;
+            if !round_trips(value, &one) {
+                return Err(mismatch());
+            }
+            cast(&repeat(value, len), dtype)?
+        }
+    };
+    Ok(Series::new("literal", data))
+}
+
+// Whether `converted` (one value, a conversion of `value`) converts back to
+// exactly `value`. NaN counts as equal to itself.
+fn round_trips(value: &Literal, converted: &ArrayRef) -> bool {
+    match value {
+        Literal::Int64(v) => cast(converted, &DataType::Int64).is_ok_and(|back| {
+            let back = back.as_primitive::<Int64Type>();
+            back.is_valid(0) && back.value(0) == *v
+        }),
+        Literal::Float64(v) => cast(converted, &DataType::Float64).is_ok_and(|back| {
+            let back = back.as_primitive::<Float64Type>();
+            back.is_valid(0) && (back.value(0) == *v || (v.is_nan() && back.value(0).is_nan()))
+        }),
+        _ => false,
+    }
 }
 
 // An operand as written in a result name: a literal by value, nested
 // arithmetic in parentheses, anything else by its result name.
 fn operand_name(expr: &Expr) -> String {
-    todo!("M1: arithmetic expressions (name of {expr:?})")
+    match expr {
+        Expr::Literal(value) => literal_display(value),
+        Expr::Column(name) => name.to_string(),
+        Expr::Alias { name, .. } => name.to_string(),
+        Expr::Binary { op, left, right } => format!(
+            "({} {} {})",
+            operand_name(left),
+            op.symbol(),
+            operand_name(right)
+        ),
+    }
+}
+
+fn literal_display(value: &Literal) -> String {
+    match value {
+        Literal::Int64(v) => v.to_string(),
+        Literal::Float64(v) => v.to_string(),
+        Literal::Utf8(v) => v.clone(),
+        Literal::Boolean(v) => v.to_string(),
+        Literal::Date32(days) => {
+            let (y, m, d) = civil_from_days(*days);
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+    }
+}
+
+// The calendar date of a day count since 1970-01-01 (Howard Hinnant's
+// `civil_from_days`, the inverse of `days_from_civil`).
+fn civil_from_days(days: i32) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i32::from(month <= 2);
+    (year, month, day)
 }
 
 // An array holding `value` `len` times.
@@ -404,7 +556,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_int64_operators() {
         let df = numbers();
         assert_eq!(eval(col("i") + col("j"), &df), ["9", "null", "-5", "null"]);
@@ -418,7 +569,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_float64_operators() {
         let df = numbers();
         assert_eq!(
@@ -440,7 +590,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_rem_on_floats_is_a_type_mismatch() {
         let err = (col("x") % col("y")).evaluate(&numbers()).unwrap_err();
         assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
@@ -449,7 +598,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_literal_on_either_side() {
         let df = numbers();
         assert_eq!(eval(col("i") + lit(1), &df), ["8", "null", "-8", "5"]);
@@ -463,7 +611,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_literal_is_coerced_to_the_column_type() {
         let df = DataFrame::new(vec![
             Series::from("a32", vec![Some(1i32), None, Some(3)]),
@@ -494,7 +641,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_lossy_literal_conversions_are_rejected() {
         let df = DataFrame::new(vec![
             Series::from("a32", vec![1i32, 2]),
@@ -524,7 +670,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_two_literals() {
         let df = numbers();
         let s = (lit(1) + lit(2.5)).evaluate(&df).unwrap();
@@ -547,7 +692,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_column_against_column_keeps_the_series_rules() {
         let df = DataFrame::new(vec![
             Series::from("a", vec![1i32, 2]),
@@ -567,7 +711,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_overflow_and_division_by_zero_propagate() {
         let df = DataFrame::new(vec![
             Series::from("big", vec![i64::MAX, 1]),
@@ -589,7 +732,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_result_names() {
         let df = DataFrame::new(vec![
             Series::from("a", vec![1i64, 2]),
@@ -623,7 +765,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_literal_operands_are_named_by_value() {
         let df = numbers();
         let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
@@ -643,7 +784,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_nested_expression_tpch_revenue() {
         let df = DataFrame::new(vec![
             Series::from("price", vec![Some(100.0f64), Some(200.0), None, Some(50.0)]),
@@ -662,7 +802,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: arithmetic expressions not implemented yet"]
     fn test_arithmetic_over_an_empty_frame() {
         let empty = DataFrame::new(vec![Series::from("a", Vec::<i32>::new())]).unwrap();
         let s = (col("a") + lit(1)).evaluate(&empty).unwrap();
