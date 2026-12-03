@@ -2366,3 +2366,15 @@ fn test_groupby_numeric_key_order_is_numeric() {
         .collect();
     assert_eq!(keys, vec!["-1", "-0.5", "0", "2.5", "10"]);
 }
+
+#[test]
+fn test_display_timestamp_with_timezone() {
+    use arrow::array::TimestampSecondArray;
+    let s = Series::new(
+        "ts",
+        std::sync::Arc::new(TimestampSecondArray::from(vec![0i64]).with_timezone("UTC")),
+    );
+    assert_eq!(s.value_at(0).unwrap(), "1970-01-01 00:00:00");
+    assert!(s.is_date());
+    assert!(!format!("{s}").contains("Unsupported"));
+}

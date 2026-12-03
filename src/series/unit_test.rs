@@ -2713,3 +2713,22 @@ fn test_max_unsupported_type_error() {
     let result = s.max();
     assert!(result.is_err());
 }
+
+#[test]
+fn test_series_min_max_timestamp_all_units_and_tz() {
+    use arrow::array::*;
+    let arrays: Vec<arrow::array::ArrayRef> = vec![
+        std::sync::Arc::new(TimestampSecondArray::from(vec![3i64, 1, 2])),
+        std::sync::Arc::new(TimestampMicrosecondArray::from(vec![3i64, 1, 2])),
+        std::sync::Arc::new(TimestampNanosecondArray::from(vec![3i64, 1, 2]).with_timezone("UTC")),
+        std::sync::Arc::new(
+            TimestampMillisecondArray::from(vec![3i64, 1, 2]).with_timezone("+02:00"),
+        ),
+    ];
+    for arr in arrays {
+        let s = Series::new("t", arr);
+        assert!(s.is_date());
+        assert_eq!(s.min().unwrap(), Some(1.0));
+        assert_eq!(s.max().unwrap(), Some(3.0));
+    }
+}

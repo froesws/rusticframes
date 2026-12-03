@@ -289,7 +289,7 @@ impl Series {
     /// all values are null or the `Series` is empty.
     ///
     /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp(Millisecond)` columns.
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns.
     /// Always returns `Option<f64>`.
     ///
     /// # Examples
@@ -319,14 +319,40 @@ impl Series {
             DataType::Date64 => {
                 minmax_body!(self, arrow::array::Date64Array, |_: i64| false, false)
             }
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(
-                    self,
-                    arrow::array::TimestampMillisecondArray,
-                    |_: i64| false,
-                    false
-                )
-            }
+            DataType::Timestamp(unit, _) => match unit {
+                arrow::datatypes::TimeUnit::Second => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampSecondArray,
+                        |_: i64| false,
+                        false
+                    )
+                }
+                arrow::datatypes::TimeUnit::Millisecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampMillisecondArray,
+                        |_: i64| false,
+                        false
+                    )
+                }
+                arrow::datatypes::TimeUnit::Microsecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampMicrosecondArray,
+                        |_: i64| false,
+                        false
+                    )
+                }
+                arrow::datatypes::TimeUnit::Nanosecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampNanosecondArray,
+                        |_: i64| false,
+                        false
+                    )
+                }
+            },
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "min() not supported for {:?}",
                 self.dtype()
@@ -338,7 +364,7 @@ impl Series {
     /// all values are null or the `Series` is empty.
     ///
     /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp(Millisecond)` columns.
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns.
     /// Always returns `Option<f64>`.
     ///
     /// # Examples
@@ -364,14 +390,40 @@ impl Series {
             }
             DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, |_: i32| false, true),
             DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, |_: i64| false, true),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(
-                    self,
-                    arrow::array::TimestampMillisecondArray,
-                    |_: i64| false,
-                    true
-                )
-            }
+            DataType::Timestamp(unit, _) => match unit {
+                arrow::datatypes::TimeUnit::Second => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampSecondArray,
+                        |_: i64| false,
+                        true
+                    )
+                }
+                arrow::datatypes::TimeUnit::Millisecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampMillisecondArray,
+                        |_: i64| false,
+                        true
+                    )
+                }
+                arrow::datatypes::TimeUnit::Microsecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampMicrosecondArray,
+                        |_: i64| false,
+                        true
+                    )
+                }
+                arrow::datatypes::TimeUnit::Nanosecond => {
+                    minmax_body!(
+                        self,
+                        arrow::array::TimestampNanosecondArray,
+                        |_: i64| false,
+                        true
+                    )
+                }
+            },
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "max() not supported for {:?}",
                 self.dtype()

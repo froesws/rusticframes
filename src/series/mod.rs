@@ -584,9 +584,7 @@ impl Series {
     pub fn is_date(&self) -> bool {
         matches!(
             self.dtype(),
-            DataType::Date32
-                | DataType::Date64
-                | DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None)
+            DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _)
         )
     }
 
@@ -748,7 +746,7 @@ impl Series {
                 arrow::array::Date64Array,
                 |v: i64| v
             ),
-            DataType::Timestamp(unit, None) => match unit {
+            DataType::Timestamp(unit, _) => match unit {
                 arrow::datatypes::TimeUnit::Second => format_ms_body!(
                     index,
                     &self.data,
