@@ -2732,3 +2732,47 @@ fn test_series_min_max_timestamp_all_units_and_tz() {
         assert_eq!(s.max().unwrap(), Some(3.0));
     }
 }
+
+#[test]
+fn test_divide_ignores_zero_divisor_in_null_rows() {
+    // Arrow stores 0 under null slots; dividing by a null row must yield
+    // null, not a DivisionByZero error, for floats and integers alike.
+    let a = Series::from("a", vec![Some(1.0f64), Some(2.0), Some(3.0)]);
+    let b = Series::from("b", vec![Some(2.0f64), None, Some(4.0)]);
+    let q = a.divide(&b).unwrap();
+    assert_eq!(q.value_at(1).unwrap(), "null");
+    assert_eq!(q.value_at(2).unwrap(), "0.75");
+
+    let x = Series::from("x", vec![Some(7i64), Some(9)]);
+    let y = Series::from("y", vec![None, Some(3i64)]);
+    let r = x.modulo(&y).unwrap();
+    assert_eq!(r.value_at(0).unwrap(), "null");
+    assert_eq!(r.value_at(1).unwrap(), "0");
+
+    // A zero in a valid row is still an error.
+    let z = Series::from("z", vec![Some(0.0f64), None, Some(1.0)]);
+    assert!(matches!(
+        a.divide(&z),
+        Err(crate::RusticFramesError::DivisionByZero)
+    ));
+}
+
+#[test]
+fn test_arithmetic_above_parallel_threshold_matches_scalar() {
+    let n = 200_000;
+    let a: Vec<Option<i64>> = (0..n)
+        .map(|i| (i % 13 != 0).then_some(i as i64 * 3))
+        .collect();
+    let b: Vec<Option<i64>> = (0..n)
+        .map(|i| (i % 7 != 0).then_some(5 - i as i64))
+        .collect();
+    let sum = Series::from("a", a.clone())
+        .add(&Series::from("b", b.clone()))
+        .unwrap();
+    let arr = sum.as_primitive::<arrow::array::Int64Array>().unwrap();
+    for i in 0..n {
+        let expected = a[i].zip(b[i]).map(|(x, y)| x + y);
+        let got = arrow::array::Array::is_valid(arr, i).then(|| arr.value(i));
+        assert_eq!(got, expected, "row {i}");
+    }
+}

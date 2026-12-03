@@ -30,6 +30,7 @@
 //! with or without `rayon`, and for any number of threads.
 
 pub(crate) mod agg;
+pub(crate) mod arith;
 
 use arrow::buffer::NullBuffer;
 use std::ops::Range;

@@ -5,16 +5,20 @@
 //! Integer overflow returns [`RusticFramesError::ArithmeticOverflow`].
 //! Division or modulo by zero returns [`RusticFramesError::DivisionByZero`].
 //!
-//! With the `simd` feature enabled, `add` and `subtract` on null-free
-//! `Int32` and `Int64` columns, and `add`, `subtract`, `multiply`, and
-//! `divide` on `Float32` and `Float64` columns (null-free or not), take a
-//! SIMD fast path; the scalar fallback is used otherwise.
+//! The element-wise work runs in the vectorized kernels of `crate::kernels`
+//! (SSE2 to AVX-512 chosen at runtime, blocks spread across threads with the
+//! `rayon` feature). Rows are only re-checked one by one when a kernel
+//! reports a possible error, to find the first offending row.
 
 use crate::error::RusticFramesError;
 use crate::expected_array;
+use crate::kernels::arith::{self, ArithElem, Op};
+use crate::kernels::simd_level;
 use crate::series::Series;
-use arrow::array::Array;
-use arrow::datatypes::DataType;
+use arrow::array::{Array, ArrowNativeTypeOp, PrimitiveArray};
+use arrow::datatypes::{
+    ArrowPrimitiveType, DataType, Float32Type, Float64Type, Int32Type, Int64Type,
+};
 use std::sync::Arc;
 
 /// Arithmetic operation kind. Carries the operator symbol and the operation
@@ -37,6 +41,16 @@ impl OpKind {
             OpKind::Mul => "*",
             OpKind::Div => "/",
             OpKind::Mod => "%",
+        }
+    }
+
+    fn kernel_op(self) -> Op {
+        match self {
+            OpKind::Add => Op::Add,
+            OpKind::Sub => Op::Sub,
+            OpKind::Mul => Op::Mul,
+            OpKind::Div => Op::Div,
+            OpKind::Mod => Op::Rem,
         }
     }
 
@@ -67,15 +81,7 @@ impl Series {
     /// assert_eq!(c.len(), 3);
     /// ```
     pub fn add(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(
-            self,
-            other,
-            OpKind::Add,
-            |a, b| a.checked_add(b),
-            std::ops::Add::add,
-            std::ops::Add::add,
-            |a, b| a.checked_add(b),
-        )
+        binary_op(self, other, OpKind::Add)
     }
 
     /// Element-wise subtraction: `self[i] - other[i]`.
@@ -91,15 +97,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn subtract(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(
-            self,
-            other,
-            OpKind::Sub,
-            |a, b| a.checked_sub(b),
-            std::ops::Sub::sub,
-            std::ops::Sub::sub,
-            |a, b| a.checked_sub(b),
-        )
+        binary_op(self, other, OpKind::Sub)
     }
 
     /// Element-wise multiplication: `self[i] * other[i]`.
@@ -115,15 +113,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn multiply(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(
-            self,
-            other,
-            OpKind::Mul,
-            |a, b| a.checked_mul(b),
-            std::ops::Mul::mul,
-            std::ops::Mul::mul,
-            |a, b| a.checked_mul(b),
-        )
+        binary_op(self, other, OpKind::Mul)
     }
 
     /// Element-wise division: `self[i] / other[i]`.
@@ -141,15 +131,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn divide(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(
-            self,
-            other,
-            OpKind::Div,
-            |a, b| a.checked_div(b),
-            std::ops::Div::div,
-            std::ops::Div::div,
-            |a, b| a.checked_div(b),
-        )
+        binary_op(self, other, OpKind::Div)
     }
 
     /// Element-wise modulo: `self[i] % other[i]`. Only supports `Int32`.
@@ -169,237 +151,114 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn modulo(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        // The f64 and f32 closures are unused: modulo is i32-only by OpKind::Mod.
-        binary_op(
-            self,
-            other,
-            OpKind::Mod,
-            |a, b| a.checked_rem(b),
-            std::ops::Div::div,
-            std::ops::Div::div,
-            |a, b| a.checked_rem(b),
-        )
+        binary_op(self, other, OpKind::Mod)
     }
 }
 
 // Performs an element-wise binary arithmetic operation (add/sub/mul/div/mod)
-// between two Series across Int32, Int64, Float32, and Float64 types. Null
-// values propagate; overflow and division by zero return errors.
-//
-// Parameters:
-//   op:        operation kind — carries the symbol and semantics
-//   op_i32:    closure returning `Option<i32>` (None = overflow for checked ops)
-//   op_f64:    closure returning `f64` (no overflow for Float64 — IEEE 754 has Inf/NaN)
-//   op_f32:    closure returning `f32` (no overflow for Float32 — IEEE 754 has Inf/NaN)
-//   op_i64:    closure returning `Option<i64>` (None = overflow for checked ops)
+// between two Series of the same type: Int32, Int64, Float32 or Float64.
+// Null values propagate; overflow and division by zero return errors.
 //
 // `OpKind::Mod` is only supported for the integer types. Calling `.modulo()`
 // on Float32/Float64 returns a type error rather than using Rust's `%`
 // operator on floats, which would be the remainder operation (not true
 // mathematical modulo).
-fn binary_op<FI32, FF64, FF32, FI64>(
-    s1: &Series,
-    s2: &Series,
-    op: OpKind,
-    op_i32: FI32,
-    op_f64: FF64,
-    op_f32: FF32,
-    op_i64: FI64,
-) -> Result<Series, RusticFramesError>
-where
-    FI32: Fn(i32, i32) -> Option<i32>,
-    FF64: Fn(f64, f64) -> f64,
-    FF32: Fn(f32, f32) -> f32,
-    FI64: Fn(i64, i64) -> Option<i64>,
-{
+fn binary_op(s1: &Series, s2: &Series, op: OpKind) -> Result<Series, RusticFramesError> {
     if s1.len() != s2.len() {
         return Err(RusticFramesError::MismatchedColumnLengths);
     }
-
-    let op_name = op.symbol();
-
     match (s1.dtype(), s2.dtype()) {
-        (DataType::Int32, DataType::Int32) => {
-            let arr1 = s1
-                .as_primitive::<arrow::array::Int32Array>()
-                .ok_or_else(|| expected_array("Int32Array"))?;
-            let arr2 = s2
-                .as_primitive::<arrow::array::Int32Array>()
-                .ok_or_else(|| expected_array("Int32Array"))?;
-
-            #[cfg(feature = "simd")]
-            {
-                if arr1.null_count() == 0
-                    && arr2.null_count() == 0
-                    && matches!(op, OpKind::Add | OpKind::Sub)
-                {
-                    return simd_i32_binary_op(
-                        arr1.values(),
-                        arr2.values(),
-                        op,
-                        s1.name(),
-                        s2.name(),
-                        op_name,
-                    );
-                }
-            }
-
-            let mut builder = arrow::array::Int32Builder::with_capacity(arr1.len());
-            for i in 0..arr1.len() {
-                if arr1.is_valid(i) && arr2.is_valid(i) {
-                    // The zero check runs in the same pass as the
-                    // computation instead of a separate full scan.
-                    if op.checks_division_by_zero() && arr2.value(i) == 0 {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                    match op_i32(arr1.value(i), arr2.value(i)) {
-                        Some(v) => builder.append_value(v),
-                        None => {
-                            return Err(overflow_error(
-                                arr1.value(i),
-                                op_name,
-                                arr2.value(i),
-                                i,
-                                "Int32",
-                            ));
-                        }
-                    }
-                } else {
-                    builder.append_null();
-                }
-            }
-            Ok(Series::new(
-                format!("{} {} {}", s1.name(), op_name, s2.name()),
-                Arc::new(builder.finish()),
-            ))
-        }
-        (DataType::Int64, DataType::Int64) => {
-            let arr1 = s1
-                .as_primitive::<arrow::array::Int64Array>()
-                .ok_or_else(|| expected_array("Int64Array"))?;
-            let arr2 = s2
-                .as_primitive::<arrow::array::Int64Array>()
-                .ok_or_else(|| expected_array("Int64Array"))?;
-
-            #[cfg(feature = "simd")]
-            {
-                if arr1.null_count() == 0
-                    && arr2.null_count() == 0
-                    && matches!(op, OpKind::Add | OpKind::Sub)
-                {
-                    return simd_i64_binary_op(
-                        arr1.values(),
-                        arr2.values(),
-                        op,
-                        s1.name(),
-                        s2.name(),
-                        op_name,
-                    );
-                }
-            }
-
-            let mut builder = arrow::array::Int64Builder::with_capacity(arr1.len());
-            for i in 0..arr1.len() {
-                if arr1.is_valid(i) && arr2.is_valid(i) {
-                    if op.checks_division_by_zero() && arr2.value(i) == 0 {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                    match op_i64(arr1.value(i), arr2.value(i)) {
-                        Some(v) => builder.append_value(v),
-                        None => {
-                            return Err(overflow_error(
-                                arr1.value(i),
-                                op_name,
-                                arr2.value(i),
-                                i,
-                                "Int64",
-                            ));
-                        }
-                    }
-                } else {
-                    builder.append_null();
-                }
-            }
-            Ok(Series::new(
-                format!("{} {} {}", s1.name(), op_name, s2.name()),
-                Arc::new(builder.finish()),
-            ))
-        }
+        (DataType::Int32, DataType::Int32) => typed_op::<Int32Type>(s1, s2, op, "Int32"),
+        (DataType::Int64, DataType::Int64) => typed_op::<Int64Type>(s1, s2, op, "Int64"),
         (DataType::Float32, DataType::Float32) if !op.is_mod_op() => {
-            let arr1 = s1
-                .as_primitive::<arrow::array::Float32Array>()
-                .ok_or_else(|| expected_array("Float32Array"))?;
-            let arr2 = s2
-                .as_primitive::<arrow::array::Float32Array>()
-                .ok_or_else(|| expected_array("Float32Array"))?;
-
-            #[cfg(feature = "simd")]
-            {
-                simd_f32_binary_op(arr1, arr2, &op_f32, op, s1.name(), s2.name(), op_name)
-            }
-
-            #[cfg(not(feature = "simd"))]
-            {
-                let mut builder = arrow::array::Float32Builder::with_capacity(arr1.len());
-                for i in 0..arr1.len() {
-                    if arr1.is_valid(i) && arr2.is_valid(i) {
-                        if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
-                            return Err(RusticFramesError::DivisionByZero);
-                        }
-                        builder.append_value(op_f32(arr1.value(i), arr2.value(i)));
-                    } else {
-                        builder.append_null();
-                    }
-                }
-                Ok(Series::new(
-                    format!("{} {} {}", s1.name(), op_name, s2.name()),
-                    Arc::new(builder.finish()),
-                ))
-            }
+            typed_op::<Float32Type>(s1, s2, op, "Float32")
         }
         (DataType::Float64, DataType::Float64) if !op.is_mod_op() => {
-            let arr1 = s1
-                .as_primitive::<arrow::array::Float64Array>()
-                .ok_or_else(|| expected_array("Float64Array"))?;
-            let arr2 = s2
-                .as_primitive::<arrow::array::Float64Array>()
-                .ok_or_else(|| expected_array("Float64Array"))?;
-
-            #[cfg(feature = "simd")]
-            {
-                simd_f64_binary_op(arr1, arr2, &op_f64, op, s1.name(), s2.name(), op_name)
-            }
-
-            #[cfg(not(feature = "simd"))]
-            {
-                let mut builder = arrow::array::Float64Builder::with_capacity(arr1.len());
-                for i in 0..arr1.len() {
-                    if arr1.is_valid(i) && arr2.is_valid(i) {
-                        if op.checks_division_by_zero() && arr2.value(i) == 0.0 {
-                            return Err(RusticFramesError::DivisionByZero);
-                        }
-                        builder.append_value(op_f64(arr1.value(i), arr2.value(i)));
-                    } else {
-                        builder.append_null();
-                    }
-                }
-                Ok(Series::new(
-                    format!("{} {} {}", s1.name(), op_name, s2.name()),
-                    Arc::new(builder.finish()),
-                ))
-            }
+            typed_op::<Float64Type>(s1, s2, op, "Float64")
         }
         _ => Err(RusticFramesError::TypeMismatch(format!(
             "{} not supported between {:?} and {:?}",
-            op_name,
+            op.symbol(),
             s1.dtype(),
             s2.dtype()
         ))),
     }
 }
 
-// Cold-path helper: builds the `ArithmeticOverflow` error with a single
-// message format shared by the scalar and SIMD paths.
+fn typed_op<T>(
+    s1: &Series,
+    s2: &Series,
+    op: OpKind,
+    type_label: &'static str,
+) -> Result<Series, RusticFramesError>
+where
+    T: ArrowPrimitiveType,
+    T::Native: ArithElem + std::fmt::Display,
+{
+    let a = s1
+        .as_primitive::<PrimitiveArray<T>>()
+        .ok_or_else(|| expected_array(type_label))?;
+    let b = s2
+        .as_primitive::<PrimitiveArray<T>>()
+        .ok_or_else(|| expected_array(type_label))?;
+    let level = simd_level();
+    let (result, mut flags) = arith::binary(level, op.kernel_op(), a, b).ok_or_else(|| {
+        RusticFramesError::TypeMismatch(format!("{} not supported for {}", op.symbol(), type_label))
+    })?;
+    // Zero divisors in null rows are not errors: drop that flag cheaply
+    // before falling back to the row-by-row scan.
+    if flags == arith::ZERO_DIVISOR && !arith::has_valid_zero(level, b, result.nulls()) {
+        flags = 0;
+    }
+    if flags != 0
+        && let Some(err) = first_error(a, b, op, type_label)
+    {
+        return Err(err);
+    }
+    Ok(Series::new(
+        format!("{} {} {}", s1.name(), op.symbol(), s2.name()),
+        Arc::new(result),
+    ))
+}
+
+// Slow path, run only when a kernel flagged a possible error: finds the
+// first valid row with a zero divisor or an overflowing result. Flags can
+// come from null slots holding arbitrary values, in which case there is no
+// error and `None` is returned.
+#[cold]
+fn first_error<T>(
+    a: &PrimitiveArray<T>,
+    b: &PrimitiveArray<T>,
+    op: OpKind,
+    type_label: &'static str,
+) -> Option<RusticFramesError>
+where
+    T: ArrowPrimitiveType,
+    T::Native: ArrowNativeTypeOp + std::fmt::Display,
+{
+    for i in 0..a.len() {
+        if a.is_null(i) || b.is_null(i) {
+            continue;
+        }
+        let (x, y) = (a.value(i), b.value(i));
+        if op.checks_division_by_zero() && y.is_zero() {
+            return Some(RusticFramesError::DivisionByZero);
+        }
+        let checked = match op {
+            OpKind::Add => x.add_checked(y),
+            OpKind::Sub => x.sub_checked(y),
+            OpKind::Mul => x.mul_checked(y),
+            OpKind::Div => x.div_checked(y),
+            OpKind::Mod => x.mod_checked(y),
+        };
+        if checked.is_err() {
+            return Some(overflow_error(x, op.symbol(), y, i, type_label));
+        }
+    }
+    None
+}
+
+// Cold-path helper: builds the `ArithmeticOverflow` error message.
 #[cold]
 #[inline(never)]
 fn overflow_error<T: std::fmt::Display>(
@@ -414,195 +273,3 @@ fn overflow_error<T: std::fmt::Display>(
         a, op_name, b, type_label, index
     ))
 }
-
-// Generates the SIMD add/subtract kernel for one integer type. The two
-// instantiations (i32 and i64) differ only in the scalar type, vector type,
-// builder, lane count, and error label.
-#[cfg(feature = "simd")]
-macro_rules! simd_int_binary_op {
-    ($name:ident, $scalar:ty, $vec:ty, $builder:ty, $label:literal, $lanes:expr) => {
-        fn $name(
-            values1: &[$scalar],
-            values2: &[$scalar],
-            simd_op: OpKind,
-            name1: &str,
-            name2: &str,
-            op_name: &str,
-        ) -> Result<Series, RusticFramesError> {
-            const LANES: usize = $lanes;
-            let len = values1.len();
-            let num_chunks = len / LANES;
-            let remainder_start = num_chunks * LANES;
-
-            let mut builder = <$builder>::with_capacity(len);
-
-            for i in 0..num_chunks {
-                let offset = i * LANES;
-                let v1 = <$vec>::from(&values1[offset..offset + LANES]);
-                let v2 = <$vec>::from(&values2[offset..offset + LANES]);
-                let (result, overflow) = match simd_op {
-                    OpKind::Add => v1.overflowing_add(v2),
-                    OpKind::Sub => v1.overflowing_sub(v2),
-                    // Unreachable: the integer SIMD path is only entered for add/sub.
-                    _ => unreachable!("SIMD integer path only handles add and subtract"),
-                };
-                if overflow.any() {
-                    let mask_arr: [$scalar; LANES] = overflow.into();
-                    let lane = mask_arr
-                        .iter()
-                        .position(|&m| m != 0)
-                        .expect("any() guarantees at least one overflowing lane");
-                    let index = offset + lane;
-                    return Err(overflow_error(
-                        values1[index],
-                        op_name,
-                        values2[index],
-                        index,
-                        $label,
-                    ));
-                }
-                let arr: [$scalar; LANES] = result.into();
-                builder.append_slice(&arr);
-            }
-
-            for i in remainder_start..len {
-                let result = match simd_op {
-                    OpKind::Add => values1[i].checked_add(values2[i]),
-                    OpKind::Sub => values1[i].checked_sub(values2[i]),
-                    _ => unreachable!("SIMD integer path only handles add and subtract"),
-                };
-                match result {
-                    Some(v) => builder.append_value(v),
-                    None => {
-                        return Err(overflow_error(values1[i], op_name, values2[i], i, $label));
-                    }
-                }
-            }
-
-            Ok(Series::new(
-                format!("{} {} {}", name1, op_name, name2),
-                Arc::new(builder.finish()),
-            ))
-        }
-    };
-}
-
-// Generates the SIMD arithmetic kernel for one float type. The two
-// instantiations (f32 and f64) differ only in the scalar type, vector type,
-// array/builder types, and lane count.
-#[cfg(feature = "simd")]
-macro_rules! simd_float_binary_op {
-    ($name:ident, $scalar:ty, $vec:ty, $array_ty:ty, $builder:ty, $lanes:expr) => {
-        fn $name<F>(
-            arr1: &$array_ty,
-            arr2: &$array_ty,
-            op: &F,
-            simd_op: OpKind,
-            name1: &str,
-            name2: &str,
-            op_name: &str,
-        ) -> Result<Series, RusticFramesError>
-        where
-            F: Fn($scalar, $scalar) -> $scalar,
-        {
-            const LANES: usize = $lanes;
-            let values1 = arr1.values();
-            let values2 = arr2.values();
-            let len = arr1.len();
-            let num_chunks = len / LANES;
-            let remainder_start = num_chunks * LANES;
-            let null_free = arr1.null_count() == 0 && arr2.null_count() == 0;
-
-            let mut builder = <$builder>::with_capacity(len);
-
-            for i in 0..num_chunks {
-                let offset = i * LANES;
-                let v1 = <$vec>::from(&values1[offset..offset + LANES]);
-                let v2 = <$vec>::from(&values2[offset..offset + LANES]);
-                if simd_op.checks_division_by_zero()
-                    && null_free
-                    && v2.simd_eq(<$vec>::splat(0.0)).any()
-                {
-                    return Err(RusticFramesError::DivisionByZero);
-                }
-                let result = match simd_op {
-                    OpKind::Add => v1 + v2,
-                    OpKind::Sub => v1 - v2,
-                    OpKind::Mul => v1 * v2,
-                    OpKind::Div => v1 / v2,
-                    // Unreachable: modulo is i32-only and never reaches the float SIMD path.
-                    OpKind::Mod => unreachable!("modulo is i32-only"),
-                };
-                let arr: [$scalar; LANES] = result.into();
-                if null_free {
-                    builder.append_slice(&arr);
-                } else {
-                    for (l, &v) in arr.iter().enumerate() {
-                        let idx = offset + l;
-                        if arr1.is_valid(idx) && arr2.is_valid(idx) {
-                            if simd_op.checks_division_by_zero() && values2[idx] == 0.0 {
-                                return Err(RusticFramesError::DivisionByZero);
-                            }
-                            builder.append_value(v);
-                        } else {
-                            builder.append_null();
-                        }
-                    }
-                }
-            }
-
-            for i in remainder_start..len {
-                if arr1.is_valid(i) && arr2.is_valid(i) {
-                    if simd_op.checks_division_by_zero() && values2[i] == 0.0 {
-                        return Err(RusticFramesError::DivisionByZero);
-                    }
-                    builder.append_value(op(values1[i], values2[i]));
-                } else {
-                    builder.append_null();
-                }
-            }
-
-            Ok(Series::new(
-                format!("{} {} {}", name1, op_name, name2),
-                Arc::new(builder.finish()),
-            ))
-        }
-    };
-}
-
-#[cfg(feature = "simd")]
-simd_int_binary_op!(
-    simd_i32_binary_op,
-    i32,
-    wide::i32x8,
-    arrow::array::Int32Builder,
-    "Int32",
-    8
-);
-#[cfg(feature = "simd")]
-simd_int_binary_op!(
-    simd_i64_binary_op,
-    i64,
-    wide::i64x4,
-    arrow::array::Int64Builder,
-    "Int64",
-    4
-);
-#[cfg(feature = "simd")]
-simd_float_binary_op!(
-    simd_f32_binary_op,
-    f32,
-    wide::f32x8,
-    arrow::array::Float32Array,
-    arrow::array::Float32Builder,
-    8
-);
-#[cfg(feature = "simd")]
-simd_float_binary_op!(
-    simd_f64_binary_op,
-    f64,
-    wide::f64x4,
-    arrow::array::Float64Array,
-    arrow::array::Float64Builder,
-    4
-);
