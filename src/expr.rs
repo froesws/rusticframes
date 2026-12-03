@@ -266,7 +266,9 @@ pub fn lit(value: impl Into<Literal>) -> Expr {
 ///
 /// # Panics
 ///
-/// If the month is not in `1..=12` or the day does not exist in that month.
+/// If the month is not in `1..=12` or the day does not exist in that month,
+/// or if the date is outside the `Date32` range (a day count that does not
+/// fit an `i32`, about years -5877641 to 5881580).
 pub fn lit_date(year: i32, month: u32, day: u32) -> Expr {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days_in_month = match month {
@@ -280,17 +282,21 @@ pub fn lit_date(year: i32, month: u32, day: u32) -> Expr {
         (1..=days_in_month).contains(&day),
         "invalid date: {year}-{month:02}-{day:02}"
     );
-    Expr::Literal(Literal::Date32(days_from_civil(year, month, day)))
+    let days = i32::try_from(days_from_civil(year, month, day))
+        .unwrap_or_else(|_| panic!("lit_date: date out of Date32 range"));
+    Expr::Literal(Literal::Date32(days))
 }
 
 // Days since 1970-01-01 for a valid proleptic Gregorian date (Howard
 // Hinnant's `days_from_civil`).
-fn days_from_civil(year: i32, month: u32, day: u32) -> i32 {
+// The maths is in `i64`, which cannot overflow for any `i32` year.
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year);
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
-    let m = month as i32;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i32 - 1;
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
@@ -1089,9 +1095,10 @@ fn literal_display(value: &Literal) -> String {
 }
 
 // The calendar date of a day count since 1970-01-01 (Howard Hinnant's
-// `civil_from_days`, the inverse of `days_from_civil`).
+// `civil_from_days`, the inverse of `days_from_civil`), in `i64` so that
+// every `i32` day count works.
 fn civil_from_days(days: i32) -> (i32, u32, u32) {
-    let z = days + 719_468;
+    let z = i64::from(days) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -1099,7 +1106,8 @@ fn civil_from_days(days: i32) -> (i32, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i32::from(month <= 2);
+    // At most about 5.9 million in magnitude for an `i32` day count.
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
     (year, month, day)
 }
 
@@ -1189,21 +1197,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: date range not implemented yet"]
     #[should_panic(expected = "lit_date: date out of Date32 range")]
     fn test_date_beyond_date32_panics_cleanly() {
         let _ = lit_date(i32::MAX, 1, 1);
     }
 
     #[test]
-    #[ignore = "M1: date range not implemented yet"]
     #[should_panic(expected = "lit_date: date out of Date32 range")]
     fn test_date_before_date32_panics_cleanly() {
         let _ = lit_date(i32::MIN, 12, 31);
     }
 
     #[test]
-    #[ignore = "M1: date range not implemented yet"]
     fn test_extreme_dates_are_named_and_compared() {
         let df = DataFrame::new(vec![Series::new(
             "d",
