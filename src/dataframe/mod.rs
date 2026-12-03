@@ -10,6 +10,7 @@ use crate::{RusticFramesError, Series};
 use std::fmt;
 
 pub mod concat;
+pub mod expr_ops;
 pub mod filter;
 pub mod groupby;
 pub mod join;
