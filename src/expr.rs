@@ -566,8 +566,8 @@ fn evaluate_binary(
         return evaluate_logic(op, left, right, df);
     }
     let len = df.shape().0;
-    let (l, r) = match (left, right) {
-        (Expr::Literal(a), Expr::Literal(b)) => match (a, b) {
+    let (l, r) = match (literal_of(left), literal_of(right)) {
+        (Some(a), Some(b)) => match (a, b) {
             (Literal::Int64(_), Literal::Float64(_)) => (
                 literal_series(a, Some(&DataType::Float64), len)?,
                 literal_series(b, None, len)?,
@@ -578,12 +578,12 @@ fn evaluate_binary(
             ),
             _ => (literal_series(a, None, len)?, literal_series(b, None, len)?),
         },
-        (Expr::Literal(a), other) => {
-            let (r, l) = literal_operands(other.evaluate(df)?, a, len)?;
+        (Some(a), None) => {
+            let (r, l) = literal_operands(right.evaluate(df)?, a, len)?;
             (l, r)
         }
-        (other, Expr::Literal(b)) => literal_operands(other.evaluate(df)?, b, len)?,
-        _ => (left.evaluate(df)?, right.evaluate(df)?),
+        (None, Some(b)) => literal_operands(left.evaluate(df)?, b, len)?,
+        (None, None) => (left.evaluate(df)?, right.evaluate(df)?),
     };
     let result = match op {
         BinaryOp::Add => l.add(&r),
@@ -611,13 +611,11 @@ fn evaluate_comparison(
 ) -> Result<Series, RusticFramesError> {
     let len = df.shape().0;
     // The column side first: a literal on the left is turned around.
-    let mask = match (left, right) {
-        (Expr::Literal(a), Expr::Literal(b)) => {
-            compare_with_literal(op, &literal_column(a, len), b, len)?
-        }
-        (Expr::Literal(a), other) => compare_with_literal(flip(op), &other.evaluate(df)?, a, len)?,
-        (other, Expr::Literal(b)) => compare_with_literal(op, &other.evaluate(df)?, b, len)?,
-        _ => compare_columns(op, &left.evaluate(df)?, &right.evaluate(df)?)?,
+    let mask = match (literal_of(left), literal_of(right)) {
+        (Some(a), Some(b)) => compare_with_literal(op, &literal_column(a, len), b, len)?,
+        (Some(a), None) => compare_with_literal(flip(op), &right.evaluate(df)?, a, len)?,
+        (None, Some(b)) => compare_with_literal(op, &left.evaluate(df)?, b, len)?,
+        (None, None) => compare_columns(op, &left.evaluate(df)?, &right.evaluate(df)?)?,
     };
     let name = format!(
         "{} {} {}",
@@ -626,6 +624,16 @@ fn evaluate_comparison(
         operand_name(right)
     );
     Ok(Series::new(name, Arc::new(mask)))
+}
+
+// The literal an operand is, looking through aliases: `lit(1).alias("one")`
+// is coerced like `lit(1)`.
+fn literal_of(expr: &Expr) -> Option<&Literal> {
+    match expr {
+        Expr::Literal(value) => Some(value),
+        Expr::Alias { expr, .. } => literal_of(expr),
+        _ => None,
+    }
 }
 
 fn literal_column(value: &Literal, len: usize) -> Series {
@@ -1250,7 +1258,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: literal coercion through aliases not implemented yet"]
     fn test_literal_coercion_looks_through_aliases() {
         let df = DataFrame::new(vec![
             Series::from("i", vec![1i32, 2]),
