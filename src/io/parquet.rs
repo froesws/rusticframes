@@ -54,6 +54,28 @@ pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
     batch_to_dataframe(&schema, batch)
 }
 
+/// Reads only the given columns of a Parquet file, in the given order.
+///
+/// Columns that are not requested are neither read nor decoded, which makes
+/// this much faster than [`read_parquet`] followed by a selection when a
+/// file has many columns.
+///
+/// Returns [`RusticFramesError::ColumnNotFound`] for a name missing from the
+/// file and [`RusticFramesError::DuplicateColumnName`] for a name requested
+/// twice. An empty list gives a `DataFrame` without columns.
+///
+/// # Examples
+///
+/// ```no_run
+/// use rusticframes::read_parquet_columns;
+///
+/// let df = read_parquet_columns("lineitem.parquet", &["l_shipdate", "l_discount"]).unwrap();
+/// assert_eq!(df.column_names(), vec!["l_shipdate", "l_discount"]);
+/// ```
+pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, RusticFramesError> {
+    todo!("M0: read_parquet_columns ({path}, {columns:?})")
+}
+
 /// Writes a `DataFrame` to a Parquet file using Snappy compression.
 ///
 /// # Examples
@@ -121,6 +143,115 @@ mod tests {
         let back = read_parquet(file.path.to_str().unwrap()).unwrap();
         assert_eq!(back.shape().0, 0);
         assert_eq!(back.column_names(), vec!["a"]);
+    }
+
+    // Four columns of different types, with nulls, for the projection specs.
+    fn sample_file(stem: &str) -> TempFile {
+        let df = DataFrame::new(vec![
+            Series::from("int", vec![1i32, 2, 3]),
+            Series::from("text", vec![Some("a"), None, Some("c")]),
+            Series::from("float", vec![1.5f64, 2.5, 3.5]),
+            Series::from("flag", vec![true, false, true]),
+        ])
+        .unwrap();
+        let file = TempFile::new(stem, "parquet");
+        write_parquet(&df, file.path.to_str().unwrap()).unwrap();
+        file
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_returns_requested_columns_in_requested_order() {
+        let file = sample_file("proj_order");
+        let df = read_parquet_columns(file.path.to_str().unwrap(), &["float", "text"]).unwrap();
+        assert_eq!(df.shape(), (3, 2));
+        assert_eq!(df.column_names(), vec!["float", "text"]);
+        assert_eq!(df.row(1).unwrap(), vec!["2.5", "null"]);
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_match_full_read() {
+        let file = sample_file("proj_full");
+        let path = file.path.to_str().unwrap();
+        let full = read_parquet(path).unwrap();
+        let all = read_parquet_columns(path, &["int", "text", "float", "flag"]).unwrap();
+        assert_eq!(all.column_names(), full.column_names());
+        for name in full.column_names() {
+            assert_eq!(
+                all.select(name).unwrap().data(),
+                full.select(name).unwrap().data(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_unknown_name_errors() {
+        let file = sample_file("proj_missing");
+        let err = read_parquet_columns(file.path.to_str().unwrap(), &["int", "nope"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(ref c) if c == "nope"));
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_duplicate_name_errors() {
+        let file = sample_file("proj_dup");
+        let err = read_parquet_columns(file.path.to_str().unwrap(), &["int", "int"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::DuplicateColumnName(ref c) if c == "int"));
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_empty_selection_has_no_columns() {
+        let file = sample_file("proj_none");
+        let df = read_parquet_columns(file.path.to_str().unwrap(), &[]).unwrap();
+        assert_eq!(df.shape(), (0, 0));
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_across_row_groups() {
+        // Several row groups and batches: values must come back in order.
+        let n = 10_000i64;
+        let df = DataFrame::new(vec![
+            Series::from("id", (0..n).collect::<Vec<i64>>()),
+            Series::from("half", (0..n).map(|i| i as f64 / 2.0).collect::<Vec<f64>>()),
+        ])
+        .unwrap();
+        let file = TempFile::new("proj_groups", "parquet");
+        let batch = crate::io::df_to_record_batch(&df).unwrap();
+        let props = parquet::file::properties::WriterProperties::builder()
+            .set_max_row_group_row_count(Some(1_000))
+            .build();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(
+            File::create(&file.path).unwrap(),
+            batch.schema(),
+            Some(props),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let back = read_parquet_columns(file.path.to_str().unwrap(), &["id"]).unwrap();
+        assert_eq!(back.shape(), (n as usize, 1));
+        assert_eq!(
+            back.select("id").unwrap().data(),
+            df.select("id").unwrap().data()
+        );
+    }
+
+    #[test]
+    #[ignore = "M0: read_parquet_columns not implemented yet"]
+    fn parquet_columns_missing_and_empty_files_error_like_read_parquet() {
+        let err =
+            read_parquet_columns("/nonexistent/missing_rusticframes.parquet", &["a"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::IoError(_)));
+        let file = TempFile::new("proj_empty_file", "parquet");
+        std::fs::write(&file.path, b"").unwrap();
+        let err = read_parquet_columns(file.path.to_str().unwrap(), &["a"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::InvalidSchema(_)));
     }
 
     #[test]
