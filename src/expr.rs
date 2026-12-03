@@ -43,8 +43,10 @@
 //! `col("f32") * lit(0.1)` is `Float32`. A `Float64` literal is never
 //! converted to an integer type: next to an integer column the column is
 //! converted to `Float64` and the operation runs there, so `Int32`
-//! `col("qty") * lit(2.0)` is `Float64`. When both sides are literals, an `Int64` literal combined with a `Float64` literal
-//! becomes `Float64`.
+//! `col("qty") * lit(2.0)` is `Float64`. When both sides are literals, an
+//! `Int64` literal combined with a `Float64` literal becomes `Float64`. A
+//! literal with an alias (`lit(1).alias("one")`) is coerced like the bare
+//! literal; the alias only changes the name.
 //!
 //! # Comparisons
 //!
