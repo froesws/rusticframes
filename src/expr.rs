@@ -1189,6 +1189,43 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M1: date range not implemented yet"]
+    #[should_panic(expected = "lit_date: date out of Date32 range")]
+    fn test_date_beyond_date32_panics_cleanly() {
+        let _ = lit_date(i32::MAX, 1, 1);
+    }
+
+    #[test]
+    #[ignore = "M1: date range not implemented yet"]
+    #[should_panic(expected = "lit_date: date out of Date32 range")]
+    fn test_date_before_date32_panics_cleanly() {
+        let _ = lit_date(i32::MIN, 12, 31);
+    }
+
+    #[test]
+    #[ignore = "M1: date range not implemented yet"]
+    fn test_extreme_dates_are_named_and_compared() {
+        let df = DataFrame::new(vec![Series::new(
+            "d",
+            Arc::new(Date32Array::from(vec![i32::MIN, 0, i32::MAX])),
+        )])
+        .unwrap();
+        let max = Expr::Literal(Literal::Date32(i32::MAX));
+        let min = Expr::Literal(Literal::Date32(i32::MIN));
+        let s = col("d").lt(max.clone()).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "d < 5881580-07-11");
+        assert_eq!(values(&s), ["true", "true", "false"]);
+        let s = col("d").gt_eq(min.clone()).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "d >= -5877641-06-23");
+        assert_eq!(values(&s), ["true"; 3]);
+        assert_eq!(operand_name(&max), "5881580-07-11");
+        assert_eq!(operand_name(&min), "-5877641-06-23");
+        // The dates at both ends round-trip through lit_date.
+        assert_eq!(lit_date(5_881_580, 7, 11), max);
+        assert_eq!(lit_date(-5_877_641, 6, 23), min);
+    }
+
+    #[test]
     fn test_literal_over_an_empty_frame_is_empty() {
         let empty = DataFrame::new(vec![Series::from("a", Vec::<i32>::new())]).unwrap();
         assert_eq!(lit(1.5).evaluate(&empty).unwrap().len(), 0);
