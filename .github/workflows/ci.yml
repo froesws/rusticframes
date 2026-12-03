@@ -1,0 +1,82 @@
+# Every feature combination is built and tested so the scalar, SIMD, rayon
+# and SIMD+rayon paths stay in sync (results must be bit-identical).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fail on warnings everywhere, including doc builds. Builds target generic
+  # x86-64; the kernels pick SSE4.2/AVX2/AVX-512 at runtime.
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.features || 'no features' }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "simd", "rayon", "simd,rayon"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+      - name: CPU features of this runner
+        run: grep -m1 -o -w -E 'sse4_2|avx2|fma|avx512f|avx512bw|avx512dq|avx512vl' /proc/cpuinfo | sort -u | tr '\n' ' '
+      - name: Clippy
+        run: cargo clippy --all-targets --no-default-features --features "${{ matrix.features }}"
+      - name: Tests (unit + doctests)
+        run: cargo test --no-default-features --features "${{ matrix.features }}"
+      - name: Example
+        run: cargo run --release --example employee_analysis --no-default-features --features "${{ matrix.features }}"
+
+  simd-levels:
+    name: tests capped at each SIMD level
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [sse2, sse4.2, avx2, avx512]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        env:
+          RUSTICFRAMES_SIMD: ${{ matrix.level }}
+        run: cargo test
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps --all-features
+
+  msrv:
+    name: MSRV (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --all-targets --all-features
