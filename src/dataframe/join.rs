@@ -296,20 +296,12 @@ fn par_match_pairs(
         (0..left_len)
             .into_par_iter()
             .flat_map_iter(|i| {
-                let matched: Vec<usize> = if arr.is_valid(i) {
-                    right_map
-                        .lookup_str(arr.value(i))
-                        .cloned()
-                        .unwrap_or_default()
+                let matched = if arr.is_valid(i) {
+                    right_map.lookup_str(arr.value(i)).map(Vec::as_slice)
                 } else {
-                    Vec::new()
-                };
-                let matched_opt = if matched.is_empty() {
                     None
-                } else {
-                    Some(matched.as_slice())
                 };
-                row_output(i, matched_opt, join_type)
+                row_output(i, matched, join_type)
             })
             .collect()
     } else {
@@ -317,16 +309,10 @@ fn par_match_pairs(
         (0..left_len)
             .into_par_iter()
             .flat_map_iter(|i| {
-                let matched: Vec<usize> = keys[i]
+                let matched = keys[i]
                     .and_then(|k| right_map.lookup_int(k))
-                    .cloned()
-                    .unwrap_or_default();
-                let matched_opt = if matched.is_empty() {
-                    None
-                } else {
-                    Some(matched.as_slice())
-                };
-                row_output(i, matched_opt, join_type)
+                    .map(Vec::as_slice);
+                row_output(i, matched, join_type)
             })
             .collect()
     };
