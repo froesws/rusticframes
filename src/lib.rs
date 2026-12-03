@@ -34,6 +34,7 @@
 pub mod dataframe;
 pub mod error;
 pub mod io;
+mod kernels;
 pub mod numeric;
 pub mod series;
 pub mod utils;
@@ -42,6 +43,7 @@ pub use dataframe::DataFrame;
 pub use error::RusticFramesError;
 pub use io::csv::{read_csv, write_csv};
 pub use io::parquet::{read_parquet, write_parquet};
+pub use kernels::{SimdLevel, simd_level};
 pub use numeric::Numeric;
 pub use series::IntoDatum;
 pub use series::IntoSeries;
