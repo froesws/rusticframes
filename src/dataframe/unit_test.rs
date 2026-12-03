@@ -1,5 +1,5 @@
-use arrow::array::Array;
 use crate::{DataFrame, Numeric, RusticFramesError, Series};
+use arrow::array::Array;
 
 // Creates a simple 2-column DataFrame for quick assertion tests.
 fn create_test_dataframe() -> DataFrame {
@@ -529,11 +529,7 @@ fn test_groupby_above_parallel_threshold() {
     let len = n_groups * rows_per_group;
     let keys: Vec<i32> = (0..len).map(|i| (i / rows_per_group) as i32).collect();
     let vals: Vec<i32> = (0..len).map(|i| (i % rows_per_group) as i32).collect();
-    let df = DataFrame::new(vec![
-        Series::from("k", keys),
-        Series::from("v", vals),
-    ])
-    .unwrap();
+    let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
 
     let grouped = df.group_by("k").unwrap();
     assert_eq!(grouped.count().unwrap().shape(), (n_groups, 2));
@@ -543,8 +539,7 @@ fn test_groupby_above_parallel_threshold() {
     let mins = grouped.min("v").unwrap();
     let maxs = grouped.max("v").unwrap();
 
-    let expected_sum = ((rows_per_group as f64) * (rows_per_group as f64 - 1.0) / 2.0)
-        .to_string();
+    let expected_sum = ((rows_per_group as f64) * (rows_per_group as f64 - 1.0) / 2.0).to_string();
     let expected_mean = ((rows_per_group as f64 - 1.0) / 2.0).to_string();
     for g in 0..n_groups {
         assert_eq!(sums.row(g).unwrap()[0], g.to_string(), "sum key order");
@@ -560,9 +555,7 @@ fn test_groupby_string_above_parallel_threshold() {
     // String keys exercise the borrowed-key group map in the parallel path.
     let n_groups = 1500usize;
     let len = n_groups * 50;
-    let keys: Vec<String> = (0..len)
-        .map(|i| format!("group-{:04}", i / 50))
-        .collect();
+    let keys: Vec<String> = (0..len).map(|i| format!("group-{:04}", i / 50)).collect();
     let vals: Vec<i32> = (0..len).map(|i| (i % 50) as i32).collect();
     let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
 
@@ -787,7 +780,7 @@ fn test_join_outer_above_parallel_threshold() {
     )])
     .unwrap();
     let right = DataFrame::new(vec![
-        Series::from("id", (0..100_000).map(|i| i as i32).collect::<Vec<_>>()),
+        Series::from("id", (0..100_000).collect::<Vec<i32>>()),
         Series::from("w", vec![7i32; 100_000]),
     ])
     .unwrap();
@@ -813,10 +806,7 @@ fn test_join_outer_above_parallel_threshold_right_only_rows() {
     )])
     .unwrap();
     let right = DataFrame::new(vec![
-        Series::from(
-            "id",
-            (0..100_000).chain([300_000]).map(|i| i as i32).collect::<Vec<_>>(),
-        ),
+        Series::from("id", (0..100_000).chain([300_000]).collect::<Vec<i32>>()),
         Series::from("w", vec![7i32; 100_001]),
     ])
     .unwrap();
@@ -841,7 +831,9 @@ fn test_join_inner_string_keys_above_parallel_threshold() {
     let right = DataFrame::new(vec![
         Series::from(
             "k",
-            (0..100_000).map(|i| format!("key-{}", i)).collect::<Vec<_>>(),
+            (0..100_000)
+                .map(|i| format!("key-{}", i))
+                .collect::<Vec<_>>(),
         ),
         Series::from("w", vec![3i32; 100_000]),
     ])

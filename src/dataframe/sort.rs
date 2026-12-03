@@ -81,7 +81,9 @@ impl TotalCmp for f64 {
     }
 }
 
-fn sort_keyed_float_asc<F: TotalCmp + Copy + Send + Sync>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+fn sort_keyed_float_asc<F: TotalCmp + Copy + Send + Sync>(
+    mut keyed: Vec<(Option<F>, usize)>,
+) -> Vec<usize> {
     sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
@@ -91,7 +93,9 @@ fn sort_keyed_float_asc<F: TotalCmp + Copy + Send + Sync>(mut keyed: Vec<(Option
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
-fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(mut keyed: Vec<(Option<F>, usize)>) -> Vec<usize> {
+fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(
+    mut keyed: Vec<(Option<F>, usize)>,
+) -> Vec<usize> {
     sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,

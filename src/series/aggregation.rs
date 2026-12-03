@@ -313,10 +313,19 @@ impl Series {
                     .ok_or_else(|| expected_array("Float64Array"))?;
                 Ok(minmax_f64_impl(arr, false))
             }
-            DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, |_: i32| false, false),
-            DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, |_: i64| false, false),
+            DataType::Date32 => {
+                minmax_body!(self, arrow::array::Date32Array, |_: i32| false, false)
+            }
+            DataType::Date64 => {
+                minmax_body!(self, arrow::array::Date64Array, |_: i64| false, false)
+            }
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, |_: i64| false, false)
+                minmax_body!(
+                    self,
+                    arrow::array::TimestampMillisecondArray,
+                    |_: i64| false,
+                    false
+                )
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "min() not supported for {:?}",
@@ -356,7 +365,12 @@ impl Series {
             DataType::Date32 => minmax_body!(self, arrow::array::Date32Array, |_: i32| false, true),
             DataType::Date64 => minmax_body!(self, arrow::array::Date64Array, |_: i64| false, true),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None) => {
-                minmax_body!(self, arrow::array::TimestampMillisecondArray, |_: i64| false, true)
+                minmax_body!(
+                    self,
+                    arrow::array::TimestampMillisecondArray,
+                    |_: i64| false,
+                    true
+                )
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "max() not supported for {:?}",
@@ -495,9 +509,7 @@ impl Series {
 // the parallel path when the `rayon` feature is enabled; null-free columns
 // take the SIMD fast path (chunked partial accumulators merged afterwards)
 // when the `simd` feature is enabled.
-fn welford_f64_impl(
-    arr: &arrow::array::Float64Array,
-) -> Result<(f64, usize), RusticFramesError> {
+fn welford_f64_impl(arr: &arrow::array::Float64Array) -> Result<(f64, usize), RusticFramesError> {
     #[cfg(feature = "rayon")]
     {
         if let Some(partial) = par_welford(arr) {
@@ -687,8 +699,7 @@ where
         let delta = mean - total_mean;
         let new_count = total_count + count;
         total_mean += delta * count as f64 / new_count as f64;
-        total_m2 +=
-            m2 + delta * delta * total_count as f64 * count as f64 / new_count as f64;
+        total_m2 += m2 + delta * delta * total_count as f64 * count as f64 / new_count as f64;
         total_count = new_count;
     }
     Some((total_m2, total_count))

@@ -365,11 +365,7 @@ impl GroupedDataFrame {
     // the sequential loop. The indexed collect preserves the deterministic
     // key order of the input entries.
     #[cfg(feature = "rayon")]
-    fn par_agg<T, F>(
-        &self,
-        arr: &PrimitiveArray<T>,
-        agg: F,
-    ) -> Option<(Vec<usize>, Vec<f64>)>
+    fn par_agg<T, F>(&self, arr: &PrimitiveArray<T>, agg: F) -> Option<(Vec<usize>, Vec<f64>)>
     where
         T: ArrowPrimitiveType,
         T::Native: ToF64 + Copy,

@@ -1941,7 +1941,10 @@ fn test_arithmetic_float32_chunk_boundaries() {
         assert_eq!(c.len(), len);
         for i in [0, len.saturating_sub(1)] {
             if len > 0 {
-                assert_eq!(c.value_at(i).unwrap(), (i as f32 + (i * 2) as f32).to_string());
+                assert_eq!(
+                    c.value_at(i).unwrap(),
+                    (i as f32 + (i * 2) as f32).to_string()
+                );
             }
         }
     }
@@ -2002,9 +2005,7 @@ fn test_add_int32_overflow_in_first_chunk() {
     a[2] = i32::MAX;
     let mut b: Vec<i32> = vec![1; 8];
     b[2] = 1;
-    let err = Series::from("a", a)
-        .add(&Series::from("b", b))
-        .unwrap_err();
+    let err = Series::from("a", a).add(&Series::from("b", b)).unwrap_err();
     assert!(format!("{}", err).contains("overflows Int32 at index 2"));
 }
 
@@ -2016,9 +2017,7 @@ fn test_add_int32_overflow_in_later_chunk() {
     a[17] = i32::MAX;
     let mut b: Vec<i32> = vec![0; 20];
     b[17] = 1;
-    let err = Series::from("a", a)
-        .add(&Series::from("b", b))
-        .unwrap_err();
+    let err = Series::from("a", a).add(&Series::from("b", b)).unwrap_err();
     assert!(format!("{}", err).contains("overflows Int32 at index 17"));
 }
 
@@ -2147,9 +2146,7 @@ fn test_divide_float64_chunk_boundaries() {
     for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
         let a: Vec<f64> = (0..len).map(|i| (i * 3) as f64).collect();
         let b: Vec<f64> = (0..len).map(|i| (i + 1) as f64).collect();
-        let c = Series::from("a", a)
-            .divide(&Series::from("b", b))
-            .unwrap();
+        let c = Series::from("a", a).divide(&Series::from("b", b)).unwrap();
         assert_eq!(c.len(), len);
         if len > 0 {
             assert_eq!(c.value_at(0).unwrap(), "0");
@@ -2208,9 +2205,7 @@ fn test_add_int64_overflow_in_later_chunk() {
     a[9] = i64::MAX;
     let mut b: Vec<i64> = vec![0; 10];
     b[9] = 1;
-    let err = Series::from("a", a)
-        .add(&Series::from("b", b))
-        .unwrap_err();
+    let err = Series::from("a", a).add(&Series::from("b", b)).unwrap_err();
     assert!(format!("{}", err).contains("overflows Int64 at index 9"));
 }
 
@@ -2397,7 +2392,13 @@ fn test_multiply_float64_nulls_across_chunk_boundaries() {
     // chunk and the scalar remainder.
     let len = 9usize;
     let a: Vec<Option<f64>> = (0..len)
-        .map(|i| if i % 4 == 1 { None } else { Some((i + 1) as f64) })
+        .map(|i| {
+            if i % 4 == 1 {
+                None
+            } else {
+                Some((i + 1) as f64)
+            }
+        })
         .collect();
     let b: Vec<Option<f64>> = (0..len)
         .map(|i| if i % 3 == 2 { None } else { Some(2.0) })
@@ -2465,11 +2466,17 @@ fn test_var_float64_chunk_boundaries() {
         }
         let n = len as f64;
         let mean = (n - 1.0) / 2.0;
-        let expected: f64 = (0..len).map(|i| {
-            let d = i as f64 - mean;
-            d * d
-        }).sum::<f64>() / (n - 1.0);
-        assert!((result - expected).abs() < 1e-6, "len {len}: {result} vs {expected}");
+        let expected: f64 = (0..len)
+            .map(|i| {
+                let d = i as f64 - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / (n - 1.0);
+        assert!(
+            (result - expected).abs() < 1e-6,
+            "len {len}: {result} vs {expected}"
+        );
     }
 }
 
@@ -2486,7 +2493,13 @@ fn test_var_above_parallel_threshold_with_nulls() {
     // enabled; the result must match the two-pass scalar formula.
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
-        .map(|i| if i % 11 == 0 { None } else { Some((i % 500) as f64 - 250.0) })
+        .map(|i| {
+            if i % 11 == 0 {
+                None
+            } else {
+                Some((i % 500) as f64 - 250.0)
+            }
+        })
         .collect();
     let s = Series::from("x", vals);
     let valid: Vec<f64> = (0..len)
@@ -2529,7 +2542,10 @@ fn test_sum_float64_chunk_boundaries() {
         let s = Series::from("x", vals);
         let expected = (len as f64) * (len as f64 - 1.0) / 2.0;
         let result = s.sum().unwrap();
-        assert!((result - expected).abs() < 1e-6, "len {len}: {result} vs {expected}");
+        assert!(
+            (result - expected).abs() < 1e-6,
+            "len {len}: {result} vs {expected}"
+        );
     }
 }
 
@@ -2572,7 +2588,9 @@ fn test_min_max_float64_all_nan_chunked() {
 
 #[test]
 fn test_sum_float64_with_nulls_chunk_boundaries() {
-    let vals: Vec<Option<f64>> = (0..10).map(|i| if i % 3 == 0 { None } else { Some(i as f64) }).collect();
+    let vals: Vec<Option<f64>> = (0..10)
+        .map(|i| if i % 3 == 0 { None } else { Some(i as f64) })
+        .collect();
     let s = Series::from("x", vals);
     let expected: f64 = (0..10).filter(|i| i % 3 != 0).map(|i| i as f64).sum();
     assert!((s.sum().unwrap() - expected).abs() < 1e-10);
@@ -2593,7 +2611,13 @@ fn test_sum_int32_above_parallel_threshold() {
 fn test_sum_float64_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
-        .map(|i| if i % 7 == 0 { None } else { Some((i % 999) as f64) })
+        .map(|i| {
+            if i % 7 == 0 {
+                None
+            } else {
+                Some((i % 999) as f64)
+            }
+        })
         .collect();
     let s = Series::from("x", vals);
     let expected: f64 = (0..len)
@@ -2616,7 +2640,13 @@ fn test_sum_int64_above_parallel_threshold() {
 fn test_sum_int32_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<i32>> = (0..len)
-        .map(|i| if i % 5 == 0 { None } else { Some((i % 1000) as i32) })
+        .map(|i| {
+            if i % 5 == 0 {
+                None
+            } else {
+                Some((i % 1000) as i32)
+            }
+        })
         .collect();
     let s = Series::from("x", vals);
     let expected: f64 = (0..len)

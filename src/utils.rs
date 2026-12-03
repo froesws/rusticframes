@@ -162,9 +162,7 @@ fn simd_f64_total_order_keys(values: &[f64]) -> Vec<u64> {
         bits = zero_mask.select(u64x4::splat(0), bits);
         let nan_mask = v.simd_ne(v);
         bits = nan_mask.select(u64x4::splat(f64::NAN.to_bits()), bits);
-        let is_neg = bits
-            .unbounded_shr_scalar(63)
-            .simd_eq(u64x4::splat(1));
+        let is_neg = bits.unbounded_shr_scalar(63).simd_eq(u64x4::splat(1));
         let key = is_neg.select(!bits, bits ^ u64x4::splat(1u64 << 63));
         let arr: [u64; LANES] = key.into();
         out.extend_from_slice(&arr);
@@ -197,13 +195,15 @@ where
     {
         if keys.len() >= crate::utils::PAR_MIN_LEN {
             use rayon::prelude::*;
-            keys.par_chunks_mut(1024).enumerate().for_each(|(ci, chunk)| {
-                let start = ci * 1024;
-                for (l, slot) in chunk.iter_mut().enumerate() {
-                    let i = start + l;
-                    *slot = arr.is_valid(i).then(|| convert(arr.value(i)));
-                }
-            });
+            keys.par_chunks_mut(1024)
+                .enumerate()
+                .for_each(|(ci, chunk)| {
+                    let start = ci * 1024;
+                    for (l, slot) in chunk.iter_mut().enumerate() {
+                        let i = start + l;
+                        *slot = arr.is_valid(i).then(|| convert(arr.value(i)));
+                    }
+                });
             return Ok(());
         }
     }
@@ -268,9 +268,7 @@ pub(crate) fn numeric_keys(
         }
         DataType::Timestamp(unit, _) => match unit {
             arrow::datatypes::TimeUnit::Second => {
-                fill_keys::<TimestampSecondType>(col, &mut keys, |v| {
-                    f64_total_order_key(v as f64)
-                })?
+                fill_keys::<TimestampSecondType>(col, &mut keys, |v| f64_total_order_key(v as f64))?
             }
             arrow::datatypes::TimeUnit::Millisecond => {
                 fill_keys::<TimestampMillisecondType>(col, &mut keys, |v| {
@@ -313,9 +311,9 @@ pub(crate) fn numeric_keys(
                 .as_primitive::<arrow::array::BooleanArray>()
                 .ok_or_else(|| expected_array("BooleanArray"))?;
             for (i, slot) in keys.iter_mut().enumerate() {
-                *slot = arr.is_valid(i).then(|| {
-                    f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 })
-                });
+                *slot = arr
+                    .is_valid(i)
+                    .then(|| f64_total_order_key(if arr.value(i) { 1.0 } else { 0.0 }));
             }
         }
         _ => {
@@ -348,10 +346,7 @@ mod rayon_tests {
         let col = crate::Series::from("x", vals.clone());
         let mut keys = vec![None; len];
         fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
-        let expected: Vec<Option<u64>> = vals
-            .iter()
-            .map(|v| v.map(f64_total_order_key))
-            .collect();
+        let expected: Vec<Option<u64>> = vals.iter().map(|v| v.map(f64_total_order_key)).collect();
         assert_eq!(keys, expected);
     }
 
@@ -361,10 +356,7 @@ mod rayon_tests {
         let col = crate::Series::from("x", vals.clone());
         let mut keys = vec![None; vals.len()];
         fill_keys::<Float64Type>(&col, &mut keys, f64_total_order_key).unwrap();
-        let expected: Vec<Option<u64>> = vals
-            .iter()
-            .map(|v| v.map(f64_total_order_key))
-            .collect();
+        let expected: Vec<Option<u64>> = vals.iter().map(|v| v.map(f64_total_order_key)).collect();
         assert_eq!(keys, expected);
     }
 }
@@ -387,10 +379,7 @@ mod simd_tests {
                 f64::MIN_POSITIVE,
             ])
             .collect();
-        let scalar: Vec<u64> = values
-            .iter()
-            .map(|&v| f64_total_order_key(v))
-            .collect();
+        let scalar: Vec<u64> = values.iter().map(|&v| f64_total_order_key(v)).collect();
         let simd = simd_f64_total_order_keys(&values);
         assert_eq!(simd, scalar);
     }
@@ -399,10 +388,7 @@ mod simd_tests {
     fn test_simd_f64_total_order_keys_chunk_boundaries() {
         for len in [0usize, 1, 3, 4, 5, 8, 9, 1000] {
             let values: Vec<f64> = (0..len).map(|i| (i as f64 - 500.0) / 3.0).collect();
-            let scalar: Vec<u64> = values
-                .iter()
-                .map(|&v| f64_total_order_key(v))
-                .collect();
+            let scalar: Vec<u64> = values.iter().map(|&v| f64_total_order_key(v)).collect();
             let simd = simd_f64_total_order_keys(&values);
             assert_eq!(simd, scalar, "len {len}");
         }
