@@ -60,7 +60,7 @@ use arrow::array::{
 };
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type};
-use std::ops::{Add, Div, Mul, Rem, Sub};
+use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 use std::sync::Arc;
 
 /// A constant value used in an expression.
@@ -115,8 +115,8 @@ impl From<String> for Literal {
     }
 }
 
-/// A binary operator, the `op` of [`Expr::Binary`]: arithmetic or a
-/// comparison.
+/// A binary operator, the `op` of [`Expr::Binary`]: arithmetic, a
+/// comparison or a logical combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BinaryOp {
@@ -142,6 +142,10 @@ pub enum BinaryOp {
     Gt,
     /// Greater than or equal (`>=`).
     GtEq,
+    /// Logical AND (`&`) of two boolean masks, with null (Kleene) logic.
+    And,
+    /// Logical OR (`|`) of two boolean masks, with null (Kleene) logic.
+    Or,
 }
 
 impl BinaryOp {
@@ -159,6 +163,8 @@ impl BinaryOp {
             BinaryOp::LtEq => "<=",
             BinaryOp::Gt => ">",
             BinaryOp::GtEq => ">=",
+            BinaryOp::And => "&",
+            BinaryOp::Or => "|",
         }
     }
 
@@ -179,7 +185,8 @@ impl BinaryOp {
 /// An expression over the columns of a DataFrame.
 ///
 /// Build one with [`col`], [`lit`] and [`lit_date`], combine them with
-/// `+ - * / %` and the comparison methods ([`Expr::gt`], [`Expr::eq`], ...),
+/// `+ - * / %`, the comparison methods ([`Expr::gt`], [`Expr::eq`], ...) and
+/// the logic and membership methods ([`Expr::and`], [`Expr::is_in`], ...),
 /// then run it with [`Expr::evaluate`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -195,7 +202,7 @@ pub enum Expr {
         /// The new name.
         name: Arc<str>,
     },
-    /// Element-wise arithmetic or comparison between two expressions.
+    /// Element-wise arithmetic, comparison or logic between two expressions.
     Binary {
         /// The operator.
         op: BinaryOp,
@@ -203,6 +210,26 @@ pub enum Expr {
         left: Box<Expr>,
         /// The right operand.
         right: Box<Expr>,
+    },
+    /// Logical negation of a boolean mask; nulls stay null.
+    Not(Box<Expr>),
+    /// Whether each value is one of a list of literals.
+    IsIn {
+        /// The expression whose values are looked up.
+        expr: Box<Expr>,
+        /// The accepted values.
+        values: Vec<Literal>,
+    },
+    /// Whether each value is null.
+    IsNull(Box<Expr>),
+    /// Whether each value is not null.
+    IsNotNull(Box<Expr>),
+    /// Whether each string starts with a prefix (null stays null).
+    StartsWith {
+        /// The string expression.
+        expr: Box<Expr>,
+        /// The prefix to look for.
+        prefix: String,
     },
 }
 
@@ -309,6 +336,79 @@ impl Expr {
         self.compare(BinaryOp::GtEq, other)
     }
 
+    /// Logical AND with another boolean expression, with null (Kleene)
+    /// logic: `false & null` is `false`, `true & null` is null. The same as
+    /// the `&` operator.
+    #[must_use]
+    pub fn and(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::And, other)
+    }
+
+    /// Logical OR with another boolean expression, with null (Kleene)
+    /// logic: `true | null` is `true`, `false | null` is null. The same as
+    /// the `|` operator.
+    #[must_use]
+    pub fn or(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::Or, other)
+    }
+
+    /// Logical NOT of a boolean expression; nulls stay null. The same as
+    /// the `!` operator.
+    #[must_use]
+    #[allow(clippy::should_implement_trait)] // polars-compatible name
+    pub fn not(self) -> Expr {
+        Expr::Not(Box::new(self))
+    }
+
+    /// Whether `low <= self <= high`, inclusive on both ends. It is
+    /// `self.gt_eq(low).and(self.lt_eq(high))`, so it follows their rules.
+    #[must_use]
+    pub fn between(self, low: Expr, high: Expr) -> Expr {
+        self.clone().gt_eq(low).and(self.lt_eq(high))
+    }
+
+    /// Whether each value is one of `values`, as a boolean mask without
+    /// nulls (a null value is never found, as in pandas `isin`).
+    ///
+    /// The literals must all be of one kind, except that `Int64` and
+    /// `Float64` may be mixed (the lookup then runs in `Float64`, and an
+    /// integer that is not exact there is a
+    /// [`RusticFramesError::TypeMismatch`]). Numbers compare by exact value
+    /// across integer and float widths. An empty list matches nothing.
+    #[must_use]
+    pub fn is_in<I, V>(self, values: I) -> Expr
+    where
+        I: IntoIterator<Item = V>,
+        V: Into<Literal>,
+    {
+        Expr::IsIn {
+            expr: Box::new(self),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Whether each value is null, as a boolean mask without nulls.
+    #[must_use]
+    pub fn is_null(self) -> Expr {
+        Expr::IsNull(Box::new(self))
+    }
+
+    /// Whether each value is not null, as a boolean mask without nulls.
+    #[must_use]
+    pub fn is_not_null(self) -> Expr {
+        Expr::IsNotNull(Box::new(self))
+    }
+
+    /// Whether each string starts with `prefix` (null stays null). A
+    /// non-string expression is a [`RusticFramesError::TypeMismatch`].
+    #[must_use]
+    pub fn starts_with(self, prefix: &str) -> Expr {
+        Expr::StartsWith {
+            expr: Box::new(self),
+            prefix: prefix.to_string(),
+        }
+    }
+
     /// Evaluates the expression against `df`, producing one value per row.
     ///
     /// Returns [`RusticFramesError::ColumnNotFound`] if it refers to a
@@ -367,6 +467,13 @@ impl Expr {
                 Ok(s.derived(name.as_ref(), s.data().clone()))
             }
             Expr::Binary { op, left, right } => evaluate_binary(*op, left, right, df),
+            Expr::Not(inner) => evaluate_not(inner, df).map(|s| named(self, s)),
+            Expr::IsIn { expr, values } => evaluate_is_in(expr, values, df).map(|s| named(self, s)),
+            Expr::IsNull(inner) => evaluate_null(inner, true, df).map(|s| named(self, s)),
+            Expr::IsNotNull(inner) => evaluate_null(inner, false, df).map(|s| named(self, s)),
+            Expr::StartsWith { expr, prefix } => {
+                evaluate_starts_with(expr, prefix, df).map(|s| named(self, s))
+            }
         }
     }
 }
@@ -392,6 +499,16 @@ impl_operator!(Sub, sub, Sub);
 impl_operator!(Mul, mul, Mul);
 impl_operator!(Div, div, Div);
 impl_operator!(Rem, rem, Rem);
+impl_operator!(BitAnd, bitand, And);
+impl_operator!(BitOr, bitor, Or);
+
+impl Not for Expr {
+    type Output = Expr;
+
+    fn not(self) -> Expr {
+        Expr::not(self)
+    }
+}
 
 // Evaluates `left op right` against `df`, applying literal coercion.
 fn evaluate_binary(
@@ -402,6 +519,9 @@ fn evaluate_binary(
 ) -> Result<Series, RusticFramesError> {
     if op.is_comparison() {
         return evaluate_comparison(op, left, right, df);
+    }
+    if matches!(op, BinaryOp::And | BinaryOp::Or) {
+        return evaluate_logic(op, left, right, df);
     }
     let len = df.shape().0;
     let (l, r) = match (left, right) {
@@ -434,7 +554,7 @@ fn evaluate_binary(
         BinaryOp::Mul => l.multiply(&r),
         BinaryOp::Div => l.divide(&r),
         BinaryOp::Rem => l.modulo(&r),
-        _ => unreachable!("comparisons are evaluated by `evaluate_comparison`"),
+        _ => unreachable!("comparisons and logic are evaluated separately"),
     }?;
     let name = format!(
         "{} {} {}",
@@ -600,6 +720,60 @@ fn apply_nan(op: BinaryOp, mask: BooleanArray, nan: &BooleanArray) -> BooleanArr
     BooleanArray::new(values, mask.nulls().cloned())
 }
 
+// Evaluates `left & right` or `left | right` (Kleene logic).
+fn evaluate_logic(
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+    df: &DataFrame,
+) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: logic and membership expressions ({left:?} {} {right:?} over {} rows)",
+        op.symbol(),
+        df.shape().0
+    )
+}
+
+// Evaluates `!inner`.
+fn evaluate_not(inner: &Expr, df: &DataFrame) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: logic and membership expressions (!{inner:?} over {} rows)",
+        df.shape().0
+    )
+}
+
+// Evaluates `inner in values`.
+fn evaluate_is_in(
+    inner: &Expr,
+    values: &[Literal],
+    df: &DataFrame,
+) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: logic and membership expressions ({inner:?} in {values:?} over {} rows)",
+        df.shape().0
+    )
+}
+
+// Evaluates `inner is null` (or `is not null` if `null` is false).
+fn evaluate_null(inner: &Expr, null: bool, df: &DataFrame) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: logic and membership expressions ({inner:?} is null: {null}, over {} rows)",
+        df.shape().0
+    )
+}
+
+// Evaluates `inner starts with prefix`.
+fn evaluate_starts_with(
+    inner: &Expr,
+    prefix: &str,
+    df: &DataFrame,
+) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: logic and membership expressions ({inner:?} starts with {prefix:?} over {} rows)",
+        df.shape().0
+    )
+}
+
 // The type a literal is converted to, if it is combined with `other`: only
 // number literals are converted, and only to a numeric type.
 fn coercion_target<'a>(value: &Literal, other: &'a Series) -> Option<&'a DataType> {
@@ -675,7 +849,31 @@ fn operand_name(expr: &Expr) -> String {
             op.symbol(),
             operand_name(right)
         ),
+        Expr::Not(inner) => format!("!{}", operand_name(inner)),
+        Expr::IsIn { expr, values } => {
+            let list: Vec<String> = values.iter().map(literal_quoted).collect();
+            format!("{} in ({})", operand_name(expr), list.join(", "))
+        }
+        Expr::IsNull(inner) => format!("{} is null", operand_name(inner)),
+        Expr::IsNotNull(inner) => format!("{} is not null", operand_name(inner)),
+        Expr::StartsWith { expr, prefix } => {
+            format!("{} starts with '{prefix}'", operand_name(expr))
+        }
     }
+}
+
+// A literal as written in a list: like `literal_display`, with strings in
+// single quotes.
+fn literal_quoted(value: &Literal) -> String {
+    match value {
+        Literal::Utf8(v) => format!("'{v}'"),
+        other => literal_display(other),
+    }
+}
+
+// `series` renamed to the result name of `expr`.
+fn named(expr: &Expr, series: Series) -> Series {
+    series.derived(operand_name(expr), series.data().clone())
 }
 
 fn literal_display(value: &Literal) -> String {
@@ -1570,6 +1768,574 @@ mod tests {
             col("a").lt(lit(2)),
             col("a").lt(lit(2.5)),
             col("a").eq(col("a")),
+        ] {
+            let s = e.evaluate(&empty).unwrap();
+            assert_eq!(s.len(), 0);
+            assert_eq!(s.dtype(), &DataType::Boolean);
+        }
+    }
+
+    // ---- logic and membership ----
+
+    const T: Option<bool> = Some(true);
+    const F: Option<bool> = Some(false);
+    const N: Option<bool> = None;
+
+    // `p` and `q` hold every combination of true, false and null.
+    fn logic_frame() -> DataFrame {
+        DataFrame::new(vec![
+            Series::from("p", vec![T, T, T, F, F, F, N, N, N]),
+            Series::from("q", vec![T, F, N, T, F, N, T, F, N]),
+            Series::from("i", vec![1i64, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ])
+        .unwrap()
+    }
+
+    fn set_frame() -> DataFrame {
+        DataFrame::new(vec![
+            Series::from("s", vec![Some("MAIL"), Some("SHIP"), Some("AIR"), None]),
+            Series::from("a32", vec![Some(1i32), Some(2), Some(3), None]),
+            Series::from("i", vec![1i64, 2, 3, 4]),
+            Series::from("x", vec![Some(1.5f64), Some(2.0), Some(3.0), None]),
+            Series::from("b", vec![Some(true), Some(false), None, Some(true)]),
+            Series::new(
+                "d",
+                Arc::new(Date32Array::from(vec![
+                    Some(days(1994, 1, 1)),
+                    Some(days(1995, 1, 1)),
+                    None,
+                    Some(0),
+                ])),
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn test_logic_and_membership_methods_build_structural_nodes() {
+        assert_eq!(
+            col("a").and(col("b")),
+            Expr::Binary {
+                op: BinaryOp::And,
+                left: Box::new(col("a")),
+                right: Box::new(col("b")),
+            }
+        );
+        assert_eq!(
+            col("a").or(col("b")),
+            Expr::Binary {
+                op: BinaryOp::Or,
+                left: Box::new(col("a")),
+                right: Box::new(col("b")),
+            }
+        );
+        assert_eq!(col("a").not(), Expr::Not(Box::new(col("a"))));
+        assert_eq!(
+            col("a").is_in([1, 2]),
+            Expr::IsIn {
+                expr: Box::new(col("a")),
+                values: vec![Literal::Int64(1), Literal::Int64(2)],
+            }
+        );
+        assert_eq!(
+            col("a").is_in(["x", "y"]),
+            col("a").is_in(vec![String::from("x"), String::from("y")])
+        );
+        assert_eq!(
+            col("a").is_in([1.5, 2.5]),
+            Expr::IsIn {
+                expr: Box::new(col("a")),
+                values: vec![Literal::Float64(1.5), Literal::Float64(2.5)],
+            }
+        );
+        assert_eq!(col("a").is_null(), Expr::IsNull(Box::new(col("a"))));
+        assert_eq!(col("a").is_not_null(), Expr::IsNotNull(Box::new(col("a"))));
+        assert_eq!(
+            col("a").starts_with("PROMO"),
+            Expr::StartsWith {
+                expr: Box::new(col("a")),
+                prefix: "PROMO".to_string(),
+            }
+        );
+        assert_ne!(col("a").is_null(), col("a").is_not_null());
+    }
+
+    #[test]
+    fn test_logic_operators_equal_the_methods() {
+        assert_eq!(col("a") & col("b"), col("a").and(col("b")));
+        assert_eq!(col("a") | col("b"), col("a").or(col("b")));
+        assert_eq!(!col("a"), col("a").not());
+        // `&` binds tighter than `|`, as for booleans.
+        assert_eq!(
+            col("a") | col("b") & !col("c"),
+            col("a").or(col("b").and(col("c").not()))
+        );
+        assert_eq!(
+            col("a").gt(lit(1)) & col("b").lt(lit(2)),
+            col("a").gt(lit(1)).and(col("b").lt(lit(2)))
+        );
+    }
+
+    #[test]
+    fn test_between_is_built_from_comparisons() {
+        assert_eq!(
+            col("x").between(lit(1), lit(5)),
+            col("x").clone().gt_eq(lit(1)).and(col("x").lt_eq(lit(5)))
+        );
+        assert_eq!(
+            col("x").between(lit(1), lit(5)),
+            Expr::Binary {
+                op: BinaryOp::And,
+                left: Box::new(col("x").gt_eq(lit(1))),
+                right: Box::new(col("x").lt_eq(lit(5))),
+            }
+        );
+    }
+
+    #[test]
+    fn test_new_variants_are_named_as_operands() {
+        assert_eq!(operand_name(&col("a").not()), "!a");
+        assert_eq!(operand_name(&col("a").gt(lit(1)).not()), "!(a > 1)");
+        assert_eq!(operand_name(&col("a").is_null()), "a is null");
+        assert_eq!(operand_name(&col("a").is_not_null()), "a is not null");
+        assert_eq!(operand_name(&col("a").is_in([1, 2])), "a in (1, 2)");
+        assert_eq!(operand_name(&col("a").is_in(["x", "y"])), "a in ('x', 'y')");
+        assert_eq!(operand_name(&col("a").is_in([1.5])), "a in (1.5)");
+        assert_eq!(operand_name(&col("a").is_in(Vec::<i64>::new())), "a in ()");
+        assert_eq!(
+            operand_name(&(col("a") + lit(1)).is_in([3])),
+            "(a + 1) in (3)"
+        );
+        assert_eq!(
+            operand_name(&col("a").starts_with("PROMO")),
+            "a starts with 'PROMO'"
+        );
+        assert_eq!(operand_name(&(col("a") & col("b"))), "(a & b)");
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_kleene_truth_tables() {
+        let df = logic_frame();
+        assert_eq!(
+            eval(col("p").and(col("q")), &df),
+            [
+                "true", "false", "null", "false", "false", "false", "null", "false", "null"
+            ]
+        );
+        assert_eq!(
+            eval(col("p").or(col("q")), &df),
+            [
+                "true", "true", "true", "true", "false", "null", "true", "null", "null"
+            ]
+        );
+        assert_eq!(
+            eval(col("p").not(), &df),
+            [
+                "false", "false", "false", "true", "true", "true", "null", "null", "null"
+            ]
+        );
+        // The result has the type of a mask.
+        let s = col("p").and(col("q")).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Boolean);
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_logic_operators_evaluate_like_the_methods() {
+        let df = logic_frame();
+        assert_eq!(
+            eval(col("p") & col("q"), &df),
+            eval(col("p").and(col("q")), &df)
+        );
+        assert_eq!(
+            eval(col("p") | col("q"), &df),
+            eval(col("p").or(col("q")), &df)
+        );
+        assert_eq!(eval(!col("p"), &df), eval(col("p").not(), &df));
+        assert_eq!(
+            eval(!(col("p") & col("q")) | col("q"), &df),
+            [
+                "true", "true", "null", "true", "true", "true", "true", "true", "null"
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_logic_with_literals_and_comparisons() {
+        let df = logic_frame();
+        assert_eq!(eval(col("p") & lit(true), &df), eval(col("p"), &df));
+        assert_eq!(eval(lit(false) & col("p"), &df), ["false"; 9]);
+        assert_eq!(eval(col("p") | lit(true), &df), ["true"; 9]);
+        assert_eq!(
+            eval(col("i").gt(lit(2)) & col("i").lt(lit(5)), &df),
+            [
+                "false", "false", "true", "true", "false", "false", "false", "false", "false"
+            ]
+        );
+        assert_eq!(
+            eval(!col("i").lt(lit(8)), &df),
+            [
+                "false", "false", "false", "false", "false", "false", "false", "true", "true"
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_logic_result_names() {
+        let df = logic_frame();
+        let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
+        assert_eq!(name(col("p") & col("q")), "p & q");
+        assert_eq!(name(col("p") | col("q")), "p | q");
+        assert_eq!(name(!col("p")), "!p");
+        assert_eq!(name(!col("p").alias("n")), "!n");
+        assert_eq!(
+            name(col("i").gt(lit(1)) & col("i").lt(lit(5))),
+            "(i > 1) & (i < 5)"
+        );
+        assert_eq!(name(!col("i").gt(lit(1))), "!(i > 1)");
+        assert_eq!(name((col("p") | col("q")) & col("p")), "(p | q) & p");
+        assert_eq!(name((col("p") & col("q")).alias("both")), "both");
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_logic_needs_boolean_operands() {
+        let df = logic_frame();
+        for e in [
+            col("i").and(col("p")),
+            col("p").or(col("i")),
+            col("i") & col("i"),
+            col("i").not(),
+            !col("i"),
+            col("p") & lit(1),
+            col("p") | lit("x"),
+        ] {
+            let err = e.evaluate(&df).unwrap_err();
+            assert!(matches!(err, RusticFramesError::TypeMismatch(_)), "{err:?}");
+        }
+        let err = (col("nope") & col("p")).evaluate(&df).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_between_is_inclusive() {
+        let df = DataFrame::new(vec![
+            Series::from(
+                "x",
+                vec![
+                    Some(0.04f64),
+                    Some(0.05),
+                    Some(0.06),
+                    Some(0.07),
+                    Some(0.08),
+                    None,
+                ],
+            ),
+            Series::from(
+                "n",
+                vec![Some(1i32), Some(2), Some(3), Some(4), Some(5), None],
+            ),
+        ])
+        .unwrap();
+        let s = col("x")
+            .between(lit(0.05), lit(0.07))
+            .evaluate(&df)
+            .unwrap();
+        assert_eq!(s.name(), "(x >= 0.05) & (x <= 0.07)");
+        assert_eq!(
+            values(&s),
+            ["false", "true", "true", "true", "false", "null"]
+        );
+        // Literals are coerced per comparison: an Int32 column.
+        assert_eq!(
+            eval(col("n").between(lit(2), lit(4)), &df),
+            ["false", "true", "true", "true", "false", "null"]
+        );
+        // An empty range matches nothing.
+        assert_eq!(
+            eval(col("n").between(lit(4), lit(2)), &df),
+            ["false", "false", "false", "false", "false", "null"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_with_strings() {
+        let df = set_frame();
+        let s = col("s").is_in(["MAIL", "SHIP"]).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "s in ('MAIL', 'SHIP')");
+        assert_eq!(s.dtype(), &DataType::Boolean);
+        // A null value is not in a list of literals.
+        assert_eq!(values(&s), ["true", "true", "false", "false"]);
+        assert_eq!(s.data().null_count(), 0);
+        assert_eq!(
+            eval(col("s").is_in(vec![String::from("AIR")]), &df),
+            ["false", "false", "true", "false"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_with_numbers() {
+        let df = set_frame();
+        let s = col("a32").is_in([2, 3, 9]).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "a32 in (2, 3, 9)");
+        assert_eq!(values(&s), ["false", "true", "true", "false"]);
+        assert_eq!(s.data().null_count(), 0);
+        assert_eq!(
+            eval(col("i").is_in([2i64, 4]), &df),
+            ["false", "true", "false", "true"]
+        );
+        // Whole floats match integers by value.
+        assert_eq!(
+            eval(col("i").is_in([2.0, 4.0]), &df),
+            ["false", "true", "false", "true"]
+        );
+        assert_eq!(
+            eval(col("x").is_in([2.0, 3.0]), &df),
+            ["false", "true", "true", "false"]
+        );
+        // An expression can be looked up too.
+        let s = (col("i") + lit(1)).is_in([3]).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "(i + 1) in (3)");
+        assert_eq!(values(&s), ["false", "true", "false", "false"]);
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_with_mixed_integers_and_floats() {
+        let df = set_frame();
+        let s = col("x")
+            .is_in(vec![Literal::Int64(2), Literal::Float64(1.5)])
+            .evaluate(&df)
+            .unwrap();
+        assert_eq!(s.name(), "x in (2, 1.5)");
+        assert_eq!(values(&s), ["true", "true", "false", "false"]);
+        assert_eq!(
+            eval(
+                col("i").is_in(vec![Literal::Float64(2.0), Literal::Int64(4)]),
+                &df
+            ),
+            ["false", "true", "false", "true"]
+        );
+        // An integer that is not exact as a Float64 is not rounded.
+        let err = col("x")
+            .is_in(vec![Literal::Int64((1 << 53) + 1), Literal::Float64(1.5)])
+            .evaluate(&df)
+            .unwrap_err();
+        assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_with_booleans_and_dates() {
+        let df = set_frame();
+        assert_eq!(
+            eval(col("b").is_in([true]), &df),
+            ["true", "false", "false", "true"]
+        );
+        let jan94 = Literal::Date32(days(1994, 1, 1));
+        let s = col("d")
+            .is_in(vec![jan94, Literal::Date32(0)])
+            .evaluate(&df)
+            .unwrap();
+        assert_eq!(s.name(), "d in (1994-01-01, 1970-01-01)");
+        assert_eq!(values(&s), ["true", "false", "false", "true"]);
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_with_an_empty_list() {
+        let df = set_frame();
+        for e in [col("s"), col("a32"), col("d"), col("x")] {
+            let s = e.is_in(Vec::<i64>::new()).evaluate(&df).unwrap();
+            assert_eq!(s.dtype(), &DataType::Boolean);
+            assert_eq!(s.data().null_count(), 0);
+            assert_eq!(values(&s), ["false"; 4]);
+        }
+        let s = col("s").is_in(Vec::<&str>::new()).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "s in ()");
+        let err = col("nope")
+            .is_in(Vec::<i64>::new())
+            .evaluate(&df)
+            .unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_in_type_errors() {
+        let df = set_frame();
+        let cases = [
+            // Values of different kinds.
+            col("i").is_in(vec![Literal::Int64(1), Literal::Utf8("a".into())]),
+            col("s").is_in(vec![Literal::Utf8("a".into()), Literal::Int64(1)]),
+            col("s").is_in(vec![Literal::Utf8("a".into()), Literal::Boolean(true)]),
+            col("b").is_in(vec![Literal::Boolean(true), Literal::Float64(1.0)]),
+            col("d").is_in(vec![Literal::Date32(0), Literal::Int64(1)]),
+            // Values that do not fit the column.
+            col("s").is_in([1, 2]),
+            col("i").is_in(["a"]),
+            col("d").is_in([1]),
+            col("i").is_in([true]),
+        ];
+        for e in cases {
+            let err = e.evaluate(&df).unwrap_err();
+            assert!(matches!(err, RusticFramesError::TypeMismatch(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_is_null_and_is_not_null() {
+        let df = set_frame();
+        let s = col("a32").is_null().evaluate(&df).unwrap();
+        assert_eq!(s.name(), "a32 is null");
+        assert_eq!(s.dtype(), &DataType::Boolean);
+        assert_eq!(s.data().null_count(), 0);
+        assert_eq!(values(&s), ["false", "false", "false", "true"]);
+        let s = col("a32").is_not_null().evaluate(&df).unwrap();
+        assert_eq!(s.name(), "a32 is not null");
+        assert_eq!(values(&s), ["true", "true", "true", "false"]);
+        assert_eq!(
+            eval(col("s").is_null(), &df),
+            ["false", "false", "false", "true"]
+        );
+        // Nulls produced by an expression count.
+        let s = (col("a32") + lit(1)).is_null().evaluate(&df).unwrap();
+        assert_eq!(s.name(), "(a32 + 1) is null");
+        assert_eq!(values(&s), ["false", "false", "false", "true"]);
+        assert_eq!(eval(lit(1).is_null(), &df), ["false"; 4]);
+        assert_eq!(eval(lit(1).is_not_null(), &df), ["true"; 4]);
+        let err = col("nope").is_null().evaluate(&df).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_starts_with() {
+        let df = DataFrame::new(vec![
+            Series::from(
+                "t",
+                vec![
+                    Some("PROMO ANODIZED TIN"),
+                    Some("STANDARD PROMO"),
+                    Some("promo plated"),
+                    None,
+                    Some("PROMO"),
+                ],
+            ),
+            Series::from("i", vec![1i64, 2, 3, 4, 5]),
+        ])
+        .unwrap();
+        let s = col("t").starts_with("PROMO").evaluate(&df).unwrap();
+        assert_eq!(s.name(), "t starts with 'PROMO'");
+        assert_eq!(s.dtype(), &DataType::Boolean);
+        assert_eq!(values(&s), ["true", "false", "false", "null", "true"]);
+        assert_eq!(
+            eval(col("t").starts_with(""), &df),
+            ["true", "true", "true", "null", "true"]
+        );
+        assert_eq!(
+            eval(col("t").starts_with("PROMO ANODIZED TIN EXTRA"), &df),
+            ["false", "false", "false", "null", "false"]
+        );
+        assert_eq!(eval(lit("PROMO X").starts_with("PROMO"), &df), ["true"; 5]);
+        assert_eq!(
+            eval(col("t").starts_with("PROMO") | col("i").gt(lit(3)), &df),
+            ["true", "false", "false", "true", "true"]
+        );
+        let err = col("i").starts_with("1").evaluate(&df).unwrap_err();
+        assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+        let err = col("nope").starts_with("1").evaluate(&df).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_tpch_style_predicate_end_to_end() {
+        let date = |y, m, d| Some(days(y, m, d));
+        let df = DataFrame::new(vec![
+            Series::new(
+                "d",
+                Arc::new(Date32Array::from(vec![
+                    date(1994, 3, 1),
+                    date(1993, 12, 31),
+                    date(1995, 1, 1),
+                    date(1994, 6, 1),
+                    date(1994, 6, 1),
+                    date(1994, 6, 1),
+                    date(1994, 6, 1),
+                    date(1994, 6, 1),
+                    date(1994, 6, 1),
+                    None,
+                    None,
+                    date(1994, 6, 1),
+                ])),
+            ),
+            Series::from(
+                "disc",
+                vec![
+                    Some(0.06f64),
+                    Some(0.06),
+                    Some(0.06),
+                    Some(0.04),
+                    Some(0.05),
+                    Some(0.07),
+                    Some(0.08),
+                    Some(0.06),
+                    Some(0.06),
+                    Some(0.06),
+                    Some(0.08),
+                    None,
+                ],
+            ),
+            Series::from(
+                "qty",
+                vec![10i32, 10, 10, 10, 10, 10, 10, 24, 23, 10, 10, 10],
+            ),
+        ])
+        .unwrap();
+        let predicate = col("d").gt_eq(lit_date(1994, 1, 1))
+            & col("d").lt(lit_date(1995, 1, 1))
+            & col("disc").between(lit(0.05), lit(0.07))
+            & col("qty").lt(lit(24));
+        let mask = predicate.evaluate(&df).unwrap();
+        assert_eq!(
+            mask.name(),
+            "(((d >= 1994-01-01) & (d < 1995-01-01)) & ((disc >= 0.05) & (disc <= 0.07))) & (qty < 24)"
+        );
+        // A null date or discount gives null, unless another term is false.
+        assert_eq!(
+            values(&mask),
+            [
+                "true", "false", "false", "false", "true", "true", "false", "false", "true",
+                "null", "false", "null"
+            ]
+        );
+        let kept = df.filter_by_mask(&mask).unwrap();
+        assert_eq!(kept.shape().0, 4);
+    }
+
+    #[test]
+    #[ignore = "M1: logic and membership expressions not implemented yet"]
+    fn test_logic_over_an_empty_frame() {
+        let empty = DataFrame::new(vec![
+            Series::from("a", Vec::<i32>::new()),
+            Series::from("t", Vec::<&str>::new()),
+        ])
+        .unwrap();
+        for e in [
+            col("a").gt(lit(1)) & col("a").lt(lit(5)),
+            !col("a").gt(lit(1)),
+            col("a").is_in([1]),
+            col("a").is_in(Vec::<i64>::new()),
+            col("a").is_null(),
+            col("t").starts_with("x"),
         ] {
             let s = e.evaluate(&empty).unwrap();
             assert_eq!(s.len(), 0);
