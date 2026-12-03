@@ -55,6 +55,21 @@ jobs:
           RUSTICFRAMES_SIMD: ${{ matrix.level }}
         run: cargo test
 
+  pending-specs:
+    name: no milestone specs left ignored
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # TDD flow: a `test:` commit adds specs as `#[ignore = "M<n>: ..."]`
+      # and the matching `feat:` commit removes the marker. A PR must not
+      # merge while any of them is still ignored.
+      - name: Find ignored specs
+        run: |
+          if grep -rnE '#\[ignore = "M[0-9]+:' src tests benches 2>/dev/null; then
+            echo "::error::milestone specs above are still #[ignore]d"
+            exit 1
+          fi
+
   fmt:
     runs-on: ubuntu-latest
     steps:
