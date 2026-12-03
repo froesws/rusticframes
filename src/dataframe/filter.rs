@@ -51,9 +51,30 @@ impl DataFrame {
     /// The predicate is evaluated against `self` and must give a boolean
     /// column, otherwise `TypeMismatch`. Rows where it is false or null are
     /// dropped, as in pandas. Columns keep their order, names and dtypes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("qty", vec![10i32, 30, 50]),
+    ///     Series::from("mode", vec!["MAIL", "AIR", "SHIP"]),
+    /// ])
+    /// .unwrap();
+    /// let out = df.filter(col("qty").lt(lit(40)) & col("mode").neq(lit("AIR"))).unwrap();
+    /// assert_eq!(out.shape(), (1, 2));
+    /// assert_eq!(out.row(0).unwrap(), vec!["10", "MAIL"]);
+    /// ```
     pub fn filter(&self, predicate: Expr) -> Result<DataFrame, RusticFramesError> {
-        let _ = predicate;
-        todo!("M1: DataFrame::filter with expressions")
+        let mask = predicate.evaluate(self)?;
+        if mask.dtype() != &arrow::datatypes::DataType::Boolean {
+            return Err(RusticFramesError::TypeMismatch(format!(
+                "Filter predicate must be boolean, got {}",
+                mask.dtype()
+            )));
+        }
+        self.filter_by_mask(&mask)
     }
 }
 
@@ -74,7 +95,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_simple_comparison() {
         let out = sample().filter(col("a").gt(lit(2))).unwrap();
         assert_eq!(out.column_names(), vec!["a", "b"]);
@@ -86,7 +106,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_compound_and_or() {
         let df = sample();
         let and = df
@@ -100,7 +119,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_drops_null_rows() {
         let df = DataFrame::new(vec![
             Series::from("x", vec![Some(1i32), None, Some(3), None]),
@@ -123,7 +141,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_nan_follows_pandas() {
         let df = DataFrame::new(vec![
             Series::from("x", vec![0.5, f64::NAN, 2.0]),
@@ -142,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_non_boolean_predicate_is_type_mismatch() {
         let err = sample().filter(col("a") + lit(1)).unwrap_err();
         assert!(matches!(err, RusticFramesError::TypeMismatch(_)), "{err:?}");
@@ -151,7 +167,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_unknown_column_is_column_not_found() {
         let err = sample().filter(col("nope").gt(lit(1))).unwrap_err();
         assert!(
@@ -161,7 +176,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_literal_predicates() {
         let df = sample();
         assert_eq!(df.filter(lit(true)).unwrap(), df);
@@ -171,7 +185,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_empty_frame_keeps_schema() {
         let df = DataFrame::new(vec![
             Series::from("a", Vec::<i32>::new()),
@@ -192,7 +205,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: DataFrame::filter with expressions not implemented yet"]
     fn filter_carries_all_columns_along() {
         let df = DataFrame::new(vec![
             Series::from("k", vec![1i32, 2, 3]),
