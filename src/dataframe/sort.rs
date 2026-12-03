@@ -1,7 +1,7 @@
 //! Column-based sorting for `DataFrame`.
 //!
 //! With the `rayon` feature enabled, sorting key sets longer than
-//! [`crate::utils::PAR_MIN_LEN`] uses a parallel sort.
+//! `PAR_MIN_LEN` (65 536 elements) uses a parallel sort.
 
 use crate::expected_array;
 use crate::{DataFrame, RusticFramesError};

@@ -8,7 +8,7 @@
 //! fallback is used otherwise.
 //!
 //! With the `rayon` feature enabled, columns longer than
-//! [`crate::utils::PAR_MIN_LEN`] take a multithreaded path (chunked partial
+//! `PAR_MIN_LEN` (65 536 elements) take a multithreaded path (chunked partial
 //! results combined deterministically).
 
 use crate::error::RusticFramesError;

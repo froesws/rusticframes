@@ -15,7 +15,7 @@ impl DataFrame {
     /// terms of a new [`DataFrame`] being returned; the original is
     /// not mutated.
     ///
-    /// Uses [`rand::thread_rng`] as the randomness source.
+    /// Uses [`rand::rng`] (the thread-local generator) as the randomness source.
     ///
     /// # Examples
     ///

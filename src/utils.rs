@@ -1,7 +1,7 @@
 //! Shared helpers for row selection via Arrow kernels and for key conversion
 //! used by join and groupby operations.
 //!
-//! [`take_rows`] selects rows by index through `arrow::compute::take`, which
+//! `take_rows` selects rows by index through `arrow::compute::take`, which
 //! supports every Arrow array type and handles null propagation, removing the
 //! need for per-type builder dispatch at each call site (filter, sort,
 //! shuffle, join, and null handling).
