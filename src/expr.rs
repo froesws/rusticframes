@@ -55,10 +55,11 @@
 
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, StringArray,
+    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, Scalar,
+    StringArray,
 };
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Float64Type, Int64Type};
+use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type};
 use std::ops::{Add, Div, Mul, Rem, Sub};
 use std::sync::Arc;
 
@@ -338,6 +339,24 @@ impl Expr {
     /// assert_eq!(revenue.name(), "price * (1 - disc)");
     /// assert_eq!(revenue.value_at(1).unwrap(), "150");
     /// ```
+    ///
+    /// Comparisons give a boolean mask; a number literal is converted to
+    /// the column's type, or the comparison runs in `Float64` when it
+    /// cannot be:
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("qty", vec![Some(10i32), Some(30), None])])
+    ///     .unwrap();
+    /// let small = col("qty").lt(lit(24)).evaluate(&df).unwrap();
+    /// assert_eq!(small.name(), "qty < 24");
+    /// assert_eq!(small.value_at(0).unwrap(), "true");
+    /// assert_eq!(small.value_at(1).unwrap(), "false");
+    /// assert_eq!(small.value_at(2).unwrap(), "null");
+    /// let below = col("qty").lt(lit(10.5)).evaluate(&df).unwrap();
+    /// assert_eq!(below.value_at(0).unwrap(), "true");
+    /// ```
     pub fn evaluate(&self, df: &DataFrame) -> Result<Series, RusticFramesError> {
         match self {
             Expr::Column(name) => Ok(df.select(name)?.clone()),
@@ -433,11 +452,152 @@ fn evaluate_comparison(
     right: &Expr,
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: comparison expressions ({left:?} {} {right:?} over {} rows)",
+    let len = df.shape().0;
+    // The column side first: a literal on the left is turned around.
+    let mask = match (left, right) {
+        (Expr::Literal(a), Expr::Literal(b)) => {
+            compare_with_literal(op, &literal_column(a, len), b, len)?
+        }
+        (Expr::Literal(a), other) => compare_with_literal(flip(op), &other.evaluate(df)?, a, len)?,
+        (other, Expr::Literal(b)) => compare_with_literal(op, &other.evaluate(df)?, b, len)?,
+        _ => compare_columns(op, &left.evaluate(df)?, &right.evaluate(df)?)?,
+    };
+    let name = format!(
+        "{} {} {}",
+        operand_name(left),
         op.symbol(),
-        df.shape().0
-    )
+        operand_name(right)
+    );
+    Ok(Series::new(name, Arc::new(mask)))
+}
+
+fn literal_column(value: &Literal, len: usize) -> Series {
+    Series::new("literal", repeat(value, len))
+}
+
+// The operator that gives the same result with the operands swapped.
+fn flip(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::LtEq => BinaryOp::GtEq,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::GtEq => BinaryOp::LtEq,
+        other => other,
+    }
+}
+
+// Applies the Series comparison for `op`; `rhs` is a Scalar or an array.
+fn apply_comparison(
+    op: BinaryOp,
+    lhs: &Series,
+    rhs: impl crate::IntoDatum,
+) -> Result<BooleanArray, RusticFramesError> {
+    let result = match op {
+        BinaryOp::Eq => lhs.equal(rhs),
+        BinaryOp::NotEq => lhs.not_equal(rhs),
+        BinaryOp::Lt => lhs.less_than(rhs),
+        BinaryOp::LtEq => lhs.less_than_or_equal(rhs),
+        BinaryOp::Gt => lhs.greater_than(rhs),
+        BinaryOp::GtEq => lhs.greater_than_or_equal(rhs),
+        _ => unreachable!("only comparison operators reach here"),
+    }?;
+    result
+        .as_primitive::<BooleanArray>()
+        .cloned()
+        .ok_or_else(|| crate::expected_array("BooleanArray"))
+}
+
+fn type_mismatch(op: BinaryOp, left: &DataType, right: &DataType) -> RusticFramesError {
+    RusticFramesError::TypeMismatch(format!(
+        "cannot compare {left} with {right} using {}",
+        op.symbol()
+    ))
+}
+
+// `left op right` for two columns of the same type.
+fn compare_columns(
+    op: BinaryOp,
+    left: &Series,
+    right: &Series,
+) -> Result<BooleanArray, RusticFramesError> {
+    if left.dtype() != right.dtype() {
+        return Err(type_mismatch(op, left.dtype(), right.dtype()));
+    }
+    let mask = apply_comparison(op, left, right.data().clone())?;
+    let nan = match (nan_mask(left.data()), nan_mask(right.data())) {
+        (Some(a), Some(b)) => Some(arrow::compute::or(&a, &b)?),
+        (a, b) => a.or(b),
+    };
+    Ok(nan.map_or(mask.clone(), |nan| apply_nan(op, mask, &nan)))
+}
+
+// `column op value`, converting the literal (or, if that would lose
+// information, the column) so that both sides have one type.
+fn compare_with_literal(
+    op: BinaryOp,
+    column: &Series,
+    value: &Literal,
+    len: usize,
+) -> Result<BooleanArray, RusticFramesError> {
+    let mut column = column.clone();
+    let mut scalar = repeat(value, 1);
+    if let Some(dtype) = coercion_target(value, &column).cloned() {
+        let converted = cast(&scalar, &dtype).ok().filter(|c| round_trips(value, c));
+        match converted {
+            Some(converted) => scalar = converted,
+            None => {
+                // Not representable in the column's type: compare in Float64.
+                let as_float = Literal::Float64(match value {
+                    Literal::Int64(v) => *v as f64,
+                    Literal::Float64(v) => *v,
+                    _ => unreachable!("only number literals are converted"),
+                });
+                column = column.derived(column.name(), cast(column.data(), &DataType::Float64)?);
+                scalar = repeat(&as_float, 1);
+            }
+        }
+    }
+    if column.dtype() != scalar.data_type() {
+        return Err(type_mismatch(op, column.dtype(), scalar.data_type()));
+    }
+    let mask = apply_comparison(op, &column, Scalar::new(scalar.clone()))?;
+    // Only a NaN literal can add NaNs beyond the column's own.
+    let nan = match nan_mask(&scalar) {
+        Some(_) => Some(BooleanArray::from(vec![true; len])),
+        None => nan_mask(column.data()),
+    };
+    Ok(nan.map_or(mask.clone(), |nan| apply_nan(op, mask, &nan)))
+}
+
+// Which elements of a float array are NaN (null elements are not), or
+// `None` for other types and for float arrays without any NaN.
+fn nan_mask(array: &ArrayRef) -> Option<BooleanArray> {
+    let flags: Vec<bool> = match array.data_type() {
+        DataType::Float32 => array
+            .as_primitive::<Float32Type>()
+            .iter()
+            .map(|v| v.is_some_and(f32::is_nan))
+            .collect(),
+        DataType::Float64 => array
+            .as_primitive::<Float64Type>()
+            .iter()
+            .map(|v| v.is_some_and(f64::is_nan))
+            .collect(),
+        _ => return None,
+    };
+    flags.contains(&true).then(|| BooleanArray::from(flags))
+}
+
+// Arrow orders NaN above every number; IEEE says every comparison with NaN
+// is false, except `!=`. Rewrites the values where `nan` is set, keeping
+// the nulls.
+fn apply_nan(op: BinaryOp, mask: BooleanArray, nan: &BooleanArray) -> BooleanArray {
+    let keep = !nan.values();
+    let mut values = mask.values() & &keep;
+    if op == BinaryOp::NotEq {
+        values = &values | nan.values();
+    }
+    BooleanArray::new(values, mask.nulls().cloned())
 }
 
 // The type a literal is converted to, if it is combined with `other`: only
@@ -1062,7 +1222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_int64_comparisons() {
         let df = compare_frame();
         // The null is the last row of `i`.
@@ -1082,26 +1241,22 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_float64_comparisons() {
         assert_eq!(six(col("x"), lit(2.0), &compare_frame()), PATTERN);
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_utf8_comparisons() {
         assert_eq!(six(col("s"), lit("banana"), &compare_frame()), PATTERN);
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_date32_comparisons() {
         let df = compare_frame();
         assert_eq!(six(col("d"), lit_date(1994, 1, 1), &df), PATTERN);
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_comparison_with_a_literal_on_either_side() {
         let df = compare_frame();
         // `2 < i` is `i > 2`.
@@ -1131,7 +1286,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_nulls_give_null() {
         let df = compare_frame();
         // A null on either side gives null; only the last row of `i` is null.
@@ -1148,7 +1302,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_literal_is_converted_to_the_column_type() {
         let df = compare_frame();
         // Int32 column, Int64 literal.
@@ -1175,7 +1328,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_lossy_literal_falls_back_to_float64() {
         let df = compare_frame();
         // 2.5 is not an Int32: the comparison runs in Float64 instead of
@@ -1218,7 +1370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_column_against_column_with_equal_types() {
         let df = compare_frame();
         assert_eq!(
@@ -1247,7 +1398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_column_against_column_with_different_types_is_a_type_mismatch() {
         let df = compare_frame();
         let pairs = [
@@ -1279,7 +1429,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_literal_of_another_kind_is_a_type_mismatch() {
         let df = compare_frame();
         for e in [
@@ -1320,7 +1469,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_nan_against_a_literal_follows_ieee() {
         let df = nan_frame();
         let expected = [
@@ -1357,7 +1505,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_nan_in_column_against_column_follows_ieee() {
         let df = nan_frame();
         let expected = [
@@ -1382,7 +1529,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_comparison_result_names() {
         let df = DataFrame::new(vec![
             Series::from("a", vec![1i64, 2]),
@@ -1418,7 +1564,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: comparison expressions not implemented yet"]
     fn test_comparison_over_an_empty_frame() {
         let empty = DataFrame::new(vec![Series::from("a", Vec::<i32>::new())]).unwrap();
         for e in [
