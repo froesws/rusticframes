@@ -1,27 +1,47 @@
 use arrow::array::*;
 use arrow::csv::ReaderBuilder;
 use arrow::datatypes::*;
+use arrow::record_batch::RecordBatch;
 use rusticframes::{DataFrame, Series};
 use std::fs::File;
 use std::sync::Arc;
 
-fn load_employee_data() -> DataFrame {
-    let schema = Arc::new(Schema::new(vec![
+fn employee_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
         Field::new("employee", DataType::Utf8, true),
         Field::new("salary", DataType::Float64, true),
         Field::new("age", DataType::Int32, true),
         Field::new("position", DataType::Utf8, true),
         Field::new("yield", DataType::Int32, true),
-    ]));
+    ]))
+}
 
-    let file = File::open("data_1M.csv").unwrap();
-    let mut reader = ReaderBuilder::new(schema.clone())
-        .with_header(true)
-        .with_batch_size(100_000)
-        .build(file)
-        .unwrap();
+// Loads the dataset from the CSV given as the first argument (default:
+// `data_1M.csv`), reading *all* record batches. When the file does not
+// exist (data files are git-ignored), a deterministic synthetic dataset
+// with the same schema is generated instead so the example always runs.
+fn load_employee_data() -> DataFrame {
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "data_1M.csv".to_string());
+    let schema = employee_schema();
 
-    let batch = reader.next().unwrap().unwrap();
+    let batch = match File::open(&path) {
+        Ok(file) => {
+            println!("Reading {path}");
+            let reader = ReaderBuilder::new(schema.clone())
+                .with_header(true)
+                .with_batch_size(100_000)
+                .build(file)
+                .unwrap();
+            let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>().unwrap();
+            arrow::compute::concat_batches(&schema, &batches).unwrap()
+        }
+        Err(_) => {
+            println!("{path} not found; generating 1,000,000 synthetic rows");
+            synthetic_batch(&schema, 1_000_000)
+        }
+    };
 
     let columns: Vec<Series> = schema
         .fields()
@@ -31,6 +51,43 @@ fn load_employee_data() -> DataFrame {
         .collect();
 
     DataFrame::new(columns).unwrap()
+}
+
+// Deterministic pseudo-random employee rows (64-bit LCG, fixed seed).
+fn synthetic_batch(schema: &SchemaRef, rows: usize) -> RecordBatch {
+    const POSITIONS: [&str; 6] = [
+        "Analyst", "Engineer", "Manager", "Designer", "Director", "Intern",
+    ];
+    let mut state: u64 = 0x5EED;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    let mut employee = Vec::with_capacity(rows);
+    let mut salary = Vec::with_capacity(rows);
+    let mut age = Vec::with_capacity(rows);
+    let mut position = Vec::with_capacity(rows);
+    let mut yld = Vec::with_capacity(rows);
+    for i in 0..rows {
+        employee.push(format!("Employee {i:07}"));
+        salary.push((150_000 + next() % 4_850_000) as f64 / 100.0);
+        age.push(18 + (next() % 50) as i32);
+        position.push(POSITIONS[(next() % POSITIONS.len() as u64) as usize]);
+        yld.push((next() % 10_000) as i32);
+    }
+    RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(StringArray::from(employee)),
+            Arc::new(Float64Array::from(salary)),
+            Arc::new(Int32Array::from(age)),
+            Arc::new(StringArray::from(position)),
+            Arc::new(Int32Array::from(yld)),
+        ],
+    )
+    .unwrap()
 }
 
 fn make_int_mask(series: &Series, pred: fn(i32) -> bool) -> Series {
