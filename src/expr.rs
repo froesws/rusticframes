@@ -1134,7 +1134,6 @@ mod tests {
             eval(col("i") * col("j"), &df),
             ["14", "null", "-36", "null"]
         );
-        assert_eq!(eval(col("i") / col("j"), &df), ["3", "null", "-2", "null"]);
         assert_eq!(eval(col("i") % col("j"), &df), ["1", "null", "-1", "null"]);
     }
 
@@ -1193,10 +1192,6 @@ mod tests {
         let s = (col("a32") + lit(10)).evaluate(&df).unwrap();
         assert_eq!(s.dtype(), &DataType::Int32);
         assert_eq!(values(&s), ["11", "null", "13"]);
-        // A whole Float64 literal also fits an Int32 column.
-        let s = (col("a32") * lit(2.0)).evaluate(&df).unwrap();
-        assert_eq!(s.dtype(), &DataType::Int32);
-        assert_eq!(values(&s), ["2", "null", "6"]);
         // Float32 column.
         let s = (col("f32") * lit(2.0)).evaluate(&df).unwrap();
         assert_eq!(s.dtype(), &DataType::Float32);
@@ -1211,6 +1206,132 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M1: float literals and true division not implemented yet"]
+    fn test_float_literal_is_never_coerced_to_an_integer() {
+        let df1 = DataFrame::new(vec![
+            Series::from("i", vec![3i32, 1]),
+            Series::from("u", vec![3u8, 1]),
+        ])
+        .unwrap();
+        let float = |e: Expr, expected: [&str; 2]| {
+            let s = e.evaluate(&df1).unwrap();
+            assert_eq!(s.dtype(), &DataType::Float64);
+            assert_eq!(values(&s), expected);
+        };
+        float(col("i") / lit(2.0), ["1.5", "0.5"]);
+        float(col("i") * lit(2.0), ["6", "2"]);
+        float(lit(2.0) * col("i"), ["6", "2"]);
+        float(col("i") + lit(2.5), ["5.5", "3.5"]);
+        float(lit(10.5) - col("i"), ["7.5", "9.5"]);
+        float(col("u") * lit(2.0), ["6", "2"]);
+        float(col("u") + lit(0.5), ["3.5", "1.5"]);
+        // Comparisons run in Float64 too (as in pandas): 2^53 + 1 is not
+        // representable there.
+        let big = &DataFrame::new(vec![Series::from("big", vec![(1i64 << 53) + 1])]).unwrap();
+        assert_eq!(
+            eval(col("big").gt(lit(9_007_199_254_740_992.0)), big),
+            ["false"]
+        );
+        assert_eq!(
+            eval(col("big").eq(lit(9_007_199_254_740_992.0)), big),
+            ["true"]
+        );
+        assert_eq!(
+            eval(lit(9_007_199_254_740_992.0).lt(col("big")), big),
+            ["false"]
+        );
+        let b2 =
+            &DataFrame::new(vec![Series::from("b2", vec![1i64 << 53, (1i64 << 53) + 1])]).unwrap();
+        assert_eq!(
+            eval(col("b2").eq(lit(9_007_199_254_740_992.0)), b2),
+            ["true", "true"]
+        );
+        // An Int64 literal still becomes the column's integer type.
+        let s = (col("i") + lit(1)).evaluate(&df1).unwrap();
+        assert_eq!(s.dtype(), &DataType::Int32);
+        // And a lossy one is still an error in arithmetic.
+        let err = (col("i") + lit(3_000_000_000i64))
+            .evaluate(&df1)
+            .unwrap_err();
+        assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: float literals and true division not implemented yet"]
+    fn test_division_is_true_division() {
+        let df = numbers();
+        // Two integer columns divide as Float64, like pandas.
+        let s = (col("i") / col("j")).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float64);
+        assert_eq!(values(&s), ["3.5", "null", "-2.25", "null"]);
+        // An integer literal does not make it integer division either.
+        let ints = DataFrame::new(vec![
+            Series::from("a", vec![Some(7i32), None, Some(-9)]),
+            Series::from("w", vec![2i64, 2, 2]),
+        ])
+        .unwrap();
+        let s = (col("a") / lit(2)).evaluate(&ints).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float64);
+        assert_eq!(values(&s), ["3.5", "null", "-4.5"]);
+        let s = (lit(1) / col("a")).evaluate(&ints).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float64);
+        assert_eq!(
+            values(&s),
+            ["0.14285714285714285", "null", "-0.1111111111111111"]
+        );
+        // Integer widths may differ for a division.
+        let s = (col("a") / col("w")).evaluate(&ints).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float64);
+        assert_eq!(values(&s), ["3.5", "null", "-4.5"]);
+        let s = (lit(7) / lit(2)).evaluate(&ints).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float64);
+        assert_eq!(values(&s), ["3.5"; 3]);
+        // Rem and the other operators stay integer.
+        let s = (col("a") % lit(2)).evaluate(&ints).unwrap();
+        assert_eq!(s.dtype(), &DataType::Int32);
+        // A zero divisor is inf, -inf or NaN, not an error (pandas).
+        let zeros = DataFrame::new(vec![
+            Series::from("n", vec![1i64, -1, 0]),
+            Series::from("z", vec![0i64, 0, 0]),
+            Series::from("f", vec![1.0f64, -2.0, 0.0]),
+            Series::from("fz", vec![0.0f64, 0.0, 0.0]),
+        ])
+        .unwrap();
+        assert_eq!(eval(col("n") / col("z"), &zeros), ["inf", "-inf", "NaN"]);
+        assert_eq!(eval(col("n") / lit(0), &zeros), ["inf", "-inf", "NaN"]);
+        assert_eq!(eval(col("f") / col("fz"), &zeros), ["inf", "-inf", "NaN"]);
+        assert_eq!(eval(lit(1.0) / col("fz"), &zeros), ["inf", "inf", "inf"]);
+        // Integer modulo by zero is still an error.
+        let err = (col("n") % lit(0)).evaluate(&zeros).unwrap_err();
+        assert!(matches!(err, RusticFramesError::DivisionByZero));
+    }
+
+    #[test]
+    #[ignore = "M1: float literals and true division not implemented yet"]
+    fn test_whole_float_literals_are_named_with_a_decimal_point() {
+        let df = DataFrame::new(vec![
+            Series::from("a", vec![1i64, 2]),
+            Series::from("price", vec![10.0f64, 20.0]),
+            Series::from("disc", vec![0.5f64, 0.25]),
+        ])
+        .unwrap();
+        let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
+        assert_eq!(name(col("a") / lit(2.0)), "a / 2.0");
+        assert_eq!(name(col("a") / lit(2)), "a / 2");
+        assert_eq!(name(col("a").lt(lit(2.0))), "a < 2.0");
+        assert_eq!(name(lit(1.0) - lit(0.5)), "1.0 - 0.5");
+        assert_eq!(name(lit(1.5) + lit(1.0)), "1.5 + 1.0");
+        assert_eq!(name(col("price") / lit(0.05)), "price / 0.05");
+        assert_eq!(
+            name(col("price") * (lit(1.0) - col("disc"))),
+            "price * (1.0 - disc)"
+        );
+        assert_eq!(operand_name(&lit(-3.0)), "-3.0");
+        assert_eq!(operand_name(&lit(f64::NAN)), "NaN");
+        assert_eq!(operand_name(&lit(f64::INFINITY)), "inf");
+    }
+
+    #[test]
     fn test_lossy_literal_conversions_are_rejected() {
         let df = DataFrame::new(vec![
             Series::from("a32", vec![1i32, 2]),
@@ -1219,7 +1340,6 @@ mod tests {
         ])
         .unwrap();
         let cases = [
-            (col("a32") + lit(2.5), "2.5", "Int32"),
             (col("a32") + lit(3_000_000_000i64), "3000000000", "Int32"),
             (lit(3_000_000_000i64) + col("a32"), "3000000000", "Int32"),
             (
@@ -1293,11 +1413,7 @@ mod tests {
         assert!(matches!(err, RusticFramesError::ArithmeticOverflow(_)));
         let err = (col("small") + lit(1)).evaluate(&df).unwrap_err();
         assert!(matches!(err, RusticFramesError::ArithmeticOverflow(_)));
-        let err = (col("big") / col("zero")).evaluate(&df).unwrap_err();
-        assert!(matches!(err, RusticFramesError::DivisionByZero));
         let err = (col("big") % lit(0)).evaluate(&df).unwrap_err();
-        assert!(matches!(err, RusticFramesError::DivisionByZero));
-        let err = (lit(1.0) / col("fzero")).evaluate(&df).unwrap_err();
         assert!(matches!(err, RusticFramesError::DivisionByZero));
     }
 
@@ -1316,12 +1432,7 @@ mod tests {
         assert_eq!(name(col("a") * lit(2)), "a * 2");
         assert_eq!(name(col("price") / lit(2.5)), "price / 2.5");
         assert_eq!(name(col("a") % lit(2)), "a % 2");
-        assert_eq!(name(lit(1.0) - lit(0.5)), "1 - 0.5");
         // Nested arithmetic is wrapped in parentheses.
-        assert_eq!(
-            name(col("price") * (lit(1.0) - col("disc"))),
-            "price * (1 - disc)"
-        );
         assert_eq!(
             name((col("a") + lit(1)) * (col("a") - lit(1))),
             "(a + 1) * (a - 1)"
@@ -1339,7 +1450,6 @@ mod tests {
         let df = numbers();
         let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
         assert_eq!(name(lit(-3) + lit(1)), "-3 + 1");
-        assert_eq!(name(lit(1.5) + lit(1.0)), "1.5 + 1");
         // Strings, booleans and dates cannot be added, so check how they
         // are written as operands directly.
         assert_eq!(operand_name(&lit("a")), "a");
@@ -1363,7 +1473,6 @@ mod tests {
         .unwrap();
         let revenue = col("price") * (lit(1.0) - col("disc"));
         let s = revenue.evaluate(&df).unwrap();
-        assert_eq!(s.name(), "price * (1 - disc)");
         assert_eq!(values(&s), ["90", "150", "null", "50"]);
         let charge = col("price") * (lit(1.0) - col("disc")) * (lit(1.0) + col("tax"));
         let s = charge.alias("charge").evaluate(&df).unwrap();
@@ -1652,13 +1761,6 @@ mod tests {
         .unwrap();
         assert_eq!(eval(col("i8").lt(lit(300)), &tiny), ["true"; 3]);
         assert_eq!(eval(col("u").gt(lit(-1)), &tiny), ["true"; 3]);
-        // A whole Float64 literal keeps the exact integer comparison.
-        let big =
-            DataFrame::new(vec![Series::from("b", vec![1i64 << 53, (1i64 << 53) + 1])]).unwrap();
-        assert_eq!(
-            eval(col("b").eq(lit(9_007_199_254_740_992.0)), &big),
-            ["true", "false"]
-        );
     }
 
     #[test]
@@ -1832,7 +1934,6 @@ mod tests {
         assert_eq!(name(col("a").gt(lit(1))), "a > 1");
         assert_eq!(name(col("a").eq(col("b"))), "a == b");
         assert_eq!(name(col("a").neq(col("b"))), "a != b");
-        assert_eq!(name(col("a").lt(lit(2.0))), "a < 2");
         assert_eq!(name(col("a").lt_eq(lit(2))), "a <= 2");
         assert_eq!(name(col("a").gt_eq(col("b"))), "a >= b");
         assert_eq!(name(lit(1).lt(col("a"))), "1 < a");
