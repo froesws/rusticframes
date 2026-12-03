@@ -8,7 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).
-- New `rayon` feature: opt-in multithreaded kernels.
+- New `rayon` feature: multithreaded kernels.
+- Runtime CPU dispatch (`simd` feature): aggregation and arithmetic kernels are compiled for SSE2, SSE4.2, AVX2 and AVX-512 and the best supported level is chosen at first use. `simd_level()` reports it; `RUSTICFRAMES_SIMD` caps it.
+
+### Changed
+
+- `simd` and `rayon` are now enabled by default; the `wide` dependency is gone.
+- Aggregations, arithmetic and their parallel versions give bit-identical results across SIMD levels, feature sets and thread counts.
+- `std`/`var` use a two-pass algorithm (mean, then squared deviations), like pandas, instead of Welford.
+- Arithmetic writes results straight into the output buffer (no per-row builder), 4x to 27x faster on 1M rows; aggregations with nulls 2x to 5x faster.
+- A zero divisor in a null row no longer triggers the error-search path.
 
 ### Changed
 

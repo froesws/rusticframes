@@ -19,9 +19,13 @@
 //!
 //! ## Features
 //!
-//! - `simd` (optional, disabled by default): SIMD-accelerated `add`,
-//!   `subtract`, `multiply`, and `divide` for null-free `Float64` columns.
-//!   Enable with `features = ["simd"]`.
+//! Both features are enabled by default:
+//!
+//! - `simd`: runtime CPU dispatch of the aggregation and arithmetic kernels
+//!   to SSE2, SSE4.2, AVX2 or AVX-512 copies (see [`simd_level`]).
+//! - `rayon`: multithreaded kernels for long columns.
+//!
+//! Results are bit-for-bit identical with any combination of features.
 //!
 //! MIT License
 //!

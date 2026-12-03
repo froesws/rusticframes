@@ -9,15 +9,23 @@ rusticframes = { path = "." }
 
 ## Features
 
-All features are optional; the default build enables none of them.
+Both features are enabled by default.
 
 | Feature | Description |
 |---|---|
-| `simd` | SIMD-accelerated arithmetic: `add`/`subtract`/`multiply`/`divide` for `Float32` and `Float64` (including columns with nulls), plus `add`/`subtract` on null-free `Int32` and `Int64` columns (via the `wide` crate). Also accelerates `sum`/`min`/`max`/`std`/`var` on null-free `Float64` columns. Everything else uses the scalar fallback. |
-| `rayon` | Multithreaded kernels (via the `rayon` crate): aggregations, group-by aggregations, join left-side scans, sorting, and numeric key extraction, for inputs above 65 536 elements (or 1024 groups). Smaller inputs use the sequential paths. |
+| `simd` | Runtime CPU dispatch: `sum`/`mean`/`min`/`max`/`std`/`var` and `add`/`subtract`/`multiply`/`divide`/`modulo` run in kernels compiled for SSE2, SSE4.2, AVX2 and AVX-512, and the best one the CPU supports is picked at first use. No extra dependency. |
+| `rayon` | Multithreaded kernels (via the `rayon` crate): aggregations, arithmetic, group-by aggregations, join left-side scans, sorting, and numeric key extraction, for inputs above 65 536 elements (or 1024 groups). Smaller inputs use the sequential paths. |
+
+Results are bit-for-bit identical with any combination of features, any
+SIMD level and any number of threads. `rusticframes::simd_level()` reports
+the level in use; the `RUSTICFRAMES_SIMD` environment variable (`sse2`,
+`sse4.2`, `avx2`, `avx512`) caps it, e.g. to compare levels in benchmarks.
+Binaries built for generic x86-64 still use AVX2/AVX-512 when available, so
+`-C target-cpu=native` is not needed.
 
 ```toml
-rusticframes = { path = ".", features = ["simd"] }
+# Minimal build: baseline SSE2 kernels, single-threaded.
+rusticframes = { path = ".", default-features = false }
 ```
 
 ## Quick Start
@@ -411,14 +419,14 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 **Core design decisions:**
 
-- **Single-key joins and group-by.** Both use a dual-HashMap strategy: numeric keys are converted to total-order `u64` keys without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Group results are emitted in deterministic key order. Multi-key operations are not yet supported.
+- **Single-key joins and group-by.** Both use a dual-HashMap strategy: numeric keys are converted to exact, ordered 128-bit keys without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Group results are emitted in deterministic key order. Multi-key operations are not yet supported.
 
-- **Numeric keys unify in the `f64` domain.** Integers, floats, dates, timestamps, and booleans share one key domain: `Int32 1 == Int64 1 == Float64 1.0 == true`. Negative zero is normalized, NaN matches NaN, and values above 2^53 lose precision when converted.
+- **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized and NaN matches NaN. Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
 
-- **All aggregations return `Float64`.** This simplifies the API (single output type) but loses precision for `i64` values above 2^53.
+- **Aggregation output types.** `sum`/`mean`/`std`/`var` return `f64` (integer sums are computed exactly, then converted). Group-by `min`/`max` keep the column's type and return null for empty groups.
 
-- **Optional SIMD arithmetic.** With the `simd` feature enabled, element-wise `add`/`subtract`/`multiply`/`divide` on `Float32` (8-lane) and `Float64` (4-lane) columns — with or without nulls — plus `add`/`subtract` on null-free `Int32` (8-lane) and `Int64` (4-lane) columns, use a SIMD path (via the `wide` crate); everything else uses the scalar fallback. The feature is disabled by default.
+- **Runtime-dispatched SIMD kernels.** Each kernel is plain, auto-vectorized Rust compiled once per x86-64 level (SSE2, SSE4.2, AVX2, AVX-512) and selected at runtime. Reductions keep 16 independent accumulators fed in a fixed order and combine fixed 16 384-row blocks in order, so wider vectors and more threads change speed, never results. Columns with nulls are processed 64 rows per validity word, without per-row branches.
 
-- **Optional parallel kernels.** With the `rayon` feature enabled, aggregations, group-by aggregations, join left-side scans, sorting, and numeric key extraction run multithreaded above a size threshold (65 536 elements, or 1024 groups). Results keep the deterministic output order of the sequential paths. The feature is disabled by default.
+- **Parallel kernels.** With the `rayon` feature, aggregations, arithmetic, group-by aggregations, join left-side scans, sorting, and numeric key extraction run multithreaded above a size threshold (65 536 elements, or 1024 groups).
 
 - **Row selection via Arrow kernels.** Filter, sort, shuffle, join, and null-handling rebuild columns through `arrow::compute::take`/`filter`/`zip`, so every Arrow type the kernels support works without per-type match arms.
