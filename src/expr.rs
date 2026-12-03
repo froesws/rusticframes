@@ -2028,6 +2028,83 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M1: signed zero in comparisons not implemented yet"]
+    fn test_signed_zero_is_equal_to_zero() {
+        // IEEE and pandas: -0.0 == 0.0, and neither is below the other.
+        // ==, !=, <, <=, >, >=
+        let zero = [
+            "true,true",
+            "false,false",
+            "false,false",
+            "true,true",
+            "false,false",
+            "true,true",
+        ];
+        let df = DataFrame::new(vec![
+            Series::from("f", vec![-0.0f64, 0.0]),
+            Series::from("g", vec![0.0f64, -0.0]),
+            Series::from("f32", vec![-0.0f32, 0.0]),
+            Series::from("g32", vec![0.0f32, -0.0]),
+        ])
+        .unwrap();
+        // Column against a literal, either sign, either side.
+        for (column, literal, flipped) in [
+            (col("f"), lit(0.0), lit(0.0)),
+            (col("f"), lit(-0.0), lit(-0.0)),
+            (col("g"), lit(0.0), lit(-0.0)),
+            (col("f32"), lit(0.0), lit(-0.0)),
+            (col("g32"), lit(-0.0), lit(0.0)),
+        ] {
+            assert_eq!(six(column.clone(), literal, &df), zero);
+            assert_eq!(six(flipped, column, &df), zero);
+        }
+        // Column against column.
+        assert_eq!(six(col("f"), col("g"), &df), zero);
+        assert_eq!(six(col("g"), col("f"), &df), zero);
+        assert_eq!(six(col("f32"), col("g32"), &df), zero);
+        assert_eq!(six(col("f"), col("f"), &df), zero);
+    }
+
+    #[test]
+    #[ignore = "M1: signed zero in comparisons not implemented yet"]
+    fn test_signed_zero_leaves_other_values_alone() {
+        let nan = f64::NAN;
+        let df = DataFrame::new(vec![
+            Series::from(
+                "f",
+                vec![Some(-0.0f64), Some(nan), None, Some(-1.0), Some(1.0)],
+            ),
+            Series::from(
+                "g",
+                vec![Some(0.0f64), Some(0.0), Some(0.0), Some(0.0), None],
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            six(col("f"), lit(0.0), &df),
+            [
+                "true,false,null,false,false",
+                "false,true,null,true,true",
+                "false,false,null,true,false",
+                "true,false,null,true,false",
+                "false,false,null,false,true",
+                "true,false,null,false,true",
+            ]
+        );
+        assert_eq!(
+            six(col("f"), col("g"), &df),
+            [
+                "true,false,null,false,null",
+                "false,true,null,true,null",
+                "false,false,null,true,null",
+                "true,false,null,true,null",
+                "false,false,null,false,null",
+                "true,false,null,false,null",
+            ]
+        );
+    }
+
+    #[test]
     fn test_comparison_result_names() {
         let df = DataFrame::new(vec![
             Series::from("a", vec![1i64, 2]),
