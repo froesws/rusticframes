@@ -73,14 +73,13 @@ fn reduce_f64(mut acc: [f64; LANES]) -> f64 {
 // checks) is what lets the compiler turn the inner loop into vector code.
 #[inline(always)]
 fn for_each_lane<T: Copy>(v: &[T], mut step: impl FnMut(usize, T)) {
-    let mut chunks = v.chunks_exact(LANES);
-    for chunk in &mut chunks {
-        let chunk: &[T; LANES] = chunk.try_into().expect("exact chunk");
+    let (chunks, rest) = v.as_chunks::<LANES>();
+    for chunk in chunks {
         for (j, &x) in chunk.iter().enumerate() {
             step(j, x);
         }
     }
-    for (j, &x) in chunks.remainder().iter().enumerate() {
+    for (j, &x) in rest.iter().enumerate() {
         step(j, x);
     }
 }
@@ -90,9 +89,8 @@ fn for_each_lane<T: Copy>(v: &[T], mut step: impl FnMut(usize, T)) {
 // against constant bit masks.
 #[inline(always)]
 fn for_each_lane_masked<T: Copy>(v: &[T], valid: &[u64], mut step: impl FnMut(usize, T, bool)) {
-    let mut chunks = v.chunks_exact(64);
-    for (chunk, &bits) in (&mut chunks).zip(valid) {
-        let chunk: &[T; 64] = chunk.try_into().expect("exact chunk");
+    let (chunks, rest) = v.as_chunks::<64>();
+    for (chunk, &bits) in chunks.iter().zip(valid) {
         for k in 0..64 / LANES {
             for j in 0..LANES {
                 let r = k * LANES + j;
@@ -100,7 +98,6 @@ fn for_each_lane_masked<T: Copy>(v: &[T], valid: &[u64], mut step: impl FnMut(us
             }
         }
     }
-    let rest = chunks.remainder();
     let bits = valid.get(v.len() / 64).copied().unwrap_or(0);
     for (r, &x) in rest.iter().enumerate() {
         step(r % LANES, x, bits & (1u64 << r) != 0);

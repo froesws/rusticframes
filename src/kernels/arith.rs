@@ -156,10 +156,9 @@ fn mul_i64(a: &[i64], b: &[i64], out: &mut [MaybeUninit<i64>]) -> u8 {
 // validity word with constant shifts, which vectorizes to compares + movmsk.
 #[inline(always)]
 fn valid_zero<T: ArrowNativeTypeOp>(y: &[T], valid: &[u64]) -> bool {
-    let mut chunks = y.chunks_exact(64);
+    let (chunks, rest) = y.as_chunks::<64>();
     let mut hits = 0u64;
-    for (chunk, &bits) in (&mut chunks).zip(valid) {
-        let chunk: &[T; 64] = chunk.try_into().expect("exact chunk");
+    for (chunk, &bits) in chunks.iter().zip(valid) {
         let mut zeros = 0u64;
         for (r, &v) in chunk.iter().enumerate() {
             zeros |= u64::from(v.is_zero()) << r;
@@ -167,7 +166,7 @@ fn valid_zero<T: ArrowNativeTypeOp>(y: &[T], valid: &[u64]) -> bool {
         hits |= zeros & bits;
     }
     let bits = valid.get(y.len() / 64).copied().unwrap_or(0);
-    for (r, &v) in chunks.remainder().iter().enumerate() {
+    for (r, &v) in rest.iter().enumerate() {
         hits |= (u64::from(v.is_zero()) << r) & bits;
     }
     hits != 0
