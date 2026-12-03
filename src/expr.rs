@@ -457,6 +457,23 @@ impl Expr {
     /// let below = col("qty").lt(lit(10.5)).evaluate(&df).unwrap();
     /// assert_eq!(below.value_at(0).unwrap(), "true");
     /// ```
+    ///
+    /// Conditions combine with `&`, `|` and `!` (null logic as in SQL), and
+    /// `between`, `is_in`, `is_null` and `starts_with` build masks too:
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("mode", vec!["MAIL", "SHIP", "AIR", "MAIL"]),
+    ///     Series::from("disc", vec![0.04, 0.06, 0.06, 0.09]),
+    /// ])
+    /// .unwrap();
+    /// let keep = col("mode").is_in(["MAIL", "SHIP"]) & col("disc").between(lit(0.05), lit(0.07));
+    /// let mask = keep.evaluate(&df).unwrap();
+    /// assert_eq!(mask.name(), "mode in ('MAIL', 'SHIP') & ((disc >= 0.05) & (disc <= 0.07))");
+    /// assert_eq!(df.filter_by_mask(&mask).unwrap().shape().0, 1);
+    /// ```
     pub fn evaluate(&self, df: &DataFrame) -> Result<Series, RusticFramesError> {
         match self {
             Expr::Column(name) => Ok(df.select(name)?.clone()),
@@ -727,19 +744,24 @@ fn evaluate_logic(
     right: &Expr,
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: logic and membership expressions ({left:?} {} {right:?} over {} rows)",
+    let (l, r) = (left.evaluate(df)?, right.evaluate(df)?);
+    let result = match op {
+        BinaryOp::And => l.and(&r),
+        BinaryOp::Or => l.or(&r),
+        _ => unreachable!("only logical operators reach here"),
+    }?;
+    let name = format!(
+        "{} {} {}",
+        operand_name(left),
         op.symbol(),
-        df.shape().0
-    )
+        operand_name(right)
+    );
+    Ok(result.derived(name, result.data().clone()))
 }
 
 // Evaluates `!inner`.
 fn evaluate_not(inner: &Expr, df: &DataFrame) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: logic and membership expressions (!{inner:?} over {} rows)",
-        df.shape().0
-    )
+    inner.evaluate(df)?.not()
 }
 
 // Evaluates `inner in values`.
@@ -748,18 +770,83 @@ fn evaluate_is_in(
     values: &[Literal],
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: logic and membership expressions ({inner:?} in {values:?} over {} rows)",
-        df.shape().0
-    )
+    let s = inner.evaluate(df)?;
+    if values.is_empty() {
+        let none = BooleanArray::from(vec![false; s.len()]);
+        return Ok(Series::new(s.name(), Arc::new(none)));
+    }
+    s.is_in(&literal_list(values)?)
+}
+
+// The literals of an `is_in` list as one series: one kind, except that
+// Int64 and Float64 mix into Float64.
+fn literal_list(values: &[Literal]) -> Result<Series, RusticFramesError> {
+    let mixed = || {
+        RusticFramesError::TypeMismatch(
+            "is_in values must be of one kind (Int64 and Float64 may be mixed)".to_string(),
+        )
+    };
+    let data: ArrayRef = match &values[0] {
+        Literal::Int64(_) | Literal::Float64(_) => {
+            if values.iter().all(|v| matches!(v, Literal::Int64(_))) {
+                let ints = values.iter().map(|v| match v {
+                    Literal::Int64(i) => *i,
+                    _ => unreachable!(),
+                });
+                Arc::new(Int64Array::from_iter_values(ints))
+            } else {
+                let mut floats = Vec::with_capacity(values.len());
+                for v in values {
+                    floats.push(match v {
+                        Literal::Float64(f) => *f,
+                        Literal::Int64(_) => {
+                            let one = literal_series(v, Some(&DataType::Float64), 1)?;
+                            one.data().as_primitive::<Float64Type>().value(0)
+                        }
+                        _ => return Err(mixed()),
+                    });
+                }
+                Arc::new(Float64Array::from(floats))
+            }
+        }
+        Literal::Utf8(_) => {
+            let strings: Option<Vec<&str>> = values
+                .iter()
+                .map(|v| match v {
+                    Literal::Utf8(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            Arc::new(StringArray::from_iter_values(strings.ok_or_else(mixed)?))
+        }
+        Literal::Boolean(_) => {
+            let bools: Option<Vec<bool>> = values
+                .iter()
+                .map(|v| match v {
+                    Literal::Boolean(b) => Some(*b),
+                    _ => None,
+                })
+                .collect();
+            Arc::new(BooleanArray::from(bools.ok_or_else(mixed)?))
+        }
+        Literal::Date32(_) => {
+            let dates: Option<Vec<i32>> = values
+                .iter()
+                .map(|v| match v {
+                    Literal::Date32(d) => Some(*d),
+                    _ => None,
+                })
+                .collect();
+            Arc::new(Date32Array::from(dates.ok_or_else(mixed)?))
+        }
+    };
+    Ok(Series::new("values", data))
 }
 
 // Evaluates `inner is null` (or `is not null` if `null` is false).
 fn evaluate_null(inner: &Expr, null: bool, df: &DataFrame) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: logic and membership expressions ({inner:?} is null: {null}, over {} rows)",
-        df.shape().0
-    )
+    let s = inner.evaluate(df)?;
+    if null { s.is_null() } else { s.is_not_null() }
 }
 
 // Evaluates `inner starts with prefix`.
@@ -768,10 +855,17 @@ fn evaluate_starts_with(
     prefix: &str,
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
-    todo!(
-        "M1: logic and membership expressions ({inner:?} starts with {prefix:?} over {} rows)",
-        df.shape().0
-    )
+    let s = inner.evaluate(df)?;
+    if s.dtype() != &DataType::Utf8 {
+        return Err(RusticFramesError::TypeMismatch(format!(
+            "starts_with needs strings, but '{}' is {}",
+            s.name(),
+            s.dtype()
+        )));
+    }
+    let prefix = Scalar::new(StringArray::from(vec![prefix]));
+    let mask = arrow::compute::kernels::comparison::starts_with(s.data(), &prefix)?;
+    Ok(Series::new(s.name(), Arc::new(mask)))
 }
 
 // The type a literal is converted to, if it is combined with `other`: only
@@ -1914,7 +2008,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_kleene_truth_tables() {
         let df = logic_frame();
         assert_eq!(
@@ -1941,7 +2034,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_logic_operators_evaluate_like_the_methods() {
         let df = logic_frame();
         assert_eq!(
@@ -1962,7 +2054,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_logic_with_literals_and_comparisons() {
         let df = logic_frame();
         assert_eq!(eval(col("p") & lit(true), &df), eval(col("p"), &df));
@@ -1983,7 +2074,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_logic_result_names() {
         let df = logic_frame();
         let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
@@ -2001,7 +2091,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_logic_needs_boolean_operands() {
         let df = logic_frame();
         for e in [
@@ -2021,7 +2110,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_between_is_inclusive() {
         let df = DataFrame::new(vec![
             Series::from(
@@ -2063,7 +2151,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_with_strings() {
         let df = set_frame();
         let s = col("s").is_in(["MAIL", "SHIP"]).evaluate(&df).unwrap();
@@ -2079,7 +2166,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_with_numbers() {
         let df = set_frame();
         let s = col("a32").is_in([2, 3, 9]).evaluate(&df).unwrap();
@@ -2106,7 +2192,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_with_mixed_integers_and_floats() {
         let df = set_frame();
         let s = col("x")
@@ -2131,7 +2216,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_with_booleans_and_dates() {
         let df = set_frame();
         assert_eq!(
@@ -2148,7 +2232,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_with_an_empty_list() {
         let df = set_frame();
         for e in [col("s"), col("a32"), col("d"), col("x")] {
@@ -2167,7 +2250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_in_type_errors() {
         let df = set_frame();
         let cases = [
@@ -2190,7 +2272,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_is_null_and_is_not_null() {
         let df = set_frame();
         let s = col("a32").is_null().evaluate(&df).unwrap();
@@ -2216,7 +2297,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_starts_with() {
         let df = DataFrame::new(vec![
             Series::from(
@@ -2256,7 +2336,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_tpch_style_predicate_end_to_end() {
         let date = |y, m, d| Some(days(y, m, d));
         let df = DataFrame::new(vec![
@@ -2322,7 +2401,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: logic and membership expressions not implemented yet"]
     fn test_logic_over_an_empty_frame() {
         let empty = DataFrame::new(vec![
             Series::from("a", Vec::<i32>::new()),
