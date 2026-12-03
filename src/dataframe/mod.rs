@@ -341,6 +341,25 @@ impl DataFrame {
     }
 }
 
+// Writes a horizontal table border such as `┌──┬──┐`, with a junction
+// between columns so it lines up with the `│` separators of the rows.
+fn write_border(
+    f: &mut fmt::Formatter<'_>,
+    col_widths: &[usize],
+    left: &str,
+    mid: &str,
+    right: &str,
+) -> fmt::Result {
+    write!(f, "{left}")?;
+    for (i, width) in col_widths.iter().enumerate() {
+        if i > 0 {
+            write!(f, "{mid}")?;
+        }
+        write!(f, "─{:─<width$}─", "")?;
+    }
+    writeln!(f, "{right}")
+}
+
 impl fmt::Display for DataFrame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const HEAD: usize = 5;
@@ -365,18 +384,18 @@ impl fmt::Display for DataFrame {
             .map(|series| series.values_to_strings(&rows_to_display))
             .collect();
 
-        let mut col_widths: Vec<usize> = self.columns.iter().map(|s| s.name().len()).collect();
+        let mut col_widths: Vec<usize> = self
+            .columns
+            .iter()
+            .map(|s| s.name().chars().count())
+            .collect();
         for (i, col_cells) in cells.iter().enumerate() {
-            if let Some(max) = col_cells.iter().map(String::len).max() {
+            if let Some(max) = col_cells.iter().map(|c| c.chars().count()).max() {
                 col_widths[i] = col_widths[i].max(max);
             }
         }
 
-        write!(f, "┌")?;
-        for width in &col_widths {
-            write!(f, "─{:-<width$}─", "")?;
-        }
-        writeln!(f, "┐")?;
+        write_border(f, &col_widths, "┌", "┬", "┐")?;
 
         write!(f, "│")?;
         for (i, series) in self.columns.iter().enumerate() {
@@ -384,11 +403,7 @@ impl fmt::Display for DataFrame {
         }
         writeln!(f)?;
 
-        write!(f, "├")?;
-        for width in &col_widths {
-            write!(f, "─{:-<width$}─", "")?;
-        }
-        writeln!(f, "┤")?;
+        write_border(f, &col_widths, "├", "┼", "┤")?;
 
         let write_row = |f: &mut fmt::Formatter<'_>, row_idx: usize| -> fmt::Result {
             write!(f, "│")?;
@@ -421,11 +436,7 @@ impl fmt::Display for DataFrame {
             }
         }
 
-        write!(f, "└")?;
-        for width in &col_widths {
-            write!(f, "─{:-<width$}─", "")?;
-        }
-        writeln!(f, "┘")?;
+        write_border(f, &col_widths, "└", "┴", "┘")?;
 
         write!(f, "Shape: ({}, {})", n_rows, n_cols)?;
 

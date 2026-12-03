@@ -2368,6 +2368,28 @@ fn test_groupby_numeric_key_order_is_numeric() {
 }
 
 #[test]
+fn test_display_aligns_non_ascii_and_uses_box_borders() {
+    let df = DataFrame::new(vec![
+        Series::from("nome", vec!["José", "Ana"]),
+        Series::from("cidade", vec!["São Paulo", "Rio"]),
+    ])
+    .unwrap();
+    let out = format!("{df}");
+    assert!(
+        !out.contains('-'),
+        "ASCII '-' fill mixed into borders:\n{out}"
+    );
+    let widths: Vec<usize> = out
+        .lines()
+        .filter(|l| l.starts_with('│') || l.starts_with('┌') || l.starts_with('└'))
+        .map(|l| l.chars().count())
+        .collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "{out}");
+    // Width follows characters, not bytes: "São Paulo" is 9 chars.
+    assert!(out.contains("│ São Paulo │"), "{out}");
+}
+
+#[test]
 fn test_display_timestamp_with_timezone() {
     use arrow::array::TimestampSecondArray;
     let s = Series::new(

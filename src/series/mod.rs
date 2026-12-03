@@ -929,15 +929,15 @@ impl std::fmt::Display for Series {
 
         let data_width = values_to_display
             .iter()
-            .map(|s| s.len())
+            .map(|s| s.chars().count())
             .max()
             .unwrap_or(0)
-            .max(self.name().len());
+            .max(self.name().chars().count());
 
         // Box-drawing Unicode characters produce a bordered table.
-        writeln!(f, "┌─{:-<index_width$}─┬─{:-<data_width$}─┐", "", "")?;
+        writeln!(f, "┌─{:─<index_width$}─┬─{:─<data_width$}─┐", "", "")?;
         writeln!(f, "│ {:>index_width$} │ {:^data_width$} │", "", self.name())?;
-        writeln!(f, "├─{:-<index_width$}─┼─{:-<data_width$}─┤", "", "")?;
+        writeln!(f, "├─{:─<index_width$}─┼─{:─<data_width$}─┤", "", "")?;
 
         if len > HEAD + TAIL {
             for (i, item) in values_to_display.iter().enumerate().take(HEAD) {
@@ -960,7 +960,7 @@ impl std::fmt::Display for Series {
             }
         }
 
-        writeln!(f, "└─{:-<index_width$}─┴─{:-<data_width$}─┘", "", "")?;
+        writeln!(f, "└─{:─<index_width$}─┴─{:─<data_width$}─┘", "", "")?;
         write!(f, "DataType: {:?}", self.dtype())?;
 
         Ok(())
