@@ -2163,6 +2163,42 @@ fn test_groupby_timestamp_ns_100ns_apart_are_distinct_groups() {
 }
 
 #[test]
+fn test_join_rejects_mixed_temporal_units() {
+    use arrow::datatypes::TimeUnit;
+    let left = DataFrame::new(vec![Series::from_date32("k", vec![19701])]).unwrap();
+    let right = DataFrame::new(vec![
+        ts_series("k", TimeUnit::Second, vec![19701]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    for res in [
+        left.join_inner(&right, "k", "k"),
+        left.join_left(&right, "k", "k"),
+        left.join_outer(&right, "k", "k"),
+    ] {
+        assert!(matches!(res, Err(RusticFramesError::TypeMismatch(_))));
+    }
+
+    let ms = DataFrame::new(vec![ts_series("k", TimeUnit::Millisecond, vec![1])]).unwrap();
+    let s = DataFrame::new(vec![ts_series("k", TimeUnit::Second, vec![1])]).unwrap();
+    assert!(ms.join_inner(&s, "k", "k").is_err());
+}
+
+#[test]
+fn test_join_rejects_bool_with_int() {
+    let left = DataFrame::new(vec![Series::from("k", vec![true, false])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 0]),
+        Series::from("v", vec![1i32, 2]),
+    ])
+    .unwrap();
+    assert!(matches!(
+        left.join_inner(&right, "k", "k"),
+        Err(RusticFramesError::TypeMismatch(_))
+    ));
+}
+
+#[test]
 fn test_groupby_numeric_key_order_is_numeric() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![2.5f64, -1.0, 10.0, 0.0, -0.5]),

@@ -3,11 +3,15 @@
 //! Supports inner, left, and outer joins on a single key column per side.
 //! Colliding column names are automatically renamed with a `_right` suffix.
 //!
-//! Both key columns must be strings or both must be numeric; mixing the two
-//! returns a [`RusticFramesError::TypeMismatch`]. Numeric keys are compared
-//! by exact value (see `utils::numeric_keys`), so `Int32 1`, `Int64 1`,
-//! and `Float64 1.0` match each other; NaN matches NaN and integers never
-//! lose precision (IDs above 2^53 stay distinct).
+//! Both key columns must belong to the same key domain: strings, numbers
+//! (any integer or float width), booleans, or one exact temporal type
+//! (`Date32`, `Date64`, or `Timestamp` with the same unit; the timezone is
+//! ignored since timestamps are stored in UTC). Any other combination
+//! returns a [`RusticFramesError::TypeMismatch`]; cast one side first.
+//!
+//! Numeric keys compare by exact value (see `utils::numeric_keys`):
+//! `Int32 1`, `Int64 1`, and `Float64 1.0` match each other, NaN matches
+//! NaN, and integers never lose precision (IDs above 2^53 stay distinct).
 //!
 //! # Examples
 //!
@@ -29,7 +33,8 @@
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
 use crate::utils::{
-    NumKey, indices_to_u32_with_sentinel, numeric_keys, opt_indices_to_u32, take_rows,
+    KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, numeric_keys, opt_indices_to_u32,
+    take_rows,
 };
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
@@ -394,13 +399,14 @@ fn join_impl(
     let right_col = right.select(right_on)?;
     let left_col = left.select(left_on)?;
 
-    // Keys must belong to the same domain: both strings or both numeric.
-    // Mixing Utf8 with numeric keys used to produce a silently empty join.
-    let left_is_str = left_col.dtype() == &DataType::Utf8;
-    let right_is_str = right_col.dtype() == &DataType::Utf8;
-    if left_is_str != right_is_str {
+    // Keys must belong to the same domain. Mixing e.g. Utf8 with numbers,
+    // or Date32 (days) with Timestamp (raw units), would otherwise produce
+    // empty or silently wrong matches.
+    let left_domain = key_domain(left_col.dtype());
+    let right_domain = key_domain(right_col.dtype());
+    if left_domain == KeyDomain::Unsupported || left_domain != right_domain {
         return Err(RusticFramesError::TypeMismatch(format!(
-            "join keys must both be strings or both be numeric: left {:?} vs right {:?}",
+            "incompatible join keys: left {:?} vs right {:?} (cast one side to a common type first)",
             left_col.dtype(),
             right_col.dtype()
         )));

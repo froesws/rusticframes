@@ -208,6 +208,46 @@ where
     Ok(())
 }
 
+/// The family a key column belongs to. Two join keys must share a domain:
+/// numbers match numbers (any integer or float width), while booleans,
+/// strings and each temporal type/unit only match themselves. Comparing
+/// e.g. `Date32` (days) with `Timestamp(Second)` raw values would silently
+/// match unrelated instants, so such joins are rejected instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyDomain {
+    Str,
+    Number,
+    Bool,
+    Date32,
+    Date64,
+    Timestamp(arrow::datatypes::TimeUnit),
+    Unsupported,
+}
+
+pub(crate) fn key_domain(dtype: &arrow::datatypes::DataType) -> KeyDomain {
+    use arrow::datatypes::DataType;
+    match dtype {
+        DataType::Utf8 => KeyDomain::Str,
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float32
+        | DataType::Float64 => KeyDomain::Number,
+        DataType::Boolean => KeyDomain::Bool,
+        DataType::Date32 => KeyDomain::Date32,
+        DataType::Date64 => KeyDomain::Date64,
+        // Timestamps are stored as UTC instants, so the timezone does not
+        // affect equality; the unit does.
+        DataType::Timestamp(unit, _) => KeyDomain::Timestamp(*unit),
+        _ => KeyDomain::Unsupported,
+    }
+}
+
 /// Extracts a column's values as `Option<NumKey>` keys in one typed pass.
 ///
 /// Used by join and groupby operations so the dtype dispatch and downcast
@@ -341,6 +381,22 @@ mod key_tests {
         assert_eq!(f64_key(f64::NAN), f64_key(-f64::NAN));
         assert!(int_key(i64::MIN.into()) < f64_key(-2.5));
         assert!(int_key(u64::MAX.into()) < f64_key(1.9e19));
+    }
+
+    #[test]
+    fn test_key_domain_rejects_mixed_temporal_units() {
+        use arrow::datatypes::{DataType, TimeUnit};
+        assert_eq!(key_domain(&DataType::Int32), key_domain(&DataType::Float64));
+        assert_ne!(key_domain(&DataType::Date32), key_domain(&DataType::Date64));
+        assert_ne!(
+            key_domain(&DataType::Date32),
+            key_domain(&DataType::Timestamp(TimeUnit::Second, None))
+        );
+        assert_eq!(
+            key_domain(&DataType::Timestamp(TimeUnit::Second, None)),
+            key_domain(&DataType::Timestamp(TimeUnit::Second, Some("UTC".into())))
+        );
+        assert_ne!(key_domain(&DataType::Boolean), key_domain(&DataType::Int8));
     }
 }
 
