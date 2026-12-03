@@ -38,10 +38,12 @@
 //! to the other side's type, so `col("qty") * lit(2)` works on an `Int32`
 //! column. The conversion must be lossless: `3_000_000_000` for an `Int32`
 //! column is a [`RusticFramesError::TypeMismatch`], never a truncation. A
-//! `Float64` literal is never converted to an integer type: next to an
-//! integer column the column is converted to `Float64` and the operation
-//! runs there, so `Int32` `col("qty") * lit(2.0)` is `Float64`. When both
-//! sides are literals, an `Int64` literal combined with a `Float64` literal
+//! `Float64` literal next to a `Float32` column is rounded to the nearest
+//! `f32` (numpy 2's weak scalars) and the operation runs in `Float32`, so
+//! `col("f32") * lit(0.1)` is `Float32`. A `Float64` literal is never
+//! converted to an integer type: next to an integer column the column is
+//! converted to `Float64` and the operation runs there, so `Int32`
+//! `col("qty") * lit(2.0)` is `Float64`. When both sides are literals, an `Int64` literal combined with a `Float64` literal
 //! becomes `Float64`.
 //!
 //! # Comparisons
@@ -56,7 +58,8 @@
 //! arithmetic. When it is not (`300` against an `Int8` column) the
 //! comparison is still correct: it runs in `Float64`, where integers above
 //! 2^53 compare approximately. A `Float64` literal next to an integer
-//! column always runs the comparison in `Float64`, as pandas does. String,
+//! column always runs the comparison in `Float64`, as pandas does, and one
+//! next to a `Float32` column is rounded to `f32` first. String,
 //! boolean and date literals are used as they are.
 //!
 //! NaN follows IEEE and pandas, not Arrow's total order: on float operands
@@ -688,7 +691,10 @@ fn compare_with_literal(
         if column.dtype() != &dtype {
             column = column.derived(column.name(), cast(column.data(), &dtype)?);
         }
-        let converted = cast(&scalar, &dtype).ok().filter(|c| round_trips(value, c));
+        let weak = is_weak_float(value, &dtype);
+        let converted = cast(&scalar, &dtype)
+            .ok()
+            .filter(|c| weak || round_trips(value, c));
         match converted {
             Some(converted) => scalar = converted,
             None => {
@@ -904,6 +910,13 @@ fn coerced_type(value: &Literal, dtype: &DataType) -> Option<DataType> {
     }
 }
 
+// Whether `value` is a float literal next to a `Float32` column: it adopts
+// the column's type by rounding to the nearest `f32`, whatever it loses
+// (numpy 2's weak scalars).
+fn is_weak_float(value: &Literal, dtype: &DataType) -> bool {
+    matches!(value, Literal::Float64(_)) && dtype == &DataType::Float32
+}
+
 // `column` and the literal `value` (repeated to `len`) as two series of one
 // type, following `coerced_type`.
 fn literal_operands(
@@ -958,7 +971,7 @@ fn literal_series(
             };
             // Check the conversion on one value, then convert the column.
             let one = cast(&repeat(value, 1), dtype).map_err(|_| mismatch())?;
-            if !round_trips(value, &one) {
+            if !is_weak_float(value, dtype) && !round_trips(value, &one) {
                 return Err(mismatch());
             }
             cast(&repeat(value, len), dtype)?
@@ -1390,7 +1403,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: float literals with Float32 columns not implemented yet"]
     fn test_float_literal_is_rounded_to_a_float32_column() {
         let df = DataFrame::new(vec![
             Series::from("f", vec![Some(0.1f32), Some(0.5), None]),
