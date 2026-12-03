@@ -1,7 +1,8 @@
 //! Expression-driven column operations: [`DataFrame::with_columns`] and
 //! [`DataFrame::select_exprs`].
 
-use crate::{DataFrame, Expr, RusticFramesError};
+use crate::{DataFrame, Expr, RusticFramesError, Series};
+use std::collections::HashSet;
 
 impl DataFrame {
     /// Adds or replaces columns computed from expressions.
@@ -12,12 +13,48 @@ impl DataFrame {
     /// is appended, in the order given. Two expressions producing the same
     /// name are a `DuplicateColumnName` error. An empty list returns a copy
     /// of the frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("a", vec![1i32, 2]),
+    ///     Series::from("b", vec![10i32, 20]),
+    /// ])
+    /// .unwrap();
+    /// // Both expressions see the original "a".
+    /// let out = df
+    ///     .with_columns([(col("a") * lit(2)).alias("a"), (col("a") + lit(1)).alias("c")])
+    ///     .unwrap();
+    /// assert_eq!(out.column_names(), vec!["a", "b", "c"]);
+    /// assert_eq!(out.row(0).unwrap(), vec!["2", "10", "2"]);
+    /// ```
     pub fn with_columns<I: IntoIterator<Item = Expr>>(
         &self,
         exprs: I,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = exprs;
-        todo!("M1: with_columns")
+        let mut new_columns = Vec::new();
+        let mut seen = HashSet::new();
+        for expr in exprs {
+            let series = expr.evaluate(self)?;
+            if !seen.insert(series.name().to_string()) {
+                return Err(RusticFramesError::DuplicateColumnName(
+                    series.name().to_string(),
+                ));
+            }
+            new_columns.push(series);
+        }
+
+        let mut columns: Vec<Series> = self.columns.clone();
+        for series in new_columns {
+            match columns.iter().position(|c| c.name() == series.name()) {
+                Some(i) => columns[i] = series,
+                None => columns.push(series),
+            }
+        }
+        DataFrame::new(columns)
     }
 
     /// Builds a new frame holding exactly the evaluated expressions, in
@@ -26,12 +63,35 @@ impl DataFrame {
     /// Duplicate output names are a `DuplicateColumnName` error; a bare
     /// literal is repeated to the frame's row count. An empty list gives
     /// what `DataFrame::new(vec![])` gives: a frame of shape `(0, 0)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("price", vec![100.0, 200.0]),
+    ///     Series::from("disc", vec![0.1, 0.25]),
+    /// ])
+    /// .unwrap();
+    /// let out = df
+    ///     .select_exprs([
+    ///         (col("price") * (lit(1.0) - col("disc"))).alias("revenue"),
+    ///         lit("x").alias("tag"),
+    ///     ])
+    ///     .unwrap();
+    /// assert_eq!(out.column_names(), vec!["revenue", "tag"]);
+    /// assert_eq!(out.row(1).unwrap(), vec!["150", "x"]);
+    /// ```
     pub fn select_exprs<I: IntoIterator<Item = Expr>>(
         &self,
         exprs: I,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = exprs;
-        todo!("M1: select_exprs")
+        let columns = exprs
+            .into_iter()
+            .map(|expr| expr.evaluate(self))
+            .collect::<Result<Vec<_>, _>>()?;
+        DataFrame::new(columns)
     }
 }
 
@@ -62,7 +122,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_appends_arithmetic_column() {
         let out = sample()
             .with_columns([(col("a") * lit(2)).alias("a2")])
@@ -73,7 +132,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_replaces_in_place_keeping_position() {
         let out = sample()
             .with_columns([(col("b") + lit(1.0)).alias("b")])
@@ -83,7 +141,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_evaluates_against_the_original_frame() {
         let out = sample()
             .with_columns([
@@ -98,7 +155,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_appends_in_the_order_given() {
         let out = sample()
             .with_columns([lit(1).alias("z"), lit(2).alias("y")])
@@ -107,7 +163,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_names_by_alias_or_by_default() {
         let out = sample()
             .with_columns([col("a") * lit(2), col("b").gt(lit(15.0)).alias("big")])
@@ -117,7 +172,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_duplicate_output_names_are_an_error() {
         let err = sample()
             .with_columns([lit(1).alias("n"), lit(2).alias("n")])
@@ -137,7 +191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_unknown_column_is_column_not_found() {
         let err = sample().with_columns([col("nope") + lit(1)]).unwrap_err();
         assert!(
@@ -147,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_on_empty_frame_has_zero_rows() {
         let out = empty()
             .with_columns([(col("a") + lit(1)).alias("b"), lit(5).alias("c")])
@@ -157,14 +209,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: with_columns not implemented yet"]
     fn with_columns_empty_list_returns_a_copy() {
         let df = sample();
         assert_eq!(df.with_columns(Vec::new()).unwrap(), df);
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_keeps_order_and_subset() {
         let out = sample()
             .select_exprs([col("s"), (col("a") * lit(10)).alias("a10"), col("a")])
@@ -176,7 +226,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_names_by_alias_or_by_default() {
         let out = sample()
             .select_exprs([col("a") + lit(1), col("b").alias("beta")])
@@ -185,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_broadcasts_a_literal() {
         let out = sample()
             .select_exprs([col("a"), lit(7).alias("seven"), lit("k").alias("tag")])
@@ -196,7 +244,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_duplicate_output_names_are_an_error() {
         let err = sample().select_exprs([col("a"), col("a")]).unwrap_err();
         assert!(
@@ -213,7 +260,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_unknown_column_is_column_not_found() {
         let err = sample().select_exprs([col("nope")]).unwrap_err();
         assert!(
@@ -223,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_on_empty_frame_has_zero_rows() {
         let out = empty()
             .select_exprs([col("s"), lit(1).alias("one")])
@@ -233,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: select_exprs not implemented yet"]
     fn select_exprs_empty_list_matches_dataframe_new_of_nothing() {
         // `DataFrame::new(vec![])` is the (0, 0) frame; so is an empty
         // selection, whatever the row count of the source.
