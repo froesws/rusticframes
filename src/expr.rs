@@ -65,6 +65,11 @@
 //! NaN follows IEEE and pandas, not Arrow's total order: on float operands
 //! every comparison involving NaN is `false`, except `!=`, which is `true`
 //! (so `NaN == NaN` is `false`). Nulls stay null.
+//!
+//! Signed zero follows IEEE and pandas too: `-0.0` and `+0.0` are equal and
+//! neither is less than the other, whereas Arrow's total order puts `-0.0`
+//! first. Float operands are normalised (`-0.0 + 0.0 == 0.0`) before they
+//! are compared.
 
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
@@ -669,7 +674,8 @@ fn compare_columns(
     if left.dtype() != right.dtype() {
         return Err(type_mismatch(op, left.dtype(), right.dtype()));
     }
-    let mask = apply_comparison(op, left, right.data().clone())?;
+    let (left, right) = (without_signed_zero(left), without_signed_zero(right));
+    let mask = apply_comparison(op, &left, right.data().clone())?;
     let nan = match (nan_mask(left.data()), nan_mask(right.data())) {
         (Some(a), Some(b)) => Some(arrow::compute::or(&a, &b)?),
         (a, b) => a.or(b),
@@ -712,6 +718,8 @@ fn compare_with_literal(
     if column.dtype() != scalar.data_type() {
         return Err(type_mismatch(op, column.dtype(), scalar.data_type()));
     }
+    let column = without_signed_zero(&column);
+    let scalar = without_signed_zero_array(&scalar);
     let mask = apply_comparison(op, &column, Scalar::new(scalar.clone()))?;
     // Only a NaN literal can add NaNs beyond the column's own.
     let nan = match nan_mask(&scalar) {
@@ -719,6 +727,29 @@ fn compare_with_literal(
         None => nan_mask(column.data()),
     };
     Ok(nan.map_or(mask.clone(), |nan| apply_nan(op, mask, &nan)))
+}
+
+// `series` with every -0.0 of a float column turned into +0.0.
+fn without_signed_zero(series: &Series) -> Series {
+    series.derived(series.name(), without_signed_zero_array(series.data()))
+}
+
+// Arrow orders -0.0 below +0.0; IEEE (and pandas) treat them as equal.
+// Adding +0.0 maps -0.0 to +0.0 and leaves every other value, NaN
+// included, unchanged: a cheap pass the compiler vectorizes. Arrays of
+// other types are returned as they are.
+fn without_signed_zero_array(array: &ArrayRef) -> ArrayRef {
+    match array.data_type() {
+        DataType::Float32 => Arc::new(arrow::compute::unary::<_, _, Float32Type>(
+            array.as_primitive::<Float32Type>(),
+            |v| v + 0.0,
+        )),
+        DataType::Float64 => Arc::new(arrow::compute::unary::<_, _, Float64Type>(
+            array.as_primitive::<Float64Type>(),
+            |v| v + 0.0,
+        )),
+        _ => Arc::clone(array),
+    }
 }
 
 // Which elements of a float array are NaN (null elements are not), or
@@ -2028,7 +2059,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: signed zero in comparisons not implemented yet"]
     fn test_signed_zero_is_equal_to_zero() {
         // IEEE and pandas: -0.0 == 0.0, and neither is below the other.
         // ==, !=, <, <=, >, >=
@@ -2066,7 +2096,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M1: signed zero in comparisons not implemented yet"]
     fn test_signed_zero_leaves_other_values_alone() {
         let nan = f64::NAN;
         let df = DataFrame::new(vec![
