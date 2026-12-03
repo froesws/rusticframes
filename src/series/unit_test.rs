@@ -1057,7 +1057,7 @@ fn test_date64_pre_1970_midnight() {
 }
 
 #[test]
-fn test_groupby_minmax_all_null_returns_nan() {
+fn test_groupby_minmax_all_null_returns_null() {
     let cat = Series::from("cat", vec!["x", "x"]);
     let vals: Vec<Option<i32>> = vec![None, None];
     let d = Series::from("v", vals);
@@ -1065,23 +1065,12 @@ fn test_groupby_minmax_all_null_returns_nan() {
     let grouped = df.group_by("cat").unwrap();
     let min_r = grouped.min("v").unwrap();
     let max_r = grouped.max("v").unwrap();
-    // Single group with all nulls should return NaN
-    let min_val: f64 = min_r
-        .select("v_min")
-        .unwrap()
-        .value_at(0)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let max_val: f64 = max_r
-        .select("v_max")
-        .unwrap()
-        .value_at(0)
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(min_val.is_nan());
-    assert!(max_val.is_nan());
+    // Single group with all nulls: the result is null and keeps Int32.
+    let min_col = min_r.select("v_min").unwrap();
+    let max_col = max_r.select("v_max").unwrap();
+    assert_eq!(min_col.dtype(), &arrow::datatypes::DataType::Int32);
+    assert_eq!(min_col.value_at(0).unwrap(), "null");
+    assert_eq!(max_col.value_at(0).unwrap(), "null");
 }
 
 // ============================================================================

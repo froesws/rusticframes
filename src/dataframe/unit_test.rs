@@ -596,8 +596,8 @@ fn test_groupby_min_max_nan_above_parallel_threshold() {
         let min_row = mins.row(g).unwrap();
         let max_row = maxs.row(g).unwrap();
         if g == 7 {
-            assert_eq!(min_row[1], "NaN", "all-NaN group min {g}");
-            assert_eq!(max_row[1], "NaN", "all-NaN group max {g}");
+            assert_eq!(min_row[1], "null", "all-NaN group min {g}");
+            assert_eq!(max_row[1], "null", "all-NaN group max {g}");
         } else {
             assert_eq!(min_row[1], "1", "min group {g}");
             assert_eq!(max_row[1], "99", "max group {g}");
@@ -1882,7 +1882,7 @@ fn test_groupby_min_date32() {
     let mins = df.group_by("k").unwrap().min("d").unwrap();
     assert_eq!(
         sorted_rows(&mins),
-        vec![vec!["a", "19701"], vec!["b", "19703"]]
+        vec![vec!["a", "2023-12-10"], vec!["b", "2023-12-12"]]
     );
 }
 
@@ -1894,7 +1894,10 @@ fn test_groupby_max_date64() {
     let maxs = df.group_by("k").unwrap().max("d").unwrap();
     assert_eq!(
         sorted_rows(&maxs),
-        vec![vec!["a", "86400000"], vec!["b", "172800000"]]
+        vec![
+            vec!["a", "1970-01-02 00:00:00"],
+            vec!["b", "1970-01-03 00:00:00"]
+        ]
     );
 }
 
@@ -1909,6 +1912,10 @@ fn test_rename_column_preserves_date_format() {
     );
 }
 
+fn ts_dtype() -> &'static arrow::datatypes::DataType {
+    &arrow::datatypes::DataType::Timestamp(arrow::datatypes::TimeUnit::Second, None)
+}
+
 #[test]
 fn test_groupby_min_max_timestamp_second() {
     let key = Series::from("k", vec!["a", "a", "b"]);
@@ -1921,9 +1928,22 @@ fn test_groupby_min_max_timestamp_second() {
     let df = DataFrame::new(vec![key, ts]).unwrap();
     let grouped = df.group_by("k").unwrap();
     let mins = grouped.min("ts").unwrap();
-    assert_eq!(sorted_rows(&mins), vec![vec!["a", "10"], vec!["b", "30"]]);
+    assert_eq!(mins.select("ts_min").unwrap().dtype(), ts_dtype());
+    assert_eq!(
+        sorted_rows(&mins),
+        vec![
+            vec!["a", "1970-01-01 00:00:10"],
+            vec!["b", "1970-01-01 00:00:30"]
+        ]
+    );
     let maxs = grouped.max("ts").unwrap();
-    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "20"], vec!["b", "30"]]);
+    assert_eq!(
+        sorted_rows(&maxs),
+        vec![
+            vec!["a", "1970-01-01 00:00:20"],
+            vec!["b", "1970-01-01 00:00:30"]
+        ]
+    );
 }
 
 #[test]
@@ -1936,26 +1956,32 @@ fn test_groupby_min_max_timestamp_ms() {
     let maxs = grouped.max("ts").unwrap();
     assert_eq!(
         sorted_rows(&mins),
-        vec![vec!["a", "1000"], vec!["b", "3000"]]
+        vec![
+            vec!["a", "1970-01-01 00:00:01"],
+            vec!["b", "1970-01-01 00:00:03"]
+        ]
     );
     assert_eq!(
         sorted_rows(&maxs),
-        vec![vec!["a", "2000"], vec!["b", "3000"]]
+        vec![
+            vec!["a", "1970-01-01 00:00:02"],
+            vec!["b", "1970-01-01 00:00:03"]
+        ]
     );
 }
 
 #[test]
-fn test_groupby_min_max_all_nan_group_returns_nan() {
-    // A group containing only NaN values used to return +/- infinity
-    // from the min/max sentinels; it now returns NaN like an empty group.
+fn test_groupby_min_max_all_nan_group_returns_null() {
+    // A group containing only NaN values has no valid value, so min/max
+    // return null like an empty group (and the dtype stays Float64).
     let key = Series::from("k", vec!["a", "a", "b"]);
     let val = Series::from("v", vec![f64::NAN, f64::NAN, 1.0]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("k").unwrap();
     let mins = grouped.min("v").unwrap();
     let maxs = grouped.max("v").unwrap();
-    assert_eq!(sorted_rows(&mins), vec![vec!["a", "NaN"], vec!["b", "1"]]);
-    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "NaN"], vec!["b", "1"]]);
+    assert_eq!(sorted_rows(&mins), vec![vec!["a", "null"], vec!["b", "1"]]);
+    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "null"], vec!["b", "1"]]);
 }
 
 #[test]
@@ -2276,6 +2302,55 @@ fn test_join_outer_uint64_overflowing_int64_errors_instead_of_wrapping() {
     ])
     .unwrap();
     assert!(left.join_outer(&right, "k", "k").is_err());
+}
+
+#[test]
+fn test_groupby_min_max_int64_exact_above_2_pow_53() {
+    let base = 1i64 << 53;
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "a"]),
+        Series::from("v", vec![base + 3, base + 1, base + 2]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    let min = g.min("v").unwrap();
+    let max = g.max("v").unwrap();
+    assert_eq!(
+        min.select("v_min").unwrap().dtype(),
+        &arrow::datatypes::DataType::Int64
+    );
+    assert_eq!(min.row(0).unwrap()[1], (base + 1).to_string());
+    assert_eq!(max.row(0).unwrap()[1], (base + 3).to_string());
+}
+
+#[test]
+fn test_groupby_min_max_uint_and_small_ints() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 1, 2]),
+        Series::from("u", vec![5u8, 3, 9]),
+        Series::from("s", vec![-5i16, 3, 9]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    assert_eq!(
+        sorted_rows(&g.min("u").unwrap()),
+        vec![vec!["1", "3"], vec!["2", "9"]]
+    );
+    assert_eq!(
+        sorted_rows(&g.max("s").unwrap()),
+        vec![vec!["1", "3"], vec!["2", "9"]]
+    );
+}
+
+#[test]
+fn test_groupby_min_keeps_date_format() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a"]),
+        Series::from_date32("d", vec![19702, 19701]).with_date_format("DD/MM/YYYY"),
+    ])
+    .unwrap();
+    let min = df.group_by("k").unwrap().min("d").unwrap();
+    assert_eq!(min.row(0).unwrap()[1], "10/12/2023");
 }
 
 #[test]

@@ -10,8 +10,9 @@
 //! keys, lexicographically for strings), and the key column of aggregation
 //! results keeps the original column's data type.
 //!
-//! Aggregations (`sum`, `mean`, `min`, `max`) always return `Float64`
-//! columns, which means `i64` values above 2^53 lose precision.
+//! `sum` and `mean` return `Float64` columns (so `i64` sums above 2^53 lose
+//! precision). `min` and `max` keep the aggregated column's data type and
+//! return null for groups without a valid value.
 
 use crate::utils::{NumKey, ToF64, numeric_keys};
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
@@ -62,52 +63,40 @@ where
     }
 }
 
-// Minimum of the values at `indices`, skipping nulls and NaN values.
-// Returns NaN for an empty (or all-null/all-NaN) group.
-fn group_min<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+// Row index of the minimum (or maximum, with `is_max`) valid value among
+// `indices`, comparing native values exactly. NaN values are skipped (a
+// value that is not equal to itself); returns `None` when no valid value
+// exists. Ties keep the first row.
+fn group_arg_extreme<T>(arr: &PrimitiveArray<T>, indices: &[usize], is_max: bool) -> Option<usize>
 where
     T: ArrowPrimitiveType,
-    T::Native: ToF64 + Copy,
+    T::Native: PartialOrd + Copy,
 {
-    let mut val = f64::INFINITY;
-    let mut has_valid = false;
+    let mut best: Option<(usize, T::Native)> = None;
     for &idx in indices {
-        if arr.is_valid(idx) {
-            let v = arr.value(idx).to_f64();
-            if v.is_nan() {
-                continue;
+        if !arr.is_valid(idx) {
+            continue;
+        }
+        let v = arr.value(idx);
+        #[allow(clippy::eq_op)]
+        if v != v {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((_, b)) => {
+                if is_max {
+                    v > b
+                } else {
+                    v < b
+                }
             }
-            if v < val {
-                val = v;
-            }
-            has_valid = true;
+        };
+        if better {
+            best = Some((idx, v));
         }
     }
-    if has_valid { val } else { f64::NAN }
-}
-
-// Maximum of the values at `indices`, skipping nulls and NaN values.
-// Returns NaN for an empty (or all-null/all-NaN) group.
-fn group_max<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
-where
-    T: ArrowPrimitiveType,
-    T::Native: ToF64 + Copy,
-{
-    let mut val = f64::NEG_INFINITY;
-    let mut has_valid = false;
-    for &idx in indices {
-        if arr.is_valid(idx) {
-            let v = arr.value(idx).to_f64();
-            if v.is_nan() {
-                continue;
-            }
-            if v > val {
-                val = v;
-            }
-            has_valid = true;
-        }
-    }
-    if has_valid { val } else { f64::NAN }
+    best.map(|(i, _)| i)
 }
 
 impl DataFrame {
@@ -395,6 +384,79 @@ impl GroupedDataFrame {
         )
     }
 
+    // Applies `f` to every group's indices in deterministic key order,
+    // returning each group's first row index and the result. Runs in
+    // parallel with the `rayon` feature when there are enough groups.
+    fn map_groups<R, F>(&self, f: F) -> (Vec<usize>, Vec<R>)
+    where
+        R: Send,
+        F: Fn(&[usize]) -> R + Sync,
+    {
+        let entries = self.sorted_group_indices();
+        #[cfg(feature = "rayon")]
+        {
+            if entries.len() >= PAR_GROUPS {
+                use rayon::prelude::*;
+                return entries
+                    .par_iter()
+                    .map(|indices| (indices[0], f(indices)))
+                    .unzip();
+            }
+        }
+        entries
+            .iter()
+            .map(|indices| (indices[0], f(indices)))
+            .unzip()
+    }
+
+    // Typed min/max: picks the winning row of each group by exact native
+    // comparison, then gathers those rows with `take`, so the result keeps
+    // the column's dtype (no `i64` precision loss, dates stay dates) and
+    // groups without a valid value become null.
+    fn agg_extreme(&self, column_name: &str, is_max: bool) -> Result<DataFrame, RusticFramesError> {
+        use arrow::datatypes::*;
+        let agg_col = self.dataframe.select(column_name)?;
+        macro_rules! pick {
+            ($t:ty) => {{
+                let arr = agg_col
+                    .as_primitive::<PrimitiveArray<$t>>()
+                    .ok_or_else(|| expected_array(stringify!($t)))?;
+                self.map_groups(|idx| group_arg_extreme(arr, idx, is_max))
+            }};
+        }
+        let (firsts, winners) = match agg_col.dtype() {
+            DataType::Int8 => pick!(Int8Type),
+            DataType::Int16 => pick!(Int16Type),
+            DataType::Int32 => pick!(Int32Type),
+            DataType::Int64 => pick!(Int64Type),
+            DataType::UInt8 => pick!(UInt8Type),
+            DataType::UInt16 => pick!(UInt16Type),
+            DataType::UInt32 => pick!(UInt32Type),
+            DataType::UInt64 => pick!(UInt64Type),
+            DataType::Float32 => pick!(Float32Type),
+            DataType::Float64 => pick!(Float64Type),
+            DataType::Date32 => pick!(Date32Type),
+            DataType::Date64 => pick!(Date64Type),
+            DataType::Timestamp(TimeUnit::Second, _) => pick!(TimestampSecondType),
+            DataType::Timestamp(TimeUnit::Millisecond, _) => pick!(TimestampMillisecondType),
+            DataType::Timestamp(TimeUnit::Microsecond, _) => pick!(TimestampMicrosecondType),
+            DataType::Timestamp(TimeUnit::Nanosecond, _) => pick!(TimestampNanosecondType),
+            other => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "{}() not supported for {:?}",
+                    if is_max { "max" } else { "min" },
+                    other
+                )));
+            }
+        };
+        let idx = crate::utils::opt_indices_to_u32(&winners)?;
+        let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
+        let kind = if is_max { AggKind::Max } else { AggKind::Min };
+        let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
+        let key_series = self.key_series(&firsts)?;
+        DataFrame::new(vec![key_series, agg_col.derived(&name, values)])
+    }
+
     // Computes a numeric aggregation over each group and assembles the
     // result DataFrame with the typed key column.
     fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
@@ -440,112 +502,9 @@ impl GroupedDataFrame {
                 }
                 _ => unsupported!(),
             },
-            AggKind::Min => match agg_col.dtype() {
-                DataType::Int32 => {
-                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_min)
-                }
-                DataType::Int64 => {
-                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_min)
-                }
-                DataType::Float32 => {
-                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_min)
-                }
-                DataType::Float64 => {
-                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_min)
-                }
-                DataType::Date32 => {
-                    group_agg!(self, agg_col, arrow::array::Date32Array, out, group_min)
-                }
-                DataType::Date64 => {
-                    group_agg!(self, agg_col, arrow::array::Date64Array, out, group_min)
-                }
-                DataType::Timestamp(unit, _) => match unit {
-                    arrow::datatypes::TimeUnit::Second => {
-                        group_agg!(
-                            self,
-                            agg_col,
-                            arrow::array::TimestampSecondArray,
-                            out,
-                            group_min
-                        )
-                    }
-                    arrow::datatypes::TimeUnit::Millisecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampMillisecondArray,
-                        out,
-                        group_min
-                    ),
-                    arrow::datatypes::TimeUnit::Microsecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampMicrosecondArray,
-                        out,
-                        group_min
-                    ),
-                    arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampNanosecondArray,
-                        out,
-                        group_min
-                    ),
-                },
-                _ => unsupported!(),
-            },
-            AggKind::Max => match agg_col.dtype() {
-                DataType::Int32 => {
-                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_max)
-                }
-                DataType::Int64 => {
-                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_max)
-                }
-                DataType::Float32 => {
-                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_max)
-                }
-                DataType::Float64 => {
-                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_max)
-                }
-                DataType::Date32 => {
-                    group_agg!(self, agg_col, arrow::array::Date32Array, out, group_max)
-                }
-                DataType::Date64 => {
-                    group_agg!(self, agg_col, arrow::array::Date64Array, out, group_max)
-                }
-                DataType::Timestamp(unit, _) => match unit {
-                    arrow::datatypes::TimeUnit::Second => {
-                        group_agg!(
-                            self,
-                            agg_col,
-                            arrow::array::TimestampSecondArray,
-                            out,
-                            group_max
-                        )
-                    }
-                    arrow::datatypes::TimeUnit::Millisecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampMillisecondArray,
-                        out,
-                        group_max
-                    ),
-                    arrow::datatypes::TimeUnit::Microsecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampMicrosecondArray,
-                        out,
-                        group_max
-                    ),
-                    arrow::datatypes::TimeUnit::Nanosecond => group_agg!(
-                        self,
-                        agg_col,
-                        arrow::array::TimestampNanosecondArray,
-                        out,
-                        group_max
-                    ),
-                },
-                _ => unsupported!(),
-            },
+            AggKind::Min | AggKind::Max => {
+                return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
+            }
         };
         let key_series = self.key_series(&firsts)?;
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
@@ -642,8 +601,9 @@ impl GroupedDataFrame {
 
     /// Computes the minimum value of a numeric or date column for each group.
     ///
-    /// Supports all numeric and date types. NaN values are ignored; returns
-    /// `f64::NAN` for groups with no valid values. The result column is always `Float64`.
+    /// Supports all integer, float, date, and timestamp types. The result
+    /// column keeps the input data type (dates stay dates, `Int64` stays
+    /// exact). NaN values are ignored; groups with no valid value are null.
     ///
     /// # Examples
     ///
@@ -663,8 +623,9 @@ impl GroupedDataFrame {
 
     /// Computes the maximum value of a numeric or date column for each group.
     ///
-    /// Supports all numeric and date types. NaN values are ignored; returns
-    /// `f64::NAN` for groups with no valid values. The result column is always `Float64`.
+    /// Supports all integer, float, date, and timestamp types. The result
+    /// column keeps the input data type (dates stay dates, `Int64` stays
+    /// exact). NaN values are ignored; groups with no valid value are null.
     ///
     /// # Examples
     ///
