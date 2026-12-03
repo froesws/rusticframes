@@ -10,6 +10,37 @@
 
 use crate::error::RusticFramesError;
 use crate::series::Series;
+use arrow::array::BooleanArray;
+use arrow::compute::kernels::boolean;
+use std::sync::Arc;
+
+// The series as a boolean array, or a `TypeMismatch` naming the operation.
+fn as_mask<'a>(s: &'a Series, op: &str) -> Result<&'a BooleanArray, RusticFramesError> {
+    s.as_primitive::<BooleanArray>().ok_or_else(|| {
+        RusticFramesError::TypeMismatch(format!(
+            "{op} needs boolean masks, but '{}' is {:?}",
+            s.name(),
+            s.dtype()
+        ))
+    })
+}
+
+// Validates both operands, then applies an Arrow Kleene kernel.
+fn binary(
+    a: &Series,
+    b: &Series,
+    symbol: &str,
+    kernel: fn(&BooleanArray, &BooleanArray) -> Result<BooleanArray, arrow::error::ArrowError>,
+) -> Result<Series, RusticFramesError> {
+    let (x, y) = (as_mask(a, symbol)?, as_mask(b, symbol)?);
+    if x.len() != y.len() {
+        return Err(RusticFramesError::MismatchedColumnLengths);
+    }
+    Ok(Series::new(
+        format!("{} {symbol} {}", a.name(), b.name()),
+        Arc::new(kernel(x, y)?),
+    ))
+}
 
 impl Series {
     /// Element-wise logical AND of two boolean masks of the same length.
@@ -18,14 +49,14 @@ impl Series {
     /// boolean, and [`RusticFramesError::MismatchedColumnLengths`] if the
     /// lengths differ.
     pub fn and(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        todo!("M0: mask combinators ({} & {})", self.name(), other.name())
+        binary(self, other, "&", boolean::and_kleene)
     }
 
     /// Element-wise logical OR of two boolean masks of the same length.
     ///
     /// Same errors as [`Series::and`].
     pub fn or(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        todo!("M0: mask combinators ({} | {})", self.name(), other.name())
+        binary(self, other, "|", boolean::or_kleene)
     }
 
     /// Element-wise logical NOT of a boolean mask; nulls stay null.
@@ -33,7 +64,11 @@ impl Series {
     /// Returns [`RusticFramesError::TypeMismatch`] if the series is not
     /// boolean.
     pub fn not(&self) -> Result<Series, RusticFramesError> {
-        todo!("M0: mask combinators (!{})", self.name())
+        let x = as_mask(self, "!")?;
+        Ok(Series::new(
+            format!("!{}", self.name()),
+            Arc::new(boolean::not(x)?),
+        ))
     }
 }
 
@@ -62,7 +97,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_and_follows_kleene_logic() {
         let (a, b) = truth_table_operands();
         assert_eq!(
@@ -74,7 +108,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_or_follows_kleene_logic() {
         let (a, b) = truth_table_operands();
         assert_eq!(
@@ -86,14 +119,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_not_keeps_nulls() {
         let a = mask("a", &[T, F, N]);
         assert_eq!(values(&a.not().unwrap()), ["false", "true", "null"]);
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_result_names_describe_the_expression() {
         let (a, b) = (mask("a", &[T]), mask("b", &[F]));
         assert_eq!(a.and(&b).unwrap().name(), "a & b");
@@ -102,7 +133,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_non_boolean_operands_are_rejected() {
         let a = mask("a", &[T, F]);
         let ints = Series::from("i", vec![1i32, 0]);
@@ -121,7 +151,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_length_mismatch_is_rejected() {
         let (a, b) = (mask("a", &[T, F]), mask("b", &[T]));
         assert!(matches!(
@@ -137,7 +166,6 @@ mod tests {
     // The point of the combinators: one filter for a compound condition,
     // equal to chaining one filter per condition. Null mask rows are dropped.
     #[test]
-    #[ignore = "M0: mask combinators not implemented yet"]
     fn test_combined_mask_filters_like_chained_filters() {
         let x = Series::from("x", vec![Some(1i32), Some(5), Some(8), None, Some(12)]);
         let df = DataFrame::new(vec![x]).unwrap();
