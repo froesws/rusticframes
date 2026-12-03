@@ -136,6 +136,7 @@ pub mod aggregation;
 pub mod arithmetic;
 pub mod comparison;
 pub mod mask;
+pub mod membership;
 pub mod null_utils;
 
 #[cfg(test)]
