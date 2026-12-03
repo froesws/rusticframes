@@ -34,6 +34,24 @@
 //! [`RusticFramesError::TypeMismatch`], never a truncation. When both sides
 //! are literals, an `Int64` literal combined with a `Float64` literal
 //! becomes `Float64`.
+//!
+//! # Comparisons
+//!
+//! [`Expr::eq`], [`Expr::neq`], [`Expr::lt`], [`Expr::lt_eq`],
+//! [`Expr::gt`] and [`Expr::gt_eq`] give a boolean mask, null where either
+//! side is null, named like arithmetic (`col("a").gt(lit(1))` is `"a > 1"`).
+//! Column against column needs the same type, otherwise
+//! [`RusticFramesError::TypeMismatch`]; so does a literal of another kind
+//! (a string against a number). A number literal next to a numeric column
+//! is converted to the column's type when that is lossless, as in
+//! arithmetic. When it is not (`2.5` against an `Int32` column) the
+//! comparison is still correct: it runs in `Float64`, where integers above
+//! 2^53 compare approximately. String, boolean and date literals are used
+//! as they are.
+//!
+//! NaN follows IEEE and pandas, not Arrow's total order: on float operands
+//! every comparison involving NaN is `false`, except `!=`, which is `true`
+//! (so `NaN == NaN` is `false`). Nulls stay null.
 
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
@@ -96,7 +114,8 @@ impl From<String> for Literal {
     }
 }
 
-/// A binary arithmetic operator, the `op` of [`Expr::Binary`].
+/// A binary operator, the `op` of [`Expr::Binary`]: arithmetic or a
+/// comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BinaryOp {
@@ -110,6 +129,18 @@ pub enum BinaryOp {
     Div,
     /// Remainder (`%`), integers only.
     Rem,
+    /// Equal (`==`).
+    Eq,
+    /// Not equal (`!=`).
+    NotEq,
+    /// Less than (`<`).
+    Lt,
+    /// Less than or equal (`<=`).
+    LtEq,
+    /// Greater than (`>`).
+    Gt,
+    /// Greater than or equal (`>=`).
+    GtEq,
 }
 
 impl BinaryOp {
@@ -121,14 +152,34 @@ impl BinaryOp {
             BinaryOp::Mul => "*",
             BinaryOp::Div => "/",
             BinaryOp::Rem => "%",
+            BinaryOp::Eq => "==",
+            BinaryOp::NotEq => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::LtEq => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::GtEq => ">=",
         }
+    }
+
+    // Whether the operator compares (and so yields a boolean mask).
+    fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinaryOp::Eq
+                | BinaryOp::NotEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq
+        )
     }
 }
 
 /// An expression over the columns of a DataFrame.
 ///
 /// Build one with [`col`], [`lit`] and [`lit_date`], combine them with
-/// `+ - * / %`, then run it with [`Expr::evaluate`].
+/// `+ - * / %` and the comparison methods ([`Expr::gt`], [`Expr::eq`], ...),
+/// then run it with [`Expr::evaluate`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Expr {
@@ -143,7 +194,7 @@ pub enum Expr {
         /// The new name.
         name: Arc<str>,
     },
-    /// Element-wise arithmetic between two expressions.
+    /// Element-wise arithmetic or comparison between two expressions.
     Binary {
         /// The operator.
         op: BinaryOp,
@@ -206,6 +257,55 @@ impl Expr {
             expr: Box::new(self),
             name: name.into(),
         }
+    }
+
+    // A comparison node `self op other`.
+    fn compare(self, op: BinaryOp, other: Expr) -> Expr {
+        Expr::Binary {
+            op,
+            left: Box::new(self),
+            right: Box::new(other),
+        }
+    }
+
+    /// `self == other`, as a boolean mask (null where either side is null).
+    ///
+    /// See the module docs for literal coercion and NaN. The name is the
+    /// polars one, hence the `should_implement_trait` allowance.
+    #[must_use]
+    #[allow(clippy::should_implement_trait)] // polars-compatible name
+    pub fn eq(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::Eq, other)
+    }
+
+    /// `self != other`, as a boolean mask (null where either side is null).
+    #[must_use]
+    pub fn neq(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::NotEq, other)
+    }
+
+    /// `self < other`, as a boolean mask (null where either side is null).
+    #[must_use]
+    pub fn lt(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::Lt, other)
+    }
+
+    /// `self <= other`, as a boolean mask (null where either side is null).
+    #[must_use]
+    pub fn lt_eq(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::LtEq, other)
+    }
+
+    /// `self > other`, as a boolean mask (null where either side is null).
+    #[must_use]
+    pub fn gt(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::Gt, other)
+    }
+
+    /// `self >= other`, as a boolean mask (null where either side is null).
+    #[must_use]
+    pub fn gt_eq(self, other: Expr) -> Expr {
+        self.compare(BinaryOp::GtEq, other)
     }
 
     /// Evaluates the expression against `df`, producing one value per row.
@@ -281,6 +381,9 @@ fn evaluate_binary(
     right: &Expr,
     df: &DataFrame,
 ) -> Result<Series, RusticFramesError> {
+    if op.is_comparison() {
+        return evaluate_comparison(op, left, right, df);
+    }
     let len = df.shape().0;
     let (l, r) = match (left, right) {
         (Expr::Literal(a), Expr::Literal(b)) => match (a, b) {
@@ -312,6 +415,7 @@ fn evaluate_binary(
         BinaryOp::Mul => l.multiply(&r),
         BinaryOp::Div => l.divide(&r),
         BinaryOp::Rem => l.modulo(&r),
+        _ => unreachable!("comparisons are evaluated by `evaluate_comparison`"),
     }?;
     let name = format!(
         "{} {} {}",
@@ -320,6 +424,20 @@ fn evaluate_binary(
         operand_name(right)
     );
     Ok(result.derived(name, result.data().clone()))
+}
+
+// Evaluates a comparison `left op right` into a boolean mask.
+fn evaluate_comparison(
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+    df: &DataFrame,
+) -> Result<Series, RusticFramesError> {
+    todo!(
+        "M1: comparison expressions ({left:?} {} {right:?} over {} rows)",
+        op.symbol(),
+        df.shape().0
+    )
 }
 
 // The type a literal is converted to, if it is combined with `other`: only
@@ -836,5 +954,481 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    // ---- comparisons ----
+
+    const OPS: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
+
+    // The six comparisons of `left` with `right`, each as "a,b,c" values.
+    fn six(left: Expr, right: Expr, df: &DataFrame) -> Vec<String> {
+        [
+            left.clone().eq(right.clone()),
+            left.clone().neq(right.clone()),
+            left.clone().lt(right.clone()),
+            left.clone().lt_eq(right.clone()),
+            left.clone().gt(right.clone()),
+            left.gt_eq(right),
+        ]
+        .into_iter()
+        .map(|e| eval(e, df).join(","))
+        .collect()
+    }
+
+    fn days(y: i32, m: u32, d: u32) -> i32 {
+        match lit_date(y, m, d) {
+            Expr::Literal(Literal::Date32(days)) => days,
+            _ => unreachable!(),
+        }
+    }
+
+    fn compare_frame() -> DataFrame {
+        DataFrame::new(vec![
+            Series::from("i", vec![Some(1i64), Some(2), Some(3), None]),
+            Series::from("j", vec![Some(3i64), Some(2), Some(1), Some(1)]),
+            Series::from("x", vec![Some(1.5f64), Some(2.0), None, Some(3.0)]),
+            Series::from("y", vec![Some(2.0f64), Some(2.0), Some(1.0), Some(1.0)]),
+            Series::from(
+                "s",
+                vec![Some("apple"), Some("banana"), None, Some("cherry")],
+            ),
+            Series::from(
+                "t",
+                vec![Some("banana"), Some("banana"), Some("a"), Some("a")],
+            ),
+            Series::new(
+                "d",
+                Arc::new(Date32Array::from(vec![
+                    Some(days(1993, 12, 31)),
+                    Some(days(1994, 1, 1)),
+                    None,
+                    Some(days(1995, 1, 1)),
+                ])),
+            ),
+            Series::new(
+                "ts",
+                Arc::new(arrow::array::TimestampMillisecondArray::from(vec![
+                    0i64, 1, 2, 3,
+                ])),
+            ),
+            Series::from("a32", vec![Some(1i32), Some(2), None, Some(3)]),
+            Series::from("f32", vec![Some(0.5f32), Some(1.5), None, Some(0.5)]),
+            Series::from("u8", vec![1u8, 2, 3, 4]),
+        ])
+        .unwrap()
+    }
+
+    // Results for rows [below, equal, null, above] the compared value.
+    const PATTERN: [&str; 6] = [
+        "false,true,null,false",
+        "true,false,null,true",
+        "true,false,null,false",
+        "true,true,null,false",
+        "false,false,null,true",
+        "false,true,null,true",
+    ];
+
+    #[test]
+    fn test_comparison_methods_build_structural_nodes() {
+        let build: [fn(Expr, Expr) -> Expr; 6] = [
+            Expr::eq,
+            Expr::neq,
+            Expr::lt,
+            Expr::lt_eq,
+            Expr::gt,
+            Expr::gt_eq,
+        ];
+        let ops = [
+            BinaryOp::Eq,
+            BinaryOp::NotEq,
+            BinaryOp::Lt,
+            BinaryOp::LtEq,
+            BinaryOp::Gt,
+            BinaryOp::GtEq,
+        ];
+        for ((f, op), symbol) in build.into_iter().zip(ops).zip(OPS) {
+            let e = f(col("a"), lit(1));
+            assert_eq!(
+                e,
+                Expr::Binary {
+                    op,
+                    left: Box::new(col("a")),
+                    right: Box::new(lit(1)),
+                }
+            );
+            assert_eq!(operand_name(&e), format!("(a {symbol} 1)"));
+        }
+        assert_ne!(col("a").lt(lit(1)), col("a").lt_eq(lit(1)));
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_int64_comparisons() {
+        let df = compare_frame();
+        // The null is the last row of `i`.
+        assert_eq!(
+            six(col("i"), lit(2), &df),
+            [
+                "false,true,false,null",
+                "true,false,true,null",
+                "true,false,false,null",
+                "true,true,false,null",
+                "false,false,true,null",
+                "false,true,true,null",
+            ]
+        );
+        let s = col("i").gt(lit(2)).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Boolean);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_float64_comparisons() {
+        assert_eq!(six(col("x"), lit(2.0), &compare_frame()), PATTERN);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_utf8_comparisons() {
+        assert_eq!(six(col("s"), lit("banana"), &compare_frame()), PATTERN);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_date32_comparisons() {
+        let df = compare_frame();
+        assert_eq!(six(col("d"), lit_date(1994, 1, 1), &df), PATTERN);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_comparison_with_a_literal_on_either_side() {
+        let df = compare_frame();
+        // `2 < i` is `i > 2`.
+        assert_eq!(
+            eval(lit(2).lt(col("i")), &df),
+            ["false", "false", "true", "null"]
+        );
+        assert_eq!(
+            eval(lit(2.0).gt_eq(col("x")), &df),
+            ["true", "true", "null", "false"]
+        );
+        assert_eq!(
+            eval(lit("banana").neq(col("s")), &df),
+            ["true", "false", "null", "true"]
+        );
+        assert_eq!(
+            eval(lit_date(1994, 1, 1).lt_eq(col("d")), &df),
+            ["false", "true", "null", "true"]
+        );
+        // The result is named in the written order.
+        let s = lit(2).lt(col("i")).evaluate(&df).unwrap();
+        assert_eq!(s.name(), "2 < i");
+        // Two literals.
+        assert_eq!(eval(lit(1).lt(lit(2)), &df), ["true"; 4]);
+        assert_eq!(eval(lit(1).eq(lit(1.0)), &df), ["true"; 4]);
+        assert_eq!(eval(lit("a").gt(lit("b")), &df), ["false"; 4]);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_nulls_give_null() {
+        let df = compare_frame();
+        // A null on either side gives null; only the last row of `i` is null.
+        assert_eq!(
+            eval(col("i").eq(col("j")), &df),
+            ["false", "true", "false", "null"]
+        );
+        assert_eq!(
+            eval(col("j").neq(col("i")), &df),
+            ["true", "false", "true", "null"]
+        );
+        let s = col("i").lt(lit(2)).evaluate(&df).unwrap();
+        assert_eq!(s.data().null_count(), 1);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_literal_is_converted_to_the_column_type() {
+        let df = compare_frame();
+        // Int32 column, Int64 literal.
+        assert_eq!(six(col("a32"), lit(2), &df), PATTERN);
+        // A whole Float64 literal fits an Int32 column too.
+        assert_eq!(six(col("a32"), lit(2.0), &df), PATTERN);
+        // Float32 column, Float64 literal: 0.5 is exact in Float32.
+        assert_eq!(
+            six(col("f32"), lit(0.5), &df),
+            [
+                "true,false,null,true",
+                "false,true,null,false",
+                "false,false,null,false",
+                "true,false,null,true",
+                "false,true,null,false",
+                "true,true,null,true",
+            ]
+        );
+        // Float32 column, Int64 literal.
+        assert_eq!(
+            eval(col("f32").lt(lit(1)), &df),
+            ["true", "false", "null", "true"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_lossy_literal_falls_back_to_float64() {
+        let df = compare_frame();
+        // 2.5 is not an Int32: the comparison runs in Float64 instead of
+        // failing or truncating the literal to 2.
+        assert_eq!(
+            six(col("a32"), lit(2.5), &df),
+            [
+                "false,false,null,false",
+                "true,true,null,true",
+                "true,true,null,false",
+                "true,true,null,false",
+                "false,false,null,true",
+                "false,false,null,true",
+            ]
+        );
+        assert_eq!(
+            eval(lit(2.5).gt(col("a32")), &df),
+            ["true", "true", "null", "false"]
+        );
+        // 0.1 is not exact in Float32 either: 0.5f32 > 0.1 is still true.
+        assert_eq!(
+            eval(col("f32").gt(lit(0.1)), &df),
+            ["true", "true", "null", "true"]
+        );
+        // Out of range for the column type, so Float64 again.
+        let tiny = DataFrame::new(vec![
+            Series::from("i8", vec![1i8, 2, 3]),
+            Series::from("u", vec![1u8, 2, 3]),
+        ])
+        .unwrap();
+        assert_eq!(eval(col("i8").lt(lit(300)), &tiny), ["true"; 3]);
+        assert_eq!(eval(col("u").gt(lit(-1)), &tiny), ["true"; 3]);
+        // A whole Float64 literal keeps the exact integer comparison.
+        let big =
+            DataFrame::new(vec![Series::from("b", vec![1i64 << 53, (1i64 << 53) + 1])]).unwrap();
+        assert_eq!(
+            eval(col("b").eq(lit(9_007_199_254_740_992.0)), &big),
+            ["true", "false"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_column_against_column_with_equal_types() {
+        let df = compare_frame();
+        assert_eq!(
+            six(col("i"), col("j"), &df),
+            [
+                "false,true,false,null",
+                "true,false,true,null",
+                "true,false,false,null",
+                "true,true,false,null",
+                "false,false,true,null",
+                "false,true,true,null",
+            ]
+        );
+        assert_eq!(
+            eval(col("x").lt(col("y")), &df),
+            ["true", "false", "null", "false"]
+        );
+        assert_eq!(
+            eval(col("s").gt_eq(col("t")), &df),
+            ["false", "true", "null", "true"]
+        );
+        assert_eq!(
+            eval(col("d").eq(col("d")), &df),
+            ["true", "true", "null", "true"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_column_against_column_with_different_types_is_a_type_mismatch() {
+        let df = compare_frame();
+        let pairs = [
+            ("i", "a32"), // Int64 against Int32
+            ("i", "x"),   // Int64 against Float64
+            ("s", "i"),   // string against number
+            ("d", "ts"),  // Date32 against Timestamp
+            ("d", "i"),   // date against number
+            ("f32", "x"), // Float32 against Float64
+        ];
+        for (l, r) in pairs {
+            for e in [
+                col(l).eq(col(r)),
+                col(l).neq(col(r)),
+                col(l).lt(col(r)),
+                col(l).lt_eq(col(r)),
+                col(l).gt(col(r)),
+                col(l).gt_eq(col(r)),
+            ] {
+                let err = e.evaluate(&df).unwrap_err();
+                assert!(
+                    matches!(err, RusticFramesError::TypeMismatch(_)),
+                    "{l} {r} {err:?}"
+                );
+            }
+        }
+        let err = col("nope").eq(col("i")).evaluate(&df).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(_)));
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_literal_of_another_kind_is_a_type_mismatch() {
+        let df = compare_frame();
+        for e in [
+            col("i").eq(lit("1")),
+            col("s").eq(lit(1)),
+            col("i").lt(lit(true)),
+            col("d").gt(lit(1)),
+            col("i").gt_eq(lit_date(1994, 1, 1)),
+            col("d").eq(lit("1994-01-01")),
+        ] {
+            let err = e.evaluate(&df).unwrap_err();
+            assert!(matches!(err, RusticFramesError::TypeMismatch(_)), "{err:?}");
+        }
+    }
+
+    fn nan_frame() -> DataFrame {
+        let nan = f64::NAN;
+        let nan32 = f32::NAN;
+        DataFrame::new(vec![
+            Series::from(
+                "n",
+                vec![Some(1.0f64), Some(nan), None, Some(3.0), Some(nan)],
+            ),
+            Series::from(
+                "m",
+                vec![Some(nan), Some(nan), Some(2.0f64), Some(3.0), None],
+            ),
+            Series::from(
+                "n32",
+                vec![Some(1.0f32), Some(nan32), None, Some(3.0), Some(nan32)],
+            ),
+            Series::from(
+                "m32",
+                vec![Some(nan32), Some(nan32), Some(2.0f32), Some(3.0), None],
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_nan_against_a_literal_follows_ieee() {
+        let df = nan_frame();
+        let expected = [
+            "false,false,null,false,false", // ==
+            "true,true,null,true,true",     // !=
+            "true,false,null,false,false",  // <
+            "true,false,null,false,false",  // <=
+            "false,false,null,true,false",  // >
+            "false,false,null,true,false",  // >=
+        ];
+        assert_eq!(six(col("n"), lit(2.0), &df), expected);
+        assert_eq!(six(col("n32"), lit(2.0), &df), expected);
+        // The literal on the left reads the same way.
+        assert_eq!(
+            eval(lit(2.0).gt(col("n")), &df),
+            ["true", "false", "null", "false", "false"]
+        );
+        // A NaN literal: nothing compares, everything differs.
+        let against_nan = [
+            "false,false,null,false,false",
+            "true,true,null,true,true",
+            "false,false,null,false,false",
+            "false,false,null,false,false",
+            "false,false,null,false,false",
+            "false,false,null,false,false",
+        ];
+        assert_eq!(six(col("n"), lit(f64::NAN), &df), against_nan);
+        assert_eq!(six(col("n32"), lit(f64::NAN), &df), against_nan);
+        assert_eq!(six(lit(f64::NAN), col("n"), &df), against_nan);
+        // Integers have no NaN: a NaN literal against an Int64 column.
+        let ints = DataFrame::new(vec![Series::from("i", vec![1i64, 2])]).unwrap();
+        assert_eq!(eval(col("i").lt(lit(f64::NAN)), &ints), ["false", "false"]);
+        assert_eq!(eval(col("i").neq(lit(f64::NAN)), &ints), ["true", "true"]);
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_nan_in_column_against_column_follows_ieee() {
+        let df = nan_frame();
+        let expected = [
+            "false,false,null,true,null",  // ==
+            "true,true,null,false,null",   // !=
+            "false,false,null,false,null", // <
+            "false,false,null,true,null",  // <=
+            "false,false,null,false,null", // >
+            "false,false,null,true,null",  // >=
+        ];
+        assert_eq!(six(col("n"), col("m"), &df), expected);
+        assert_eq!(six(col("n32"), col("m32"), &df), expected);
+        // NaN against itself.
+        assert_eq!(
+            eval(col("n").eq(col("n")), &df),
+            ["true", "false", "null", "true", "false"]
+        );
+        assert_eq!(
+            eval(col("n").neq(col("n")), &df),
+            ["false", "true", "null", "false", "true"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_comparison_result_names() {
+        let df = DataFrame::new(vec![
+            Series::from("a", vec![1i64, 2]),
+            Series::from("b", vec![2i64, 1]),
+            Series::new("d", Arc::new(Date32Array::from(vec![0, 1]))),
+        ])
+        .unwrap();
+        let name = |e: Expr| e.evaluate(&df).unwrap().name().to_string();
+        assert_eq!(name(col("a").gt(lit(1))), "a > 1");
+        assert_eq!(name(col("a").eq(col("b"))), "a == b");
+        assert_eq!(name(col("a").neq(col("b"))), "a != b");
+        assert_eq!(name(col("a").lt(lit(2.0))), "a < 2");
+        assert_eq!(name(col("a").lt_eq(lit(2))), "a <= 2");
+        assert_eq!(name(col("a").gt_eq(col("b"))), "a >= b");
+        assert_eq!(name(lit(1).lt(col("a"))), "1 < a");
+        assert_eq!(
+            name(col("d").gt_eq(lit_date(1994, 1, 1))),
+            "d >= 1994-01-01"
+        );
+        // Arithmetic operands are parenthesised, aliases written as is.
+        assert_eq!(
+            name((col("a") + lit(1)).lt(col("b") * lit(2))),
+            "(a + 1) < (b * 2)"
+        );
+        assert_eq!(name(col("a").alias("n").gt(lit(1))), "n > 1");
+        assert_eq!(name(col("a").gt(lit(1)).alias("big")), "big");
+        // A comparison is an operand of another comparison.
+        assert_eq!(name(col("a").gt(lit(1)).eq(lit(true))), "(a > 1) == true");
+        assert_eq!(
+            eval(col("a").gt(lit(1)).eq(lit(true)), &df),
+            ["false", "true"]
+        );
+    }
+
+    #[test]
+    #[ignore = "M1: comparison expressions not implemented yet"]
+    fn test_comparison_over_an_empty_frame() {
+        let empty = DataFrame::new(vec![Series::from("a", Vec::<i32>::new())]).unwrap();
+        for e in [
+            col("a").lt(lit(2)),
+            col("a").lt(lit(2.5)),
+            col("a").eq(col("a")),
+        ] {
+            let s = e.evaluate(&empty).unwrap();
+            assert_eq!(s.len(), 0);
+            assert_eq!(s.dtype(), &DataType::Boolean);
+        }
     }
 }
