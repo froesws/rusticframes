@@ -8,6 +8,10 @@
 
 use crate::error::RusticFramesError;
 use crate::series::Series;
+use crate::utils::{KeyDomain, NumKey, key_domain, numeric_keys};
+use ahash::AHashSet;
+use arrow::array::{Array, BooleanArray, StringArray};
+use std::sync::Arc;
 
 impl Series {
     /// Whether each element is one of `values`, as a boolean mask.
@@ -16,8 +20,39 @@ impl Series {
     /// compared with this series (e.g. strings against numbers, or `Date32`
     /// against `Timestamp`).
     pub fn is_in(&self, values: &Series) -> Result<Series, RusticFramesError> {
-        todo!("M0: is_in ({} in {})", self.name(), values.name())
+        let domain = key_domain(self.dtype());
+        if domain == KeyDomain::Unsupported || domain != key_domain(values.dtype()) {
+            return Err(RusticFramesError::TypeMismatch(format!(
+                "is_in cannot look up {:?} values in {:?} '{}'",
+                values.dtype(),
+                self.dtype(),
+                self.name()
+            )));
+        }
+        // A null element matches only if `values` holds a null (pandas isin).
+        let null_matches = values.data().null_count() > 0;
+        let hits: Vec<bool> = if domain == KeyDomain::Str {
+            let wanted: AHashSet<&str> = strings(values)?.iter().flatten().collect();
+            strings(self)?
+                .iter()
+                .map(|v| v.map_or(null_matches, |v| wanted.contains(v)))
+                .collect()
+        } else {
+            // Exact join keys: numbers compare by value across widths, NaN
+            // matches NaN and -0.0 matches 0.0.
+            let wanted: AHashSet<NumKey> = numeric_keys(values)?.into_iter().flatten().collect();
+            numeric_keys(self)?
+                .into_iter()
+                .map(|k| k.map_or(null_matches, |k| wanted.contains(&k)))
+                .collect()
+        };
+        Ok(Series::new(self.name(), Arc::new(BooleanArray::from(hits))))
     }
+}
+
+fn strings(s: &Series) -> Result<&StringArray, RusticFramesError> {
+    s.as_primitive::<StringArray>()
+        .ok_or_else(|| crate::expected_array("StringArray"))
 }
 
 #[cfg(test)]
@@ -30,7 +65,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_integers() {
         let s = Series::from("x", vec![1i32, 2, 3, 4]);
         let r = s.is_in(&Series::from("v", vec![4i32, 2])).unwrap();
@@ -38,7 +72,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_strings() {
         let s = Series::from("mode", vec![Some("MAIL"), Some("SHIP"), Some("AIR"), None]);
         let r = s.is_in(&Series::from("v", vec!["MAIL", "SHIP"])).unwrap();
@@ -46,7 +79,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_result_is_a_named_mask_without_nulls() {
         let s = Series::from("x", vec![Some(1i64), None, Some(3)]);
         let r = s.is_in(&Series::from("v", vec![3i64])).unwrap();
@@ -57,7 +89,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_null_matches_only_a_null_value() {
         let s = Series::from("x", vec![Some(1i32), None]);
         let without = s.is_in(&Series::from("v", vec![1i32])).unwrap();
@@ -67,7 +98,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_nan_matches_nan() {
         let s = Series::from("x", vec![1.0f64, f64::NAN, -0.0]);
         let r = s.is_in(&Series::from("v", vec![f64::NAN, 0.0])).unwrap();
@@ -75,7 +105,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_numbers_of_different_types_compare_exactly() {
         let big = 1i64 << 53;
         let s = Series::from("x", vec![2i64, 3, big + 1]);
@@ -92,7 +121,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_dates() {
         let s = Series::from_date32("d", vec![19701, 19702, 19703]);
         let r = s
@@ -102,7 +130,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_empty_values_match_nothing() {
         let s = Series::from("x", vec![1i32, 2]);
         let r = s.is_in(&Series::from("v", Vec::<i32>::new())).unwrap();
@@ -110,7 +137,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_incompatible_domains_are_rejected() {
         let ints = Series::from("x", vec![1i32]);
         let strs = Series::from("v", vec!["1"]);
@@ -132,7 +158,6 @@ mod tests {
 
     // TPC-H Q12 style: one filter for `l_shipmode IN ('MAIL', 'SHIP')`.
     #[test]
-    #[ignore = "M0: is_in not implemented yet"]
     fn test_filters_a_dataframe() {
         let df = DataFrame::new(vec![
             Series::from("mode", vec!["MAIL", "AIR", "SHIP", "RAIL", "MAIL"]),
