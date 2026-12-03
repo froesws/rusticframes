@@ -1390,6 +1390,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M1: float literals with Float32 columns not implemented yet"]
+    fn test_float_literal_is_rounded_to_a_float32_column() {
+        let df = DataFrame::new(vec![
+            Series::from("f", vec![Some(0.1f32), Some(0.5), None]),
+            Series::from("h", vec![0.5f32, 1.0, 2.0]),
+        ])
+        .unwrap();
+        // numpy 2: the literal becomes float32, and so does the result.
+        let s = (col("h") * lit(0.1)).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float32);
+        assert_eq!(values(&s), ["0.05", "0.1", "0.2"]);
+        let s = (lit(0.1) + col("f")).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float32);
+        assert_eq!(values(&s), ["0.2", "0.6", "null"]);
+        // 0.1f32 equals the literal 0.1 once that is rounded to f32.
+        assert_eq!(eval(col("f").eq(lit(0.1)), &df), ["true", "false", "null"]);
+        assert_eq!(eval(col("f").neq(lit(0.1)), &df), ["false", "true", "null"]);
+        assert_eq!(eval(col("f").lt(lit(0.1)), &df), ["false", "false", "null"]);
+        assert_eq!(
+            eval(col("f").gt_eq(lit(0.1)), &df),
+            ["true", "true", "null"]
+        );
+        assert_eq!(eval(lit(0.1).eq(col("f")), &df), ["true", "false", "null"]);
+        // Out of f32 range the literal rounds to infinity.
+        assert_eq!(eval(col("h").lt(lit(1e300)), &df), ["true"; 3]);
+        // An Int64 literal keeps the lossless rule.
+        let s = (col("h") + lit(1)).evaluate(&df).unwrap();
+        assert_eq!(s.dtype(), &DataType::Float32);
+        let err = (col("h") + lit((1i64 << 24) + 1))
+            .evaluate(&df)
+            .unwrap_err();
+        assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+    }
+
+    #[test]
     fn test_lossy_literal_conversions_are_rejected() {
         let df = DataFrame::new(vec![
             Series::from("a32", vec![1i32, 2]),
