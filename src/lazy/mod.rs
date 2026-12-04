@@ -78,6 +78,34 @@
 //! assert_eq!(lf.collect().unwrap(), eager);
 //! ```
 //!
+//! - **Predicate pushdown**: a filter moves below the steps that cannot
+//!   change which rows it keeps, toward the sources, so those steps
+//!   process fewer rows: sorts, other filters, and `select_exprs` and
+//!   `with_columns` when the filter reads none of the columns they
+//!   compute (a renamed column is read under its old name). Filters,
+//!   `select_exprs` and `with_columns` that can fail on values (integer
+//!   `+`, `-`, `*` and `%`) stop it: they always see the rows they see as
+//!   built. `head` and `top_k` stop it too.
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series, col, lit};
+//!
+//! let df = DataFrame::new(vec![
+//!     Series::from("a", vec![3i32, 1, 2]),
+//!     Series::from("b", vec![0.5, 1.5, 2.5]),
+//! ])
+//! .unwrap();
+//! let lf = df
+//!     .lazy()
+//!     .select_exprs([col("a").alias("x"), col("b")])
+//!     .sort_by_asc("x")
+//!     .filter(col("x").gt(lit(1)));
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "SORT BY [x ASC]\n  SELECT [a AS x, b]\n    FILTER a > 1\n      DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! ```
+//!
 //! - **Filter merge**: adjacent filters become one, whose predicate is the
 //!   `&` of theirs in the order they apply, unless one of them can fail on
 //!   values (integer `+`, `-`, `*` and `%`), since the merged filter

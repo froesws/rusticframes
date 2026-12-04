@@ -116,3 +116,33 @@ pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
         | LogicalPlan::Concat { .. } => false,
     }
 }
+
+/// `expr` with every column `c` it reads replaced by `rename(c)`.
+pub(crate) fn rename_columns(expr: &Expr, rename: &impl Fn(&Arc<str>) -> Arc<str>) -> Expr {
+    // Recursive over the expression's depth, as evaluating it is.
+    let renamed = |e: &Expr| Box::new(rename_columns(e, rename));
+    match expr {
+        Expr::Column(c) => Expr::Column(rename(c)),
+        Expr::Literal(_) => expr.clone(),
+        Expr::Alias { expr, name } => Expr::Alias {
+            expr: renamed(expr),
+            name: Arc::clone(name),
+        },
+        Expr::Binary { op, left, right } => Expr::Binary {
+            op: *op,
+            left: renamed(left),
+            right: renamed(right),
+        },
+        Expr::Not(e) => Expr::Not(renamed(e)),
+        Expr::IsIn { expr, values } => Expr::IsIn {
+            expr: renamed(expr),
+            values: values.clone(),
+        },
+        Expr::IsNull(e) => Expr::IsNull(renamed(e)),
+        Expr::IsNotNull(e) => Expr::IsNotNull(renamed(e)),
+        Expr::StartsWith { expr, prefix } => Expr::StartsWith {
+            expr: renamed(expr),
+            prefix: prefix.clone(),
+        },
+    }
+}

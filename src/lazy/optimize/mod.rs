@@ -5,6 +5,7 @@
 
 mod analysis;
 mod filter_merge;
+mod predicate;
 mod projection;
 mod schemas;
 mod walk;
@@ -106,12 +107,15 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
     // One pass per rule, each once, in a fixed order; each pass binds its
     // field here, so a new field cannot be forgotten.
     let OptimizeOptions {
-        predicate_pushdown: _,
+        predicate_pushdown,
         filter_merge,
         top_k: _,
         projection_pushdown,
     } = options;
     let mut optimized = Arc::clone(plan);
+    if predicate_pushdown {
+        optimized = pass(&optimized, predicate::pushdown);
+    }
     if projection_pushdown {
         optimized = pass(&optimized, projection::pushdown);
     }

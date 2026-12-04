@@ -47,7 +47,6 @@ pub(super) fn assert_pushed(
 const DF: &str = "DATAFRAME [a, b, c, d] (5 rows)";
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_filter_moves_below_a_sort() {
     let df = df();
     let p = col("b").gt(lit(0.0));
@@ -94,7 +93,6 @@ fn test_a_filter_moves_below_a_sort() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_filters_pass_each_other_in_order() {
     let df = df();
     let (p, q) = (col("b").gt(lit(0.0)), col("c").eq(lit("x")));
@@ -113,7 +111,6 @@ fn test_filters_pass_each_other_in_order() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_filter_that_may_fail_stays_and_stops_the_others() {
     let df = df();
     let p = col("b").gt(lit(0.0));
@@ -168,7 +165,6 @@ fn test_a_filter_that_may_fail_stays_and_stops_the_others() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_filter_passes_bare_and_renamed_columns_of_a_select() {
     let df = df();
     let exprs = || [col("a"), col("b").alias("x"), col("c")];
@@ -207,7 +203,6 @@ fn test_a_filter_passes_bare_and_renamed_columns_of_a_select() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_filter_on_a_computed_column_stays_above_a_select() {
     let df = df();
     let exprs = || [col("a"), (col("b") * lit(2.0)).alias("y")];
@@ -247,7 +242,6 @@ fn test_a_filter_on_a_computed_column_stays_above_a_select() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_filter_passes_with_columns_that_it_does_not_read() {
     let df = df();
     let new = || [(col("b") * lit(2.0)).alias("e"), col("c").alias("f")];
@@ -278,7 +272,6 @@ fn test_a_filter_passes_with_columns_that_it_does_not_read() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_with_columns_that_may_fail_keeps_its_rows() {
     let df = df();
     // `a * 2` overflows on the row with `i32::MAX`, which `b > 0.0`
@@ -314,7 +307,6 @@ fn test_with_columns_that_may_fail_keeps_its_rows() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_head_and_top_k_stop_every_filter() {
     let df = df();
     let p = col("b").gt(lit(0.0));
@@ -350,7 +342,6 @@ fn test_head_and_top_k_stop_every_filter() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_pushed_filters_keep_every_dtype_and_edge_case() {
     // Over the fixture, its first row and no rows.
     let exprs = || {
@@ -407,7 +398,6 @@ fn test_pushed_filters_keep_every_dtype_and_edge_case() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown not implemented yet"]
 fn test_a_deep_chain_pushes_down_on_a_small_stack() {
     on_small_stack(|| {
         let df = df();
