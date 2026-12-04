@@ -3,6 +3,7 @@
 
 use crate::RusticFramesError;
 use crate::lazy::plan::LogicalPlan;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A rewrite that sends a context from each node down to its inputs, then
@@ -67,6 +68,44 @@ pub(super) fn transform_down_up<R: DownUp>(
         }
     }
     Ok(done.pop().expect("the walk leaves the rewritten plan"))
+}
+
+/// `plan` rewritten bottom-up: `rule` gets each node with its inputs
+/// already rewritten (in [`LogicalPlan::inputs`] order) and returns its
+/// replacement ([`rebuilt`] keeps the node). Each node is rewritten once,
+/// however many times it is used, so a shared subplan stays shared.
+pub(super) fn transform_up(
+    plan: &Arc<LogicalPlan>,
+    mut rule: impl FnMut(
+        &Arc<LogicalPlan>,
+        Vec<Arc<LogicalPlan>>,
+    ) -> Result<Arc<LogicalPlan>, RusticFramesError>,
+) -> Result<Arc<LogicalPlan>, RusticFramesError> {
+    // Old node -> its replacement. The old node is kept in the entry, so
+    // its address cannot be reused while the map lives.
+    let mut done: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)> =
+        HashMap::new();
+    // (node, inputs already pushed)
+    let mut todo = vec![(Arc::clone(plan), false)];
+    while let Some((node, expanded)) = todo.pop() {
+        if done.contains_key(&Arc::as_ptr(&node)) {
+            continue;
+        }
+        if expanded {
+            let inputs = node
+                .inputs()
+                .into_iter()
+                .map(|i| Arc::clone(&done[&Arc::as_ptr(i)].1))
+                .collect();
+            let new = rule(&node, inputs)?;
+            done.insert(Arc::as_ptr(&node), (node, new));
+        } else {
+            let inputs: Vec<Arc<LogicalPlan>> = node.inputs().into_iter().cloned().collect();
+            todo.push((node, true));
+            todo.extend(inputs.into_iter().map(|i| (i, false)));
+        }
+    }
+    Ok(Arc::clone(&done[&Arc::as_ptr(plan)].1))
 }
 
 /// `node` over `inputs`: `node` itself when they are its own inputs, else

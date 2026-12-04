@@ -453,7 +453,7 @@ pub struct GroupedDataFrame {
 
 // What an `AggExpr` computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum AggKind {
+pub(crate) enum AggKind {
     Count,
     Sum,
     Mean,
@@ -572,6 +572,11 @@ impl AggExpr {
     /// The aggregated column (`None` for `count`).
     pub(crate) fn column(&self) -> Option<&Arc<str>> {
         self.column.as_ref()
+    }
+
+    /// What the aggregate computes.
+    pub(crate) fn kind(&self) -> AggKind {
+        self.kind
     }
 
     // The default name, before the `_agg` suffix for a clash with a key.

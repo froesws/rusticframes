@@ -33,7 +33,6 @@ fn assert_merged(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>, ex
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_two_filters_become_one_in_the_order_they_apply() {
     let df = df();
     assert_merged(
@@ -80,7 +79,6 @@ fn test_two_filters_become_one_in_the_order_they_apply() {
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_merged_filters_keep_every_dtype_and_edge_case() {
     // Over the fixture, its first row and no rows: every dtype, nulls,
     // NaN, -0.0, date formats.
@@ -124,7 +122,6 @@ fn test_merged_filters_keep_every_dtype_and_edge_case() {
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_a_filter_that_may_fail_is_not_merged() {
     let df = df();
     // A filter with `%` is never merged: merged, it would also see the
@@ -227,7 +224,6 @@ fn test_a_filter_that_may_fail_is_not_merged() {
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_a_shared_filter_is_merged_once() {
     let df = df();
     let shared = df
@@ -260,7 +256,6 @@ fn chain(df: &DataFrame, n: usize) -> LazyFrame {
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_a_merged_filter_chains_at_most_64_predicates() {
     let df = df();
     let lf = chain(&df, 65);
@@ -289,7 +284,6 @@ fn test_a_merged_filter_chains_at_most_64_predicates() {
 }
 
 #[test]
-#[ignore = "M3: filter merge not implemented yet"]
 fn test_a_deep_filter_chain_merges_on_a_small_stack() {
     on_small_stack(|| {
         let df = df();

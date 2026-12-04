@@ -4,6 +4,7 @@
 //! and the guarantees.
 
 mod analysis;
+mod filter_merge;
 mod projection;
 mod schemas;
 mod walk;
@@ -106,13 +107,18 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
     // field here, so a new field cannot be forgotten.
     let OptimizeOptions {
         predicate_pushdown: _,
-        filter_merge: _,
+        filter_merge,
         top_k: _,
         projection_pushdown,
     } = options;
     let mut optimized = Arc::clone(plan);
     if projection_pushdown {
         optimized = pass(&optimized, projection::pushdown);
+    }
+    // After projection pushdown, which can make two filters adjacent by
+    // removing a `select` between them.
+    if filter_merge {
+        optimized = pass(&optimized, filter_merge::merge);
     }
     // A pass that changes nothing returns its input, so an unchanged plan
     // needs no check.

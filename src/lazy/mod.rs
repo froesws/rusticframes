@@ -78,6 +78,32 @@
 //! assert_eq!(lf.collect().unwrap(), eager);
 //! ```
 //!
+//! - **Filter merge**: adjacent filters become one, whose predicate is the
+//!   `&` of theirs in the order they apply, unless one of them can fail on
+//!   values (integer `+`, `-`, `*` and `%`), since the merged filter
+//!   evaluates every predicate on every row.
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series, col, lit};
+//!
+//! let df = DataFrame::new(vec![
+//!     Series::from("a", vec![1i32, 2, 3]),
+//!     Series::from("b", vec![0.5, 1.5, 2.5]),
+//! ])
+//! .unwrap();
+//! let lf = df.lazy().filter(col("a").gt(lit(1))).filter(col("b").lt(lit(2.0)));
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "FILTER (a > 1) & (b < 2.0)\n  DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! // `a + 1` may overflow: that filter runs only on the rows `b < 2.0` keeps.
+//! let lf = df.lazy().filter(col("b").lt(lit(2.0))).filter((col("a") + lit(1)).gt(lit(2)));
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "FILTER (a + 1) > 2\n  FILTER b < 2.0\n    DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! ```
+//!
 //! No rewrite changes what a query returns or how it fails, for any
 //! options:
 //!
