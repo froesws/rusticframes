@@ -24,6 +24,7 @@ use arrow::datatypes::{
 };
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
+/// [`Series::std_with`], [`Series::var_with`],
 /// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with)
 /// and
 /// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with).
@@ -456,6 +457,32 @@ impl Series {
             return Ok(f64::NAN);
         }
         Ok(variance / (count - 1) as f64)
+    }
+
+    /// Like [`Series::std`], with [`AggOptions`]: with `skipna: false`, NaN
+    /// propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::std`].
+    pub fn std_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
+        todo!(
+            "followups: Series::std_with({options:?}) for '{}'",
+            self.name()
+        )
+    }
+
+    /// Like [`Series::var`], with [`AggOptions`]: with `skipna: false`, NaN
+    /// propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::var`].
+    pub fn var_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
+        todo!(
+            "followups: Series::var_with({options:?}) for '{}'",
+            self.name()
+        )
     }
 
     // Returns the sum of squared deviations from the mean and the number of

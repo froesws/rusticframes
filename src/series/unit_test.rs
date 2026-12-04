@@ -2458,10 +2458,12 @@ fn test_var_float64_chunk_boundaries() {
 }
 
 #[test]
-fn test_var_float64_nan_propagates() {
+#[ignore = "followups: std and var skipna not implemented yet"]
+fn test_var_float64_nan_propagates_without_skipna() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0, 4.0]);
-    assert!(s.var().unwrap().is_nan());
-    assert!(s.std().unwrap().is_nan());
+    let arrow = crate::AggOptions::new().skipna(false);
+    assert!(s.var_with(arrow).unwrap().is_nan());
+    assert!(s.std_with(arrow).unwrap().is_nan());
 }
 
 #[test]
@@ -3814,4 +3816,154 @@ fn test_sum_mean_without_skipna_propagate_nan() {
         ScalarValue::Float64(1.0)
     );
     assert_eq!(s.mean_with(AggOptions::new()).unwrap(), 1.0);
+}
+
+// pandas' `skipna=True`: NaN is skipped like a null by `std` and `var`; it
+// counts neither for the mean nor for the n-1 divisor.
+#[test]
+#[ignore = "followups: std and var skipna not implemented yet"]
+fn test_std_var_skip_nan_like_pandas() {
+    // pd.Series([1.0, nan, 3.0]).var() == 2.0, .std() == sqrt(2)
+    let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
+    assert_eq!(s.var().unwrap(), 2.0);
+    assert_eq!(s.std().unwrap(), 2.0f64.sqrt());
+
+    // pandas: [2, 4, 4, 4, 5, 5, 7, 9, nan, nan] -> var 32/7, with a null
+    // as well here.
+    let s = Series::from(
+        "x",
+        vec![
+            Some(2.0),
+            Some(4.0),
+            Some(f64::NAN),
+            Some(4.0),
+            None,
+            Some(4.0),
+            Some(5.0),
+            Some(5.0),
+            Some(f64::NAN),
+            Some(7.0),
+            Some(9.0),
+        ],
+    );
+    assert_eq!(s.var().unwrap(), 32.0 / 7.0);
+    assert_eq!(s.std().unwrap(), (32.0f64 / 7.0).sqrt());
+
+    // Float32: pd.Series([1.5, nan, 2.5, 4.0], dtype="float32").var()
+    // is 1.5833334 (19/12, computed here in f64).
+    let s = Series::from("x", vec![1.5f32, f32::NAN, 2.5, 4.0]);
+    assert!((s.var().unwrap() - 19.0 / 12.0).abs() < 1e-12);
+
+    // Fewer than two values left: NaN, as in pandas.
+    for vals in [
+        vec![1.0, f64::NAN],
+        vec![f64::NAN, f64::NAN, f64::NAN],
+        vec![f64::NAN; 200_000],
+    ] {
+        let s = Series::from("x", vals);
+        assert!(s.var().unwrap().is_nan());
+        assert!(s.std().unwrap().is_nan());
+    }
+    let s = Series::from("x", vec![Some(f64::NAN), None, Some(1.0)]);
+    assert!(s.var().unwrap().is_nan());
+
+    // inf still makes the deviations NaN, as in pandas.
+    let s = Series::from("x", vec![f64::INFINITY, 1.0, f64::NAN]);
+    assert!(s.var().unwrap().is_nan());
+}
+
+// Skipping a NaN gives, bit for bit, the std and var of the same column with
+// that NaN made null, at every length (lanes, words, blocks and the parallel
+// path), with and without nulls; columns without NaN are left untouched.
+#[test]
+#[ignore = "followups: std and var skipna not implemented yet"]
+fn test_std_var_skipna_match_nan_as_null_bitwise() {
+    use crate::AggOptions;
+    let arrow = AggOptions::new().skipna(false);
+    for len in [
+        2usize, 3, 15, 17, 63, 65, 1000, 16_384, 16_385, 40_000, 200_003,
+    ] {
+        for nulls in [false, true] {
+            let value = |i: usize| ((i * 7919) % 1000) as f64 / 3.0 - 150.0;
+            let missing = |i: usize| nulls && i % 7 == 3;
+            let nan = |i: usize| i % 997 == 5 || i == len - 1;
+            let with_nan: Vec<Option<f64>> = (0..len)
+                .map(|i| {
+                    if missing(i) {
+                        None
+                    } else if nan(i) {
+                        Some(f64::NAN)
+                    } else {
+                        Some(value(i))
+                    }
+                })
+                .collect();
+            let as_null: Vec<Option<f64>> =
+                with_nan.iter().map(|v| v.filter(|x| !x.is_nan())).collect();
+            let ctx = format!("len {len} nulls {nulls}");
+            let a = Series::from("x", with_nan.clone());
+            let b = Series::from("x", as_null.clone());
+            assert_eq!(
+                a.var().unwrap().to_bits(),
+                b.var().unwrap().to_bits(),
+                "{ctx}"
+            );
+            assert_eq!(
+                a.std().unwrap().to_bits(),
+                b.std().unwrap().to_bits(),
+                "{ctx}"
+            );
+            // Without NaN, skipping changes nothing.
+            assert_eq!(
+                b.var().unwrap().to_bits(),
+                b.var_with(arrow).unwrap().to_bits(),
+                "{ctx}"
+            );
+            assert_eq!(
+                b.std().unwrap().to_bits(),
+                b.std_with(arrow).unwrap().to_bits(),
+                "{ctx}"
+            );
+
+            let to32 = |v: &Vec<Option<f64>>| -> Vec<Option<f32>> {
+                v.iter().map(|o| o.map(|x| x as f32)).collect()
+            };
+            let a = Series::from("x", to32(&with_nan));
+            let b = Series::from("x", to32(&as_null));
+            assert_eq!(
+                a.var().unwrap().to_bits(),
+                b.var().unwrap().to_bits(),
+                "{ctx}"
+            );
+            assert_eq!(
+                b.var().unwrap().to_bits(),
+                b.var_with(arrow).unwrap().to_bits(),
+                "{ctx}"
+            );
+        }
+    }
+}
+
+// Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates into std
+// and var; nulls are still skipped, and integer columns are unaffected.
+#[test]
+#[ignore = "followups: std and var skipna not implemented yet"]
+fn test_std_var_without_skipna_propagate_nan() {
+    use crate::AggOptions;
+    let arrow = AggOptions::new().skipna(false);
+    let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(3.0)]);
+    assert!(s.var_with(arrow).unwrap().is_nan());
+    assert!(s.std_with(arrow).unwrap().is_nan());
+    let s = Series::from("x", vec![f32::NAN; 200_000]);
+    assert!(s.var_with(arrow).unwrap().is_nan());
+
+    let s = Series::from("x", vec![Some(1.0), None, Some(3.0)]);
+    assert_eq!(s.var_with(arrow).unwrap(), 2.0);
+    let s = Series::from("x", vec![Some(1i32), None, Some(3)]);
+    assert_eq!(s.var_with(arrow).unwrap(), 2.0);
+    assert_eq!(s.std_with(arrow).unwrap(), 2.0f64.sqrt());
+    // The default options are pandas'.
+    let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
+    assert_eq!(s.var_with(AggOptions::default()).unwrap(), 2.0);
+    assert_eq!(s.std_with(AggOptions::new()).unwrap(), 2.0f64.sqrt());
 }
