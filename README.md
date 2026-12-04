@@ -122,6 +122,9 @@ let mask = ages.greater_than(Numeric::int32(40)).unwrap();
 // mask = [false, false, true, true]
 ```
 
+An aggregate result (`ScalarValue`) is a comparison operand too, compared
+in its own type: `ages.equal(&ages.max().unwrap())` marks the oldest.
+
 ### Null Handling
 
 ```rust
@@ -136,8 +139,14 @@ assert_eq!(cleaned.len(), 2);
 
 ### Aggregation
 
-All aggregation ignores null values. `mean()`, `std()`, and `var()` return
-`f64::NAN` for empty series or when fewer than 2 non-null values exist.
+All aggregation ignores null values, and NaN in float columns is skipped
+like a null, as in pandas' default `skipna=True`. `sum()` of an empty
+column, or one with only nulls and NaN, is 0; `mean()` is then `NaN`, and
+`std()`/`var()` are `NaN` with fewer than 2 values left. `sum_with`,
+`mean_with`, `std_with` and `var_with` take an `AggOptions`:
+`AggOptions::new().skipna(false)` lets NaN propagate instead, as in Arrow.
+`sum`/`mean`/`std`/`var` accept every integer width, `Float32` and
+`Float64`.
 
 ```rust
 let s = Series::from("vals", vec![10i32, 20, 30, 40]);
@@ -150,6 +159,11 @@ s.count();                                      // 4
 s.count_non_null();                              // 4
 s.std().unwrap();                               // sample std dev (NaN if < 2 values)
 s.var().unwrap();                               // sample variance (NaN if < 2 values)
+
+use rusticframes::AggOptions;
+let f = Series::from("f", vec![1.0, f64::NAN, 3.0]);
+f.sum().unwrap();                               // ScalarValue::Float64(4.0), NaN skipped
+f.sum_with(AggOptions::new().skipna(false)).unwrap(); // ScalarValue::Float64(NaN)
 ```
 
 ## DataFrame — Tabular Data
@@ -247,6 +261,12 @@ let by_age_desc = df.sort_by_desc("age").unwrap();  // oldest first
 let by_name     = df.sort_by_asc("name").unwrap();  // alphabetical
 ```
 
+Missing values (nulls, and NaN in float columns) sort last in both
+directions, like pandas' `na_position="last"`, and `-0.0` ties with `0.0`.
+`sort_by_columns_with` and `top_k_with` take a `SortOptions`, e.g.
+`SortOptions::new().nulls_last(false)` for missing values first, or
+`.nan_is_null(false)` to sort NaN as a number above `+inf`.
+
 ### Dates and Timestamps
 
 ```rust
@@ -293,13 +313,15 @@ let hi      = grouped.max("salary").unwrap();      // max salary per group
 let lo      = grouped.min("salary").unwrap();      // min salary per group
 ```
 
-Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. Aggregations ignore nulls and NaN; groups without valid values yield `NaN`. Rows with a missing key (null, or NaN in a float column) form a last group keyed by null, like pandas `dropna=False`; `group_by_with(&["k"], GroupByOptions { dropna: true, ..GroupByOptions::default() })` drops them instead.
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count` counts the rows of each group. The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are null. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
+
+Rows with a missing key (null, or NaN in a float column) form a last group keyed by null, like pandas `dropna=False`; `group_by_with(&["k"], GroupByOptions::new().dropna(true))` drops them instead, and `GroupByOptions::new().nan_is_null(false)` makes NaN a key of its own. `group_by_columns(&["a", "b"])` groups by several columns.
 
 ### Joins
 
 Three join types supported. The right-hand join key column is excluded from the result. If a right column name collides with a left column, `_right` is appended.
 
-Both key columns must be strings or both must be numeric (mixing them is an error). Numeric keys are compared in the `f64` domain: `1`, `1.0`, and `true` match each other, `NaN` matches `NaN`, and values above 2^53 lose precision.
+Both key columns must be in the same domain: strings, numbers (any integer or float width), booleans, or one temporal type and unit; mixing them is an error. Numbers compare by exact value: `Int32 1`, `Int64 1` and `Float64 1.0` match each other, and integers above 2^53 stay distinct. A missing key matches a missing key on the other side, like pandas `merge` (in float columns null and NaN are the same missing value); `join_inner_with`/`join_left_with`/`join_outer_with` with `JoinOptions::new().nulls_equal(false)` make a null key match nothing, and `.nan_is_null(false)` makes NaN match only NaN. `join_inner_on`/`join_left_on`/`join_outer_on` join on several key columns.
 
 ```rust
 let employees  = read_csv("employees.csv").unwrap();
@@ -384,22 +406,22 @@ match df.select("missing_column") {
 ## Supported Types
 
 | Arrow Type | Rust Type | Filter | Sort | Shuffle | Arithmetic | Aggregation |
-|---|---|---|---|---|---|---|---|
-| `Int8` | `i8` | ✓ | ✓ | ✓ | — | — |
-| `Int16` | `i16` | ✓ | ✓ | ✓ | — | — |
+|---|---|---|---|---|---|---|
+| `Int8` | `i8` | ✓ | ✓ | ✓ | — | ✓ |
+| `Int16` | `i16` | ✓ | ✓ | ✓ | — | ✓ |
 | `Int32` | `i32` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `Int64` | `i64` | ✓ | ✓ | ✓ | — | ✓ |
-| `UInt8` | `u8` | ✓ | ✓ | ✓ | — | — |
-| `UInt16` | `u16` | ✓ | ✓ | ✓ | — | — |
-| `UInt32` | `u32` | ✓ | ✓ | ✓ | — | — |
-| `UInt64` | `u64` | ✓ | ✓ | ✓ | — | — |
-| `Float32` | `f32` | ✓ | ✓ | ✓ | — | ✓ |
-| `Float64` | `f64` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `Int64` | `i64` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `UInt8` | `u8` | ✓ | ✓ | ✓ | — | ✓ |
+| `UInt16` | `u16` | ✓ | ✓ | ✓ | — | ✓ |
+| `UInt32` | `u32` | ✓ | ✓ | ✓ | — | ✓ |
+| `UInt64` | `u64` | ✓ | ✓ | ✓ | — | ✓ |
+| `Float32` | `f32` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
+| `Float64` | `f64` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
 | `Utf8` | `&str` / `String` | ✓ | ✓ | ✓ | — | — |
 | `Boolean` | `bool` | ✓ | ✓ | ✓ | — | — |
-| `Date32` | `i32` days | ✓ | ✓ | ✓ | — | ✓ |
-| `Date64` | `i64` ms | ✓ | ✓ | ✓ | — | ✓ |
-| `Timestamp (any unit)` | `i64` | ✓ | ✓ | ✓ | — | ✓ |
+| `Date32` | `i32` days | ✓ | ✓ | ✓ | — | `min`/`max` |
+| `Date64` | `i64` ms | ✓ | ✓ | ✓ | — | `min`/`max` |
+| `Timestamp (any unit)` | `i64` | ✓ | ✓ | ✓ | — | `min`/`max` |
 
 All listed types can be used as group-by and join keys.
 
@@ -419,9 +441,9 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 **Core design decisions:**
 
-- **Single-key joins and group-by.** Both use a dual-HashMap strategy: numeric keys are converted to exact, ordered 128-bit keys without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Group results are emitted in deterministic key order. Multi-key operations are not yet supported.
+- **Joins and group-by on one or several keys.** Both use a dual-HashMap strategy: numeric keys are converted to exact, ordered 128-bit keys without per-row heap allocation, while string keys use `HashMap<String, ...>` with keys borrowed from the Arrow array. Group results are emitted in deterministic key order. Several key columns (`group_by_columns`, `join_*_on`) are folded into one composite id per row.
 
-- **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized and NaN matches NaN. Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
+- **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized, and a missing key (null, or NaN in a float column) matches a missing key, as in pandas `merge` (`JoinOptions` changes this). Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
 
 - **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers, `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `min`/`max` return a `ScalarValue` of the column's own type (`Null` when there is no value); `mean`/`std`/`var` return `f64`. Group-by `sum` follows the same families (`Int64`/`UInt64` exact, `Float32`/`Float64` kept) and `mean` is `Float64`; group-by `min`/`max` keep the column's type and return null for empty groups.
 

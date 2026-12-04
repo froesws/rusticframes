@@ -7,23 +7,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `ScalarValue`: a typed aggregate result (`Null`, every integer width, `Float32`/`Float64`, `Date32`/`Date64`, `Timestamp` with unit and timezone) with `is_null`, `as_f64`, `as_i64`, `data_type` and `Display`.
-- `DataFrame::join_inner_with`, `join_left_with`, `join_outer_with` and `JoinOptions { nulls_equal, nan_is_null }`: `nulls_equal: false` makes null keys match nothing, `nan_is_null: false` makes NaN a value that matches only NaN. The defaults are pandas `merge`.
-- `DataFrame::sort_by_columns_with`, `DataFrame::top_k_with` and `SortOptions { nulls_last, nan_is_null }`: missing values first instead of last, and NaN sorted as a number above `+inf` instead of as null. The defaults are pandas' behaviour.
-- `DataFrame::group_by_with` and `GroupByOptions { dropna, nan_is_null }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default; `nan_is_null: false` makes NaN a key value of its own (after every number, before the null group).
-- `Series::sum` and `Series::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added). Sums are exact and never wrap (pandas wraps `int64`/`uint64` totals past their range) and are rounded to `f64` once at the end; the SIMD kernels stay bit-identical across levels.
+- `Series::and`, `Series::or` and `Series::not` combine boolean masks with three-valued (Kleene) logic.
+- `Series::is_in`, like pandas `isin`: a null-free boolean mask; numbers of any width compare by exact value, and NaN matches NaN.
+- `read_parquet_columns` reads only the listed columns of a Parquet file.
+- `DataFrame::concat` stacks frames with the same column names and types vertically.
+- Multi-column operations: `DataFrame::group_by_columns`, `join_inner_on`/`join_left_on`/`join_outer_on`, `sort_by_columns`, and `top_k` (the first `k` rows of that order).
+- Column expressions evaluated eagerly: `Expr` built with `col`, `lit`, `lit_date` and `alias`, arithmetic (`+ - * % /`, with lossless literal coercion and pandas true division for `/`), comparisons (`eq`, `neq`, `lt`, `lt_eq`, `gt`, `gt_eq`, `between`), `and`/`or`/`not`, `is_in`, `is_null`/`is_not_null` and `starts_with`; run them with `Expr::evaluate`, `DataFrame::filter`, `DataFrame::with_columns` and `DataFrame::select_exprs`.
+- `ScalarValue`: a typed aggregate result (`Null`, every integer width, `Float32`/`Float64`, `Date32`/`Date64`, `Timestamp` with unit and timezone) with `is_null`, `as_f64`, `as_i64`, `as_u64` (lossless above `i64::MAX`; `None` for negative values, floats and `Null`), `data_type` and `Display`. `From` builds it from every primitive integer and float type (`ScalarValue::from(3u8)` is `UInt8(3)`).
+- `ScalarValue` (owned or borrowed) is a comparison operand: `s.equal(&s.max()?)` compares in the value's own type, so a `UInt64` above 2^53 stays exact. A value of another type, or `ScalarValue::Null`, is an error.
+- `DataFrame::join_inner_with`, `join_left_with`, `join_outer_with` and `JoinOptions` (`nulls_equal`, `nan_is_null`): `nulls_equal(false)` makes null keys match nothing, `nan_is_null(false)` makes NaN a value that matches only NaN. The defaults are pandas `merge`.
+- `DataFrame::sort_by_columns_with`, `DataFrame::top_k_with` and `SortOptions` (`nulls_last`, `nan_is_null`): missing values first instead of last, and NaN sorted as a number above `+inf` instead of as null. The defaults are pandas' behaviour.
+- `DataFrame::group_by_with` and `GroupByOptions` (`dropna`, `nan_is_null`): `dropna(true)` drops rows with a missing key in any key column, like pandas' default; `nan_is_null(false)` makes NaN a key value of its own (after every number, before the null group).
+- `AggOptions` (`skipna`, default `true` like pandas) with `Series::sum_with`, `mean_with`, `std_with`, `var_with` and `GroupedDataFrame::sum_with`, `mean_with`: `skipna(false)` lets NaN propagate, as in Arrow.
+- The options structs (`SortOptions`, `JoinOptions`, `GroupByOptions`, `AggOptions`) are built with `new()` (the pandas defaults, same as `default()`) and one `const` method per field, e.g. `SortOptions::new().nulls_last(false)`, so they can be constants. They are `#[non_exhaustive]`: struct literals do not compile outside the crate, and new options can be added without breaking callers. They implement `PartialEq`, `Eq` and `Hash`; the fields stay public for reading.
+- `Series::sum`, `mean`, `std` and `var` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added). Integer sums are exact: accumulated in 128 bits and returned as an `Int64` or `UInt64` `ScalarValue` (see Changed), with `ArithmeticOverflow` instead of wrapping when the total leaves that type (pandas wraps). `mean` divides the exact sum once; `std` and `var` convert each value to `f64` for the deviations, as pandas does. The SIMD kernels stay bit-identical across levels.
 - `Series::min` and `Series::max` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added), compared exactly in the column's type.
 - `GroupedDataFrame::sum` and `GroupedDataFrame::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added); `mean` returns `Float64`.
 - `sort_by*`, `sort_by_columns*` and `top_k*` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added).
-- `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).
+- `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`), and `Float32` for every operation but `modulo`.
 - New `rayon` feature: multithreaded kernels.
 - Runtime CPU dispatch (`simd` feature): aggregation and arithmetic kernels are compiled for SSE2, SSE4.2, AVX2 and AVX-512 and the best supported level is chosen at first use. `simd_level()` reports it; `RUSTICFRAMES_SIMD` caps it.
+- Parallel `sum` and `mean` for numeric columns longer than 65 536 elements (`rayon` feature).
+- Parallel `min`/`max` for all supported numeric and date types, with deterministic NaN-skipping semantics (`rayon` feature).
+- Parallel `std`/`var` (`rayon` feature).
+- Parallel group-by aggregations (`count`/`sum`/`mean`/`min`/`max`) for tables with at least 1024 groups, preserving deterministic key order (`rayon` feature).
+- Parallel left-side scan in joins for left sides longer than 65 536 rows, preserving left-row output order (`rayon` feature).
+- Parallel sort for key sets longer than 65 536 elements (`rayon` feature).
+- Parallel numeric key extraction for columns longer than 65 536 elements (`rayon` feature).
+- SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
+- SIMD-accelerated `add`/`subtract` for null-free `Int32` and `Int64` columns, with per-lane overflow detection.
+- SIMD float arithmetic now also handles columns with nulls (validity handled per lane).
+- SIMD-accelerated `sum`, `min`, and `max` on null-free `Float64` columns.
+- SIMD-accelerated `std` and `var` on null-free `Float64` columns.
 
 ### Changed
 
 - **Breaking:** `GroupedDataFrame::sum` keeps the integer family: signed integer columns give an `Int64` column and unsigned ones a `UInt64` column, summed exactly (previously `Float64`, rounded above 2^53); `Float32` columns give `Float32` (pandas groupby keeps float32) and `Float64` stays `Float64`. A group total outside the result type returns `ArithmeticOverflow` (pandas wraps). Groups without a valid value still sum to 0 and `mean` still returns `Float64`.
 - **Breaking:** `Series::min` and `Series::max` return `Result<ScalarValue, _>` instead of `Option<f64>`. The value keeps the column's type (every integer width, `Float32`/`Float64`, `Date32`/`Date64`, `Timestamp` with its unit and timezone), as in pandas, so `Int64`/`UInt64` values above 2^53 are exact; an empty or all-null column gives `ScalarValue::Null`. NaN is still ignored.
-- **Breaking:** `Series::sum` returns `Result<ScalarValue, _>` instead of `f64`. Signed integer columns sum to an exact `Int64` and unsigned ones to an exact `UInt64` (pandas also promotes small integers to int64/uint64), `Float32` to `Float32` and `Float64` to `Float64`; an empty or all-null column sums to zero. A total outside the result type returns `ArithmeticOverflow` (pandas wraps; `Series` arithmetic also errors). `mean`, `std` and `var` still return `f64` and do not change.
+- **Breaking:** `Series::sum` returns `Result<ScalarValue, _>` instead of `f64`. Signed integer columns sum to an exact `Int64` and unsigned ones to an exact `UInt64` (pandas also promotes small integers to int64/uint64), `Float32` to `Float32` and `Float64` to `Float64`; an empty or all-null column sums to zero. A total outside the result type returns `ArithmeticOverflow` (pandas wraps; `Series` arithmetic also errors). `mean`, `std` and `var` still return `f64`.
+- **Breaking:** `Series::sum`, `mean`, `std`, `var` and `GroupedDataFrame::sum`, `mean` skip NaN in float columns like a null, as pandas does by default (`skipna=True`); previously NaN propagated. A column or group with only nulls and NaN sums to 0 and has a NaN mean; NaN counts neither for the mean nor for the n-1 divisor of `std`/`var`. A float sum starts from `+0.0`, so `[-0.0]` and `[-0.0, NaN]` sum to `+0.0`, as in pandas. The `*_with` methods with `AggOptions::new().skipna(false)` keep the old propagation. Results are bit-identical to the same column with its NaN made null.
+- **Breaking:** join and group-by keys are exact: integers, dates and timestamps no longer go through `f64`, so values above 2^53 (large IDs, nanosecond timestamps) stay distinct. Numbers of any width still match by value (`Int32 1`, `Int64 1`, `Float64 1.0`).
+- **Breaking:** join keys must share a domain (strings, numbers, booleans, or one temporal type and unit); a boolean no longer matches `0`/`1` and a `Date32` no longer matches a `Timestamp`. Other combinations return `TypeMismatch`.
+- **Breaking:** `GroupedDataFrame::min` and `max` keep the column's type (dates stay dates, `Int64` stays exact) and give null for a group without a valid value, instead of a `Float64` column with NaN; `count` is an `Int64` column.
 - Sorting (`sort_by*`, `top_k`) puts missing values last in both directions, like pandas' `na_position="last"`; NaN in float columns counts as missing, like null.
 - Sorting treats `-0.0` and `0.0` as equal (ties keep row order), like pandas.
 - `Series` comparisons (`greater_than`, `less_than`, `equal`, `not_equal`, `greater_than_or_equal`, `less_than_or_equal`) follow pandas on float columns: every comparison with NaN is `false` except `not_equal`, and `-0.0` equals `0.0`. Previously Arrow's total order made `NaN > 1` and `NaN == NaN` true and `-0.0 < 0.0`. Expressions share the same code.
@@ -32,25 +57,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `simd` and `rayon` are now enabled by default; the `wide` dependency is gone.
 - Aggregations, arithmetic and their parallel versions give bit-identical results across SIMD levels, feature sets and thread counts.
 - `std`/`var` use a two-pass algorithm (mean, then squared deviations), like pandas, instead of Welford.
+- `Series::min`/`max` and `Display` handle every timestamp unit, with or without a timezone.
 - Arithmetic writes results straight into the output buffer (no per-row builder), 4x to 27x faster on 1M rows; aggregations with nulls 2x to 5x faster.
 - A zero divisor in a null row no longer triggers the error-search path.
-
-### Changed
-
-- Parallel `sum` for `Int32`/`Int64`/`Float32`/`Float64` columns longer than 65 536 elements (`rayon` feature).
-- Parallel `min`/`max` for all supported numeric and date types, with deterministic NaN-skipping semantics (`rayon` feature).
-- Parallel `std`/`var` via chunked Welford accumulation with a sequential merge (`rayon` feature).
-- Parallel group-by aggregations (`count`/`sum`/`mean`/`min`/`max`) for tables with at least 1024 groups, preserving deterministic key order (`rayon` feature).
-- Parallel left-side scan in joins for left sides longer than 65 536 rows, preserving left-row output order (`rayon` feature).
-- Parallel sort for key sets longer than 65 536 elements (`rayon` feature).
-- Parallel numeric key extraction for columns longer than 65 536 elements (`rayon` feature).
-
-- SIMD-accelerated arithmetic extended to null-free `Float32` columns (previously `Float64` only).
-- SIMD-accelerated `add`/`subtract` for null-free `Int32` and `Int64` columns, with per-lane overflow detection.
-- SIMD float arithmetic now also handles columns with nulls (validity handled per lane).
-- SIMD-accelerated `sum`, `min`, and `max` on null-free `Float64` columns.
-- SIMD-accelerated `std` and `var` on null-free `Float64` columns (chunked Welford accumulation with a parallel merge).
-- Vectorized `Float64` key extraction for joins and group-by (null-free columns).
 
 ### Planned
 
