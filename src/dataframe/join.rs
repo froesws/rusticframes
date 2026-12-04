@@ -597,4 +597,48 @@ impl DataFrame {
     ) -> Result<DataFrame, RusticFramesError> {
         join_impl(self, other, left_on, right_on, JoinType::Left)
     }
+
+    /// Inner join on several key columns per side.
+    ///
+    /// `left_on[i]` is compared with `right_on[i]`; a row pair matches when
+    /// every pair of keys matches. The slices must have the same non-empty
+    /// length (otherwise an error is returned), and each pair follows the
+    /// single-key rules: same key domain or a
+    /// [`RusticFramesError::TypeMismatch`], numeric keys compared by exact
+    /// value across widths, NaN matching NaN, and a null in any key column
+    /// matching nothing (also not another null). Output layout, `_right`
+    /// renaming and row order are those of [`DataFrame::join_inner`].
+    pub fn join_inner_on(
+        &self,
+        _right: &DataFrame,
+        _left_on: &[&str],
+        _right_on: &[&str],
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("M0: multi-column joins")
+    }
+
+    /// Left join on several key columns per side; see
+    /// [`DataFrame::join_inner_on`] for the key rules and
+    /// [`DataFrame::join_left`] for the output layout.
+    pub fn join_left_on(
+        &self,
+        _right: &DataFrame,
+        _left_on: &[&str],
+        _right_on: &[&str],
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("M0: multi-column joins")
+    }
+
+    /// Outer join on several key columns per side; see
+    /// [`DataFrame::join_inner_on`] for the key rules and
+    /// [`DataFrame::join_outer`] for the output layout. Every left key
+    /// column is filled from its right counterpart for right-only rows.
+    pub fn join_outer_on(
+        &self,
+        _right: &DataFrame,
+        _left_on: &[&str],
+        _right_on: &[&str],
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("M0: multi-column joins")
+    }
 }
