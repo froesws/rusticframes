@@ -38,7 +38,7 @@
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
 use crate::utils::{
-    KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, numeric_keys, opt_indices_to_u32,
+    KeyColumn, KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, opt_indices_to_u32,
     take_rows,
 };
 use crate::{DataFrame, RusticFramesError, Series};
@@ -83,29 +83,24 @@ impl JoinMap {
     }
 
     fn build(col: &Series) -> Result<Self, RusticFramesError> {
-        let len = col.len();
-        if col.dtype() == &DataType::Utf8 {
-            let arr = col
-                .data()
-                .as_any()
-                .downcast_ref::<arrow::array::StringArray>()
-                .ok_or_else(|| crate::expected_array("StringArray"))?;
-            // Borrow the &str keys from the array and materialize owned
-            // Strings only for the distinct keys.
-            let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(len);
-            for i in 0..len {
-                if arr.is_valid(i) {
-                    borrowed.entry(arr.value(i)).or_default().push(i);
+        match KeyColumn::from_series(col)? {
+            KeyColumn::Str(arr) => {
+                // Borrow the &str keys from the array and materialize owned
+                // Strings only for the distinct keys.
+                let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    if arr.is_valid(i) {
+                        borrowed.entry(arr.value(i)).or_default().push(i);
+                    }
                 }
+                Ok(JoinMap::Str(
+                    borrowed
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect(),
+                ))
             }
-            Ok(JoinMap::Str(
-                borrowed
-                    .into_iter()
-                    .map(|(k, v)| (k.to_string(), v))
-                    .collect(),
-            ))
-        } else {
-            Ok(JoinMap::from_num_keys(&numeric_keys(col)?))
+            KeyColumn::Num(keys) => Ok(JoinMap::from_num_keys(&keys)),
         }
     }
 
@@ -174,46 +169,17 @@ fn emit_match(
     }
 }
 
-// The left side's join keys, extracted once: borrowed strings, or numeric
-// keys (also used for the composite ids of multi-column joins).
-enum LeftKeys<'a> {
-    Str(&'a arrow::array::StringArray),
-    Num(Vec<Option<NumKey>>),
-}
-
-impl<'a> LeftKeys<'a> {
-    fn from_col(col: &'a Series) -> Result<Self, RusticFramesError> {
-        if col.dtype() == &DataType::Utf8 {
-            let arr = col
-                .data()
-                .as_any()
-                .downcast_ref::<arrow::array::StringArray>()
-                .ok_or_else(|| crate::expected_array("StringArray"))?;
-            Ok(LeftKeys::Str(arr))
-        } else {
-            Ok(LeftKeys::Num(numeric_keys(col)?))
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            LeftKeys::Str(arr) => arr.len(),
-            LeftKeys::Num(keys) => keys.len(),
-        }
-    }
-
-    // Right rows matching left row `i`; null keys match nothing.
-    fn matches<'m>(&self, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
-        match self {
-            LeftKeys::Str(arr) => {
-                if arr.is_valid(i) {
-                    map.lookup_str(arr.value(i)).map(Vec::as_slice)
-                } else {
-                    None
-                }
+// Right rows matching left row `i`; null keys match nothing.
+fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
+    match keys {
+        KeyColumn::Str(arr) => {
+            if arr.is_valid(i) {
+                map.lookup_str(arr.value(i)).map(Vec::as_slice)
+            } else {
+                None
             }
-            LeftKeys::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)).map(Vec::as_slice),
         }
+        KeyColumn::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)).map(Vec::as_slice),
     }
 }
 
@@ -226,7 +192,7 @@ impl<'a> LeftKeys<'a> {
 // `PAR_MIN_LEN`, the row lookups run in parallel and the output lists are
 // reassembled in left-row order.
 fn build_index_lists(
-    left_keys: &LeftKeys,
+    left_keys: &KeyColumn,
     right_len: usize,
     right_map: &JoinMap,
     join_type: JoinType,
@@ -254,7 +220,7 @@ fn build_index_lists(
     for i in 0..left_len {
         emit_match(
             i,
-            left_keys.matches(i, right_map),
+            matches(left_keys, i, right_map),
             join_type,
             &mut out_left_indices,
             &mut out_right_indices,
@@ -302,7 +268,7 @@ fn append_unseen_right_rows(
 // scan.
 #[cfg(feature = "rayon")]
 fn par_match_pairs(
-    left_keys: &LeftKeys,
+    left_keys: &KeyColumn,
     right_map: &JoinMap,
     join_type: JoinType,
 ) -> Option<JoinIndexLists> {
@@ -313,7 +279,7 @@ fn par_match_pairs(
     }
     let pairs: Vec<(usize, Option<usize>)> = (0..left_len)
         .into_par_iter()
-        .flat_map_iter(|i| row_output(i, left_keys.matches(i, right_map), join_type))
+        .flat_map_iter(|i| row_output(i, matches(left_keys, i, right_map), join_type))
         .collect();
     Some(pairs.into_iter().unzip())
 }
@@ -479,10 +445,13 @@ fn join_impl(
     // One key pair joins on the columns directly; several are first folded
     // into one composite id per row.
     let (left_keys, right_map) = match key_pairs[..] {
-        [(left_col, right_col)] => (LeftKeys::from_col(left_col)?, JoinMap::build(right_col)?),
+        [(left_col, right_col)] => (
+            KeyColumn::from_series(left_col)?,
+            JoinMap::build(right_col)?,
+        ),
         _ => {
             let (left_ids, right_ids) = composite_ids(&key_pairs)?;
-            (LeftKeys::Num(left_ids), JoinMap::from_num_keys(&right_ids))
+            (KeyColumn::Num(left_ids), JoinMap::from_num_keys(&right_ids))
         }
     };
 
@@ -558,22 +527,13 @@ fn assign_ids<K: std::hash::Hash + Eq>(
 
 fn pair_ids(left: &Series, right: &Series) -> Result<PairIds, RusticFramesError> {
     let capacity = left.len() + right.len();
-    if left.dtype() == &DataType::Utf8 {
-        let strings = |col: &Series| -> Result<arrow::array::StringArray, RusticFramesError> {
-            col.data()
-                .as_any()
-                .downcast_ref::<arrow::array::StringArray>()
-                .cloned()
-                .ok_or_else(|| crate::expected_array("StringArray"))
-        };
-        let (l, r) = (strings(left)?, strings(right)?);
-        Ok(assign_ids(l.iter(), r.iter(), capacity))
-    } else {
-        Ok(assign_ids(
-            numeric_keys(left)?,
-            numeric_keys(right)?,
-            capacity,
-        ))
+    match (
+        KeyColumn::from_series(left)?,
+        KeyColumn::from_series(right)?,
+    ) {
+        (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity)),
+        (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity)),
+        _ => Err(crate::expected_array("matching key columns")),
     }
 }
 

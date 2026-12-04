@@ -8,9 +8,9 @@
 
 use crate::error::RusticFramesError;
 use crate::series::Series;
-use crate::utils::{KeyDomain, NumKey, key_domain, numeric_keys};
+use crate::utils::{KeyColumn, KeyDomain, NumKey, key_domain};
 use ahash::AHashSet;
-use arrow::array::{Array, BooleanArray, StringArray};
+use arrow::array::{Array, BooleanArray};
 use std::sync::Arc;
 
 impl Series {
@@ -31,28 +31,28 @@ impl Series {
         }
         // A null element matches only if `values` holds a null (pandas isin).
         let null_matches = values.data().null_count() > 0;
-        let hits: Vec<bool> = if domain == KeyDomain::Str {
-            let wanted: AHashSet<&str> = strings(values)?.iter().flatten().collect();
-            strings(self)?
-                .iter()
-                .map(|v| v.map_or(null_matches, |v| wanted.contains(v)))
-                .collect()
-        } else {
+        let hits: Vec<bool> = match (
+            KeyColumn::from_series(self)?,
+            KeyColumn::from_series(values)?,
+        ) {
+            (KeyColumn::Str(own), KeyColumn::Str(wanted)) => {
+                let wanted: AHashSet<&str> = wanted.iter().flatten().collect();
+                own.iter()
+                    .map(|v| v.map_or(null_matches, |v| wanted.contains(v)))
+                    .collect()
+            }
             // Exact join keys: numbers compare by value across widths, NaN
             // matches NaN and -0.0 matches 0.0.
-            let wanted: AHashSet<NumKey> = numeric_keys(values)?.into_iter().flatten().collect();
-            numeric_keys(self)?
-                .into_iter()
-                .map(|k| k.map_or(null_matches, |k| wanted.contains(&k)))
-                .collect()
+            (KeyColumn::Num(own), KeyColumn::Num(wanted)) => {
+                let wanted: AHashSet<NumKey> = wanted.into_iter().flatten().collect();
+                own.into_iter()
+                    .map(|k| k.map_or(null_matches, |k| wanted.contains(&k)))
+                    .collect()
+            }
+            _ => unreachable!("the key domains were checked to be equal"),
         };
         Ok(Series::new(self.name(), Arc::new(BooleanArray::from(hits))))
     }
-}
-
-fn strings(s: &Series) -> Result<&StringArray, RusticFramesError> {
-    s.as_primitive::<StringArray>()
-        .ok_or_else(|| crate::expected_array("StringArray"))
 }
 
 #[cfg(test)]

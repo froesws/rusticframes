@@ -6,11 +6,10 @@
 //! `NO_GROUP`. Numeric keys are hashed as exact total-order keys (see
 //! `utils::numeric_keys`), string keys as borrowed `&str`.
 
-use crate::utils::numeric_keys;
+use crate::utils::{KeyColumn, KeyDomain, key_domain};
 use crate::{RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::Array;
-use arrow::datatypes::DataType;
 use std::hash::Hash;
 
 /// Group id of rows whose key is null: they belong to no group.
@@ -111,38 +110,16 @@ impl Groups {
 /// semantics.
 pub(crate) fn dense_ids(col: &Series) -> Result<Groups, RusticFramesError> {
     let len = col.len();
-    let is_numeric = matches!(
-        col.dtype(),
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Date32
-            | DataType::Date64
-            | DataType::Timestamp(_, _)
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Boolean
-    );
-    if is_numeric {
-        let keys = numeric_keys(col)?;
-        Groups::from_keys(keys.into_iter(), len)
-    } else if let Some(arr) = col
-        .data()
-        .as_any()
-        .downcast_ref::<arrow::array::StringArray>()
-    {
-        Groups::from_keys(arr.iter(), len)
-    } else {
-        // Remaining dtypes have no meaningful grouping semantics.
-        Err(RusticFramesError::OperationNotSupported(format!(
+    if key_domain(col.dtype()) == KeyDomain::Unsupported {
+        // These dtypes have no meaningful grouping semantics.
+        return Err(RusticFramesError::OperationNotSupported(format!(
             "group_by not supported for {:?}",
             col.dtype()
-        )))
+        )));
+    }
+    match KeyColumn::from_series(col)? {
+        KeyColumn::Str(arr) => Groups::from_keys(arr.iter(), len),
+        KeyColumn::Num(keys) => Groups::from_keys(keys.into_iter(), len),
     }
 }
 

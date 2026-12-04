@@ -317,6 +317,42 @@ pub(crate) fn numeric_keys(
     Ok(keys)
 }
 
+/// The values of a join/group-by key column, extracted once: borrowed
+/// strings, or exact numeric keys for every other supported dtype.
+///
+/// The dtype dispatch happens here, once per column; the per-row code that
+/// consumes it stays generic over the key type.
+pub(crate) enum KeyColumn<'a> {
+    /// A `Utf8` column, borrowed.
+    Str(&'a arrow::array::StringArray),
+    /// Any other key dtype, as exact [`NumKey`]s (see [`numeric_keys`]).
+    Num(Vec<Option<NumKey>>),
+}
+
+impl<'a> KeyColumn<'a> {
+    /// Extracts the keys of `col`; dtypes without key semantics give the
+    /// error of [`numeric_keys`].
+    pub(crate) fn from_series(
+        col: &'a crate::Series,
+    ) -> Result<Self, crate::error::RusticFramesError> {
+        if col.dtype() == &arrow::datatypes::DataType::Utf8 {
+            let arr = col
+                .as_primitive::<arrow::array::StringArray>()
+                .ok_or_else(|| expected_array("StringArray"))?;
+            Ok(KeyColumn::Str(arr))
+        } else {
+            Ok(KeyColumn::Num(numeric_keys(col)?))
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            KeyColumn::Str(arr) => arrow::array::Array::len(*arr),
+            KeyColumn::Num(keys) => keys.len(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod key_tests {
     use super::*;
