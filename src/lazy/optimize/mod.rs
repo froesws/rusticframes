@@ -50,6 +50,7 @@ pub struct OptimizeOptions {
 
 impl OptimizeOptions {
     /// Every rewrite on, as [`OptimizeOptions::default`].
+    #[must_use]
     pub const fn new() -> Self {
         OptimizeOptions {
             predicate_pushdown: true,
@@ -60,6 +61,7 @@ impl OptimizeOptions {
     }
 
     /// Every rewrite off: the plan runs as built.
+    #[must_use]
     pub const fn none() -> Self {
         OptimizeOptions {
             predicate_pushdown: false,
@@ -70,24 +72,28 @@ impl OptimizeOptions {
     }
 
     /// Sets [`predicate_pushdown`](OptimizeOptions::predicate_pushdown).
+    #[must_use]
     pub const fn predicate_pushdown(mut self, on: bool) -> Self {
         self.predicate_pushdown = on;
         self
     }
 
     /// Sets [`filter_merge`](OptimizeOptions::filter_merge).
+    #[must_use]
     pub const fn filter_merge(mut self, on: bool) -> Self {
         self.filter_merge = on;
         self
     }
 
     /// Sets [`top_k`](OptimizeOptions::top_k).
+    #[must_use]
     pub const fn top_k(mut self, on: bool) -> Self {
         self.top_k = on;
         self
     }
 
     /// Sets [`projection_pushdown`](OptimizeOptions::projection_pushdown).
+    #[must_use]
     pub const fn projection_pushdown(mut self, on: bool) -> Self {
         self.projection_pushdown = on;
         self
