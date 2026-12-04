@@ -237,3 +237,259 @@ fn test_many_groups_match_a_row_by_row_reference() {
         assert_eq!(max.row(i).unwrap()[1], hi.to_string(), "max {k}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-column grouping. Expected values come from pandas
+// (`df.groupby([...]).sum()/count()/mean()/min()/max()`).
+// ---------------------------------------------------------------------------
+
+fn rows_of(df: &DataFrame) -> Vec<Vec<String>> {
+    rows(df)
+}
+
+fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|r| r.iter().map(|s| s.to_string()).collect())
+        .collect()
+}
+
+fn names(df: &DataFrame) -> Vec<String> {
+    df.columns().iter().map(|c| c.name().to_string()).collect()
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_two_int_keys() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 2, 1, 2, 1]),
+        Series::from("b", vec![10i64, 10, 20, 10, 10]),
+        Series::from("v", vec![1i32, 2, 3, 4, 5]),
+    ])
+    .unwrap();
+    let g = df.group_by_columns(&["a", "b"]).unwrap();
+    let sum = g.sum("v").unwrap();
+    assert_eq!(names(&sum), ["a", "b", "v_sum"]);
+    assert_eq!(
+        rows_of(&sum),
+        vv(&[&["1", "10", "6"], &["1", "20", "3"], &["2", "10", "6"]])
+    );
+    assert_eq!(
+        rows_of(&g.count().unwrap()),
+        vv(&[&["1", "10", "2"], &["1", "20", "1"], &["2", "10", "2"]])
+    );
+    assert_eq!(
+        rows_of(&g.min("v").unwrap()),
+        vv(&[&["1", "10", "1"], &["1", "20", "3"], &["2", "10", "2"]])
+    );
+    assert_eq!(
+        rows_of(&g.max("v").unwrap()),
+        vv(&[&["1", "10", "5"], &["1", "20", "3"], &["2", "10", "4"]])
+    );
+    // The key columns keep their own dtypes.
+    assert_eq!(
+        sum.select("a").unwrap().dtype(),
+        df.select("a").unwrap().dtype()
+    );
+    assert_eq!(
+        sum.select("b").unwrap().dtype(),
+        df.select("b").unwrap().dtype()
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_int_and_string_keys() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![2i32, 1, 2, 1]),
+        Series::from("s", vec!["y", "x", "x", "x"]),
+        Series::from("v", vec![1.0f64, 2.0, 3.0, 4.0]),
+    ])
+    .unwrap();
+    let g = df.group_by_columns(&["a", "s"]).unwrap();
+    assert_eq!(
+        rows_of(&g.mean("v").unwrap()),
+        vv(&[&["1", "x", "3"], &["2", "x", "3"], &["2", "y", "1"]])
+    );
+    // Key order follows the given column order.
+    let g = df.group_by_columns(&["s", "a"]).unwrap();
+    assert_eq!(
+        rows_of(&g.count().unwrap()),
+        vv(&[&["x", "1", "2"], &["x", "2", "1"], &["y", "2", "1"]])
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_groups_are_in_lexicographic_key_order() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![2i32, -1, 2, -1, 0]),
+        Series::from("b", vec![1i32, 2, 2, 1, 5]),
+        Series::from("v", vec![1i32; 5]),
+    ])
+    .unwrap();
+    let counts = df.group_by_columns(&["a", "b"]).unwrap().count().unwrap();
+    assert_eq!(
+        rows_of(&counts),
+        vv(&[
+            &["-1", "1", "1"],
+            &["-1", "2", "1"],
+            &["0", "5", "1"],
+            &["2", "1", "1"],
+            &["2", "2", "1"]
+        ])
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_null_in_any_key_drops_the_row() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![Some(1i32), None, Some(1), Some(2), None]),
+        Series::from("b", vec![Some("x"), Some("x"), None, Some("x"), None]),
+        Series::from("v", vec![1i32, 2, 3, 4, 5]),
+    ])
+    .unwrap();
+    let g = df.group_by_columns(&["a", "b"]).unwrap();
+    assert_eq!(
+        rows_of(&g.sum("v").unwrap()),
+        vv(&[&["1", "x", "1"], &["2", "x", "4"]])
+    );
+    assert_eq!(
+        rows_of(&g.count().unwrap()),
+        vv(&[&["1", "x", "1"], &["2", "x", "1"]])
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_nan_key_forms_groups_and_sorts_last() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![f64::NAN, 1.0, f64::NAN, f64::NAN]),
+        Series::from("b", vec![1i32, 1, 1, 2]),
+        Series::from("v", vec![1i32, 2, 3, 4]),
+    ])
+    .unwrap();
+    let sum = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
+    assert_eq!(
+        rows_of(&sum),
+        vv(&[&["1", "1", "2"], &["NaN", "1", "4"], &["NaN", "2", "4"]])
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_key_column_named_like_the_aggregate() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 1, 2]),
+        Series::from("v_sum", vec![1i32, 1, 1]),
+        Series::from("count", vec![5i32, 5, 5]),
+        Series::from("v", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    // The aggregate column avoids every key column name, not just the first.
+    let sum = df
+        .group_by_columns(&["k", "v_sum"])
+        .unwrap()
+        .sum("v")
+        .unwrap();
+    assert_eq!(names(&sum), ["k", "v_sum", "v_sum_agg"]);
+    assert_eq!(rows_of(&sum), vv(&[&["1", "1", "3"], &["2", "1", "3"]]));
+    let count = df
+        .group_by_columns(&["k", "count"])
+        .unwrap()
+        .count()
+        .unwrap();
+    assert_eq!(names(&count), ["k", "count", "count_agg"]);
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_three_keys() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![true, false, true, true, false]),
+        Series::from("b", vec!["p", "p", "q", "p", "p"]),
+        Series::from("c", vec![1i64, 1, 1, 1, 2]),
+        Series::from("v", vec![1.0f64, 2.0, 3.0, 4.0, 5.0]),
+    ])
+    .unwrap();
+    let g = df.group_by_columns(&["a", "b", "c"]).unwrap();
+    assert_eq!(
+        rows_of(&g.sum("v").unwrap()),
+        vv(&[
+            &["false", "p", "1", "2"],
+            &["false", "p", "2", "5"],
+            &["true", "p", "1", "5"],
+            &["true", "q", "1", "3"]
+        ])
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_empty_frame_with_several_keys() {
+    let df = DataFrame::new(vec![
+        Series::from("a", Vec::<i32>::new()),
+        Series::from("b", Vec::<&str>::new()),
+        Series::from("v", Vec::<f64>::new()),
+    ])
+    .unwrap();
+    let g = df.group_by_columns(&["a", "b"]).unwrap();
+    assert_eq!(g.count().unwrap().shape(), (0, 3));
+    assert_eq!(g.sum("v").unwrap().shape(), (0, 3));
+    assert_eq!(g.max("v").unwrap().shape(), (0, 3));
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_single_column_matches_group_by() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![Some(3i64), None, Some(1), Some(3), Some(2)]),
+        Series::from(
+            "v",
+            vec![Some(1.5f64), Some(2.0), None, Some(4.0), Some(f64::NAN)],
+        ),
+    ])
+    .unwrap();
+    let one = df.group_by("k").unwrap();
+    let many = df.group_by_columns(&["k"]).unwrap();
+    assert_eq!(
+        rows_of(&one.count().unwrap()),
+        rows_of(&many.count().unwrap())
+    );
+    assert_eq!(
+        rows_of(&one.sum("v").unwrap()),
+        rows_of(&many.sum("v").unwrap())
+    );
+    assert_eq!(
+        rows_of(&one.mean("v").unwrap()),
+        rows_of(&many.mean("v").unwrap())
+    );
+    assert_eq!(
+        rows_of(&one.min("v").unwrap()),
+        rows_of(&many.min("v").unwrap())
+    );
+    assert_eq!(
+        rows_of(&one.max("v").unwrap()),
+        rows_of(&many.max("v").unwrap())
+    );
+}
+
+#[test]
+#[ignore = "M0: multi-column group_by not implemented yet"]
+fn test_invalid_column_lists() {
+    use crate::RusticFramesError;
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 2]),
+        Series::from("b", vec![1i32, 2]),
+    ])
+    .unwrap();
+    assert!(matches!(
+        df.group_by_columns(&[]),
+        Err(RusticFramesError::OperationNotSupported(_))
+    ));
+    assert!(matches!(
+        df.group_by_columns(&["a", "missing"]),
+        Err(RusticFramesError::ColumnNotFound(_))
+    ));
+    assert!(df.group_by_columns(&["a", "b", "a"]).is_err());
+}

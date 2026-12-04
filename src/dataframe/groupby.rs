@@ -128,6 +128,26 @@ impl DataFrame {
             groups,
         })
     }
+
+    /// Groups rows by the distinct combinations of several columns.
+    ///
+    /// Groups are emitted in lexicographic order of the keys, each column in
+    /// its own `group_by` order (numeric ascending with NaN last, booleans
+    /// false before true, strings by bytes). A row with a null in any key
+    /// column belongs to no group (pandas `dropna=True`). Aggregation results
+    /// have one key column per grouping column, in the given order, each
+    /// keeping its data type, followed by the aggregate column.
+    ///
+    /// Returns an error if `columns` is empty
+    /// ([`RusticFramesError::OperationNotSupported`]), names a column twice,
+    /// or names a column that does not exist
+    /// ([`RusticFramesError::ColumnNotFound`]).
+    pub fn group_by_columns(
+        &self,
+        _columns: &[&str],
+    ) -> Result<GroupedDataFrame, RusticFramesError> {
+        todo!("M0: multi-column group_by")
+    }
 }
 
 /// A grouped `DataFrame` produced by [`DataFrame::group_by`].
