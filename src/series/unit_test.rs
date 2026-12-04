@@ -3490,3 +3490,74 @@ fn test_min_max_small_cases_are_typed() {
     assert_eq!(s.min().unwrap(), ScalarValue::Null);
     assert_eq!(s.max().unwrap(), ScalarValue::Null);
 }
+
+// ---------------------------------------------------------------------------
+// std and var for every integer width. pandas converts integer columns to
+// float64 before `nanvar`, so the result must equal (bit for bit) the result
+// for the same values in a Float64 column; ddof=1.
+// ---------------------------------------------------------------------------
+
+macro_rules! int_std_var_tests {
+    ($($name:ident: $t:ty),* $(,)?) => {$(
+        #[test]
+        #[ignore = "followups: Series std and var for every integer type not implemented yet"]
+        fn $name() {
+            // pandas: pd.Series([2, 4, 4, 4, 5, 5, 7, 9], dtype=...).var() -> 32/7
+            let vals: Vec<$t> = vec![2, 4, 4, 4, 5, 5, 7, 9];
+            let s = Series::from("x", vals);
+            assert_eq!(s.var().unwrap(), 32.0 / 7.0);
+            assert_eq!(s.std().unwrap(), (32.0f64 / 7.0).sqrt());
+
+            // Nulls are skipped.
+            let vals: Vec<Option<$t>> = vec![Some(1), None, Some(3), None];
+            let s = Series::from("x", vals);
+            assert_eq!(s.var().unwrap(), 2.0);
+            assert_eq!(s.std().unwrap(), 2.0f64.sqrt());
+
+            // Fewer than two values: NaN, like pandas with ddof=1.
+            let s = Series::from("x", vec![Some(7 as $t), None]);
+            assert!(s.var().unwrap().is_nan());
+            assert!(s.std().unwrap().is_nan());
+            let s = Series::from("x", Vec::<$t>::new());
+            assert!(s.var().unwrap().is_nan());
+            assert!(s.std().unwrap().is_nan());
+
+            // Long enough for the parallel path, with nulls: bit-identical
+            // to the same values as Float64.
+            let len = 200_003usize;
+            let vals: Vec<Option<$t>> = (0..len)
+                .map(|i| (i % 13 != 4).then(|| (i % 101) as $t))
+                .collect();
+            let floats: Vec<Option<f64>> = vals.iter().map(|v| v.map(|x| x as f64)).collect();
+            let s = Series::from("x", vals);
+            let f = Series::from("x", floats);
+            assert_eq!(s.var().unwrap().to_bits(), f.var().unwrap().to_bits());
+            assert_eq!(s.std().unwrap().to_bits(), f.std().unwrap().to_bits());
+        }
+    )*};
+}
+
+int_std_var_tests!(
+    test_std_var_int8: i8,
+    test_std_var_int16: i16,
+    test_std_var_int32: i32,
+    test_std_var_int64: i64,
+    test_std_var_uint8: u8,
+    test_std_var_uint16: u16,
+    test_std_var_uint32: u32,
+    test_std_var_uint64: u64,
+);
+
+#[test]
+#[ignore = "followups: Series std and var for every integer type not implemented yet"]
+fn test_std_var_integer_extremes() {
+    // Negative values in a narrow signed type.
+    // pandas: pd.Series([-128, 127], dtype="int8").var() -> 32512.5 (255²/2)
+    let s = Series::from("x", vec![i8::MIN, i8::MAX]);
+    assert_eq!(s.var().unwrap(), 32_512.5);
+    // Large unsigned values: [0, 2^60] has mean 2^59 and m2 2^119, exact.
+    // pandas: pd.Series([0, 2**60], dtype="uint64").var() -> 2**119
+    let s = Series::from("x", vec![0u64, 1 << 60]);
+    assert_eq!(s.var().unwrap(), 2f64.powi(119));
+    assert_eq!(s.std().unwrap(), 2f64.powf(59.5));
+}
