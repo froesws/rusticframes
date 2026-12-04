@@ -26,8 +26,16 @@
 //!   left input, one that reads only right columns to the right input
 //!   (renamed back from `_right` names). Left join: only the left-side
 //!   predicates go down. Outer join: none.
-//! - Anything else (`Head`, `TopK`, `Aggregate`, `Concat`, sources, a step
-//!   that can fail): every predicate stays.
+//! - `Concat`: every predicate goes into every input (the inputs have the
+//!   output's column names).
+//! - `Aggregate` whose aggregates cannot fail: a predicate passes when every
+//!   column it reads is a group key that is not a float. Such a predicate
+//!   has the same value on every row of a group, so it keeps or removes
+//!   whole groups, and the groups it keeps see the same rows in the same
+//!   order. Float keys group NaN with null (with `nan_is_null`) and -0.0
+//!   with 0.0, so a predicate on them can differ within a group.
+//! - Anything else (`Head`, `TopK`, sources, a step that can fail): every
+//!   predicate stays.
 //!
 //! Predicates that stay are put back as one filter each, in the order
 //! they apply, right above the step that stopped them; merging them is
@@ -57,7 +65,7 @@ struct Predicates {
 /// Predicates travelling down, in the column names of the node they have
 /// reached. Stored from the last applied to the first, so that a filter
 /// absorbed on the way (applied before all of them) is a push.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pending(Vec<Expr>);
 
 // What `down` leaves for `up`.
@@ -175,9 +183,29 @@ impl DownUp for Predicates {
                 });
                 (State::keep(stay), vec![to_left, to_right])
             }
+            // With no input, nothing to push the predicates into.
+            LogicalPlan::Concat { inputs } if !inputs.is_empty() => {
+                (State::keep(Pending::default()), vec![pending; inputs.len()])
+            }
+            LogicalPlan::Aggregate { input, keys, .. } => {
+                let frame = self.schemas.of(input)?;
+                if node_may_fail(node, &[&frame]) {
+                    return Ok(stop(pending));
+                }
+                // The keys a predicate may read: not floats. Keys keep
+                // their names and dtypes in the output.
+                let mut usable: Vec<&Arc<str>> = Vec::with_capacity(keys.len());
+                for key in keys {
+                    if !frame.select(key)?.dtype().is_floating() {
+                        usable.push(key);
+                    }
+                }
+                let (pass, stay) =
+                    pending.split(|p| column_refs(p).iter().all(|c| usable.contains(&c)));
+                (State::keep(stay), vec![pass])
+            }
             LogicalPlan::DataFrameScan { .. }
             | LogicalPlan::ParquetScan { .. }
-            | LogicalPlan::Aggregate { .. }
             | LogicalPlan::TopK { .. }
             | LogicalPlan::Head { .. }
             | LogicalPlan::Join { .. }

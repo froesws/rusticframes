@@ -10,7 +10,6 @@ use crate::{AggExpr, DataFrame, Expr, GroupByOptions, Series, col, lit, lit_date
 const DF: &str = "DATAFRAME [a, b, c, d] (5 rows)";
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_filter_goes_into_every_concat_input() {
     let df = df();
     let (p, q) = (col("b").gt(lit(0.0)), col("c").eq(lit("x")));
@@ -31,7 +30,6 @@ fn test_a_filter_goes_into_every_concat_input() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_concat_inputs_may_order_their_columns_differently() {
     let df = df();
     let p = col("c").eq(lit("x")) & col("a").gt(lit(1));
@@ -51,7 +49,6 @@ fn test_concat_inputs_may_order_their_columns_differently() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_concat_of_one_plan_twice_filters_each_use() {
     let df = df();
     let p = col("d").is_not_null();
@@ -64,7 +61,6 @@ fn test_a_concat_of_one_plan_twice_filters_each_use() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_concat_input_that_may_fail_keeps_the_filter_above_it() {
     let df = df();
     let p = col("b").gt(lit(0.0));
@@ -89,7 +85,6 @@ fn test_a_concat_input_that_may_fail_keeps_the_filter_above_it() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_concat_pushdown_matches_eager_for_every_dtype() {
     let p = col("f64").neq(lit(0.0)) | col("d").gt(lit_date(1994, 8, 25));
     let q = col("s").starts_with("PROMO") | col("b");
@@ -108,7 +103,6 @@ fn test_concat_pushdown_matches_eager_for_every_dtype() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_filter_on_a_group_key_runs_before_the_group_by() {
     let df = df();
     let p = col("c").eq(lit("x"));
@@ -132,7 +126,6 @@ fn test_a_filter_on_a_group_key_runs_before_the_group_by() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_the_null_key_group_is_kept_or_dropped_the_same_way() {
     let df = df();
     for dropna in [false, true] {
@@ -163,7 +156,6 @@ fn test_the_null_key_group_is_kept_or_dropped_the_same_way() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_filter_on_some_keys_of_a_multi_key_group_by_passes() {
     let df = df();
     let aggs = [
@@ -195,7 +187,6 @@ fn test_a_filter_on_some_keys_of_a_multi_key_group_by_passes() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_filter_on_a_float_key_stays() {
     let df = df();
     // `b` holds NaN and -0.0; with a float key, a predicate on it could
@@ -240,7 +231,6 @@ fn test_a_filter_on_a_float_key_stays() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_filter_on_an_aggregate_stays() {
     let df = df();
     let p = col("m").gt(lit(1.0));
@@ -302,7 +292,6 @@ fn overflowing() -> DataFrame {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_a_group_by_that_may_fail_stops_the_filter() {
     let df = overflowing();
     let p = col("k").eq(lit("y"));
@@ -345,7 +334,6 @@ fn test_a_group_by_that_may_fail_stops_the_filter() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through concat and group-by keys not implemented yet"]
 fn test_group_by_pushdown_matches_eager_for_every_key_dtype() {
     let cases = [
         ("i32", col("i32").gt(lit(0))),

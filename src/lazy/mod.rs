@@ -87,9 +87,14 @@
 //!   column is read under the right side's name); below a left join only
 //!   one that reads the left side does, and none goes below an outer
 //!   join, since filtering first would change which rows get nulls.
+//!   A filter goes into every input of a `concat`, and below a group-by
+//!   when it reads only group keys that are not floats (it then keeps or
+//!   removes whole groups; float keys group NaN with null and -0.0 with
+//!   0.0, so a filter on them could split a group).
 //!   Filters, `select_exprs` and `with_columns` that can fail on values
-//!   (integer `+`, `-`, `*` and `%`) stop it: they always see the rows
-//!   they see as built. `head` and `top_k` stop it too.
+//!   (integer `+`, `-`, `*` and `%`), and group-bys that can (an integer
+//!   `sum` can overflow), stop it: they always see the rows they see as
+//!   built. `head` and `top_k` stop it too.
 //!
 //! ```
 //! use rusticframes::{DataFrame, Series, col, lit};
@@ -118,6 +123,13 @@
 //!     lf.explain_optimized().unwrap(),
 //!     "JOIN INNER ON [a = a]\n  DATAFRAME [a, b] (3 rows)\n  FILTER b > 1.0\n    DATAFRAME [a, b] (2 rows)\n"
 //! );
+//! // A filter on a group key removes whole groups: it runs first.
+//! let lf = df.lazy().group_by("a").mean("b").filter(col("a").gt(lit(1)));
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "AGGREGATE BY [a] [mean(b)]\n  FILTER a > 1\n    DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! assert_eq!(lf.collect().unwrap(), df.group_by("a").unwrap().mean("b").unwrap().filter(col("a").gt(lit(1))).unwrap());
 //! ```
 //!
 //! - **Filter merge**: adjacent filters become one, whose predicate is the
