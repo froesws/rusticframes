@@ -3038,7 +3038,6 @@ fn mask_words(mask: &Series) -> Vec<String> {
 macro_rules! nan_semantics_tests {
     ($scalar_test:ident, $series_test:ident, $ty:ty, $ctor:path) => {
         #[test]
-        #[ignore = "parity: Series comparisons follow pandas for NaN and signed zero not implemented yet"]
         fn $scalar_test() {
             let s = Series::from(
                 "x",
@@ -3090,7 +3089,6 @@ macro_rules! nan_semantics_tests {
         }
 
         #[test]
-        #[ignore = "parity: Series comparisons follow pandas for NaN and signed zero not implemented yet"]
         fn $series_test() {
             let s = Series::from(
                 "x",

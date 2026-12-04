@@ -79,7 +79,6 @@ use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray,
     Scalar, StringArray,
 };
-use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::compute::cast;
 use arrow::datatypes::{
     DataType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type,
@@ -598,9 +597,9 @@ fn evaluate_comparison(
     let len = df.shape().0;
     // The column side first: a literal on the left is turned around.
     let mask = match (literal_of(left), literal_of(right)) {
-        (Some(a), Some(b)) => compare_with_literal(op, &literal_column(a, len), b, len)?,
-        (Some(a), None) => compare_with_literal(flip(op), &right.evaluate(df)?, a, len)?,
-        (None, Some(b)) => compare_with_literal(op, &left.evaluate(df)?, b, len)?,
+        (Some(a), Some(b)) => compare_with_literal(op, &literal_column(a, len), b)?,
+        (Some(a), None) => compare_with_literal(flip(op), &right.evaluate(df)?, a)?,
+        (None, Some(b)) => compare_with_literal(op, &left.evaluate(df)?, b)?,
         (None, None) => compare_columns(op, &left.evaluate(df)?, &right.evaluate(df)?)?,
     };
     let name = format!(
@@ -674,13 +673,7 @@ fn compare_columns(
     if left.dtype() != right.dtype() {
         return Err(type_mismatch(op, left.dtype(), right.dtype()));
     }
-    let (left, right) = (without_signed_zero(left), without_signed_zero(right));
-    let mask = apply_comparison(op, &left, right.data().clone())?;
-    let nan = match (nan_mask(left.data()), nan_mask(right.data())) {
-        (Some(a), Some(b)) => Some(arrow::compute::or(&a, &b)?),
-        (a, b) => a.or(b),
-    };
-    Ok(nan.map_or(mask.clone(), |nan| apply_nan(op, mask, &nan)))
+    apply_comparison(op, left, right.data().clone())
 }
 
 // `column op value`, converting the literal (or, if that would lose
@@ -689,7 +682,6 @@ fn compare_with_literal(
     op: BinaryOp,
     column: &Series,
     value: &Literal,
-    len: usize,
 ) -> Result<BooleanArray, RusticFramesError> {
     let mut column = column.clone();
     let mut scalar = repeat(value, 1);
@@ -718,83 +710,7 @@ fn compare_with_literal(
     if column.dtype() != scalar.data_type() {
         return Err(type_mismatch(op, column.dtype(), scalar.data_type()));
     }
-    let column = without_signed_zero(&column);
-    let scalar = without_signed_zero_array(&scalar);
-    let mask = apply_comparison(op, &column, Scalar::new(scalar.clone()))?;
-    // Only a NaN literal can add NaNs beyond the column's own.
-    let nan = match nan_mask(&scalar) {
-        Some(_) => Some(BooleanArray::from(vec![true; len])),
-        None => nan_mask(column.data()),
-    };
-    Ok(nan.map_or(mask.clone(), |nan| apply_nan(op, mask, &nan)))
-}
-
-// `series` with every -0.0 of a float column turned into +0.0.
-fn without_signed_zero(series: &Series) -> Series {
-    series.derived(series.name(), without_signed_zero_array(series.data()))
-}
-
-// Arrow orders -0.0 below +0.0; IEEE (and pandas) treat them as equal.
-// Adding +0.0 maps -0.0 to +0.0 and leaves every other value, NaN
-// included, unchanged: a cheap pass the compiler vectorizes. Arrays of
-// other types are returned as they are.
-fn without_signed_zero_array(array: &ArrayRef) -> ArrayRef {
-    match array.data_type() {
-        DataType::Float32 => Arc::new(arrow::compute::unary::<_, _, Float32Type>(
-            array.as_primitive::<Float32Type>(),
-            |v| v + 0.0,
-        )),
-        DataType::Float64 => Arc::new(arrow::compute::unary::<_, _, Float64Type>(
-            array.as_primitive::<Float64Type>(),
-            |v| v + 0.0,
-        )),
-        _ => Arc::clone(array),
-    }
-}
-
-// Which elements of a float array are NaN (null elements are not), or
-// `None` for other types and for float arrays without any NaN.
-fn nan_mask(array: &ArrayRef) -> Option<BooleanArray> {
-    match array.data_type() {
-        DataType::Float32 => {
-            let a = array.as_primitive::<Float32Type>();
-            nan_flags(a.values(), a.nulls(), f32::is_nan)
-        }
-        DataType::Float64 => {
-            let a = array.as_primitive::<Float64Type>();
-            nan_flags(a.values(), a.nulls(), f64::is_nan)
-        }
-        _ => None,
-    }
-}
-
-// The NaN mask of `values`. A plain scan for any NaN comes first (it
-// vectorizes, and most arrays have none); the bitmap is only built when one
-// is found, and is dropped again if every NaN sits under a null.
-fn nan_flags<N: Copy>(
-    values: &[N],
-    nulls: Option<&NullBuffer>,
-    is_nan: fn(N) -> bool,
-) -> Option<BooleanArray> {
-    if !values.iter().any(|&v| is_nan(v)) {
-        return None;
-    }
-    let flags = BooleanBuffer::collect_bool(values.len(), |i| {
-        is_nan(values[i]) && nulls.is_none_or(|n| n.is_valid(i))
-    });
-    (flags.count_set_bits() > 0).then(|| BooleanArray::new(flags, None))
-}
-
-// Arrow orders NaN above every number; IEEE says every comparison with NaN
-// is false, except `!=`. Rewrites the values where `nan` is set, keeping
-// the nulls.
-fn apply_nan(op: BinaryOp, mask: BooleanArray, nan: &BooleanArray) -> BooleanArray {
-    let keep = !nan.values();
-    let mut values = mask.values() & &keep;
-    if op == BinaryOp::NotEq {
-        values = &values | nan.values();
-    }
-    BooleanArray::new(values, mask.nulls().cloned())
+    apply_comparison(op, &column, Scalar::new(scalar))
 }
 
 // Evaluates `left & right` or `left | right` (Kleene logic).
