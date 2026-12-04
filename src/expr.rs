@@ -1253,6 +1253,22 @@ mod tests {
     }
 
     #[test]
+    fn test_leap_day_of_a_leap_century() {
+        // 2000 is divisible by 400, so it has a 29th of February.
+        assert_eq!(
+            lit_date(2000, 2, 29),
+            Expr::Literal(Literal::Date32(11_016))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid date: 1900-02-29")]
+    fn test_leap_day_of_a_common_century_panics() {
+        // 1900 is divisible by 100 but not by 400.
+        let _ = lit_date(1900, 2, 29);
+    }
+
+    #[test]
     #[should_panic(expected = "lit_date: date out of Date32 range")]
     fn test_date_beyond_date32_panics_cleanly() {
         let _ = lit_date(i32::MAX, 1, 1);

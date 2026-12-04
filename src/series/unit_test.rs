@@ -2776,3 +2776,36 @@ fn test_arithmetic_above_parallel_threshold_matches_scalar() {
         assert_eq!(got, expected, "row {i}");
     }
 }
+
+#[test]
+fn test_date32_display_at_the_calendar_edges() {
+    let dates = Series::from_date32(
+        "d",
+        vec![i32::MIN, i32::MAX, 11_016, -25_508, -25_509, 0, -1],
+    );
+    let shown: Vec<String> = (0..dates.len())
+        .map(|i| dates.value_at(i).unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "-5877641-06-23",
+            "5881580-07-11",
+            "2000-02-29",
+            "1900-03-01",
+            "1900-02-28",
+            "1970-01-01",
+            "1969-12-31"
+        ]
+    );
+}
+
+#[test]
+fn test_date32_display_in_a_custom_format_at_the_edges() {
+    // 2000 is a leap year, 1900 is not: 1900-03-01 follows 1900-02-28.
+    let dates =
+        Series::from_date32("d", vec![11_016, -25_509, -25_508]).with_date_format("DD/MM/YYYY");
+    assert_eq!(dates.value_at(0).unwrap(), "29/02/2000");
+    assert_eq!(dates.value_at(1).unwrap(), "28/02/1900");
+    assert_eq!(dates.value_at(2).unwrap(), "01/03/1900");
+}
