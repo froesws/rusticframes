@@ -76,36 +76,50 @@ pub(super) fn transform_down_up<R: DownUp>(
 /// however many times it is used, so a shared subplan stays shared.
 pub(super) fn transform_up(
     plan: &Arc<LogicalPlan>,
-    mut rule: impl FnMut(
+    rule: impl FnMut(
         &Arc<LogicalPlan>,
         Vec<Arc<LogicalPlan>>,
     ) -> Result<Arc<LogicalPlan>, RusticFramesError>,
 ) -> Result<Arc<LogicalPlan>, RusticFramesError> {
-    // Old node -> its replacement. The old node is kept in the entry, so
-    // its address cannot be reused while the map lives.
-    let mut done: HashMap<*const LogicalPlan, (Arc<LogicalPlan>, Arc<LogicalPlan>)> =
-        HashMap::new();
+    memo_up(plan, &mut Memo::new(), rule)
+}
+
+/// Values of plan nodes, by node address. Each entry keeps its node
+/// alive, so an address is never reused for another node while the map
+/// lives.
+pub(super) type Memo<T> = HashMap<*const LogicalPlan, (Arc<LogicalPlan>, T)>;
+
+/// The value of `plan` under `f`, which gets each node with its inputs'
+/// values in [`LogicalPlan::inputs`] order. Values already in `memo` are
+/// reused; each missing one is computed once (inputs first, left to
+/// right) and stored.
+pub(super) fn memo_up<T: Clone>(
+    plan: &Arc<LogicalPlan>,
+    memo: &mut Memo<T>,
+    mut f: impl FnMut(&Arc<LogicalPlan>, Vec<T>) -> Result<T, RusticFramesError>,
+) -> Result<T, RusticFramesError> {
     // (node, inputs already pushed)
     let mut todo = vec![(Arc::clone(plan), false)];
     while let Some((node, expanded)) = todo.pop() {
-        if done.contains_key(&Arc::as_ptr(&node)) {
+        if memo.contains_key(&Arc::as_ptr(&node)) {
             continue;
         }
         if expanded {
             let inputs = node
                 .inputs()
                 .into_iter()
-                .map(|i| Arc::clone(&done[&Arc::as_ptr(i)].1))
+                .map(|i| memo[&Arc::as_ptr(i)].1.clone())
                 .collect();
-            let new = rule(&node, inputs)?;
-            done.insert(Arc::as_ptr(&node), (node, new));
+            let value = f(&node, inputs)?;
+            memo.insert(Arc::as_ptr(&node), (node, value));
         } else {
             let inputs: Vec<Arc<LogicalPlan>> = node.inputs().into_iter().cloned().collect();
             todo.push((node, true));
-            todo.extend(inputs.into_iter().map(|i| (i, false)));
+            // Pushed in reverse, so the leftmost input is computed first.
+            todo.extend(inputs.into_iter().rev().map(|i| (i, false)));
         }
     }
-    Ok(Arc::clone(&done[&Arc::as_ptr(plan)].1))
+    Ok(memo[&Arc::as_ptr(plan)].1.clone())
 }
 
 /// `node` over `inputs`: `node` itself when they are its own inputs, else
