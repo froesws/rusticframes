@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `ScalarValue`: a typed aggregate result (`Null`, every integer width, `Float32`/`Float64`, `Date32`/`Date64`, `Timestamp` with unit and timezone) with `is_null`, `as_f64`, `as_i64`, `data_type` and `Display`.
 - `DataFrame::join_inner_with`, `join_left_with`, `join_outer_with` and `JoinOptions { nulls_equal, nan_is_null }`: `nulls_equal: false` makes null keys match nothing, `nan_is_null: false` makes NaN a value that matches only NaN. The defaults are pandas `merge`.
 - `DataFrame::sort_by_columns_with`, `DataFrame::top_k_with` and `SortOptions { nulls_last, nan_is_null }`: missing values first instead of last, and NaN sorted as a number above `+inf` instead of as null. The defaults are pandas' behaviour.
 - `DataFrame::group_by_with` and `GroupByOptions { dropna, nan_is_null }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default; `nan_is_null: false` makes NaN a key value of its own (after every number, before the null group).

@@ -5,10 +5,21 @@
 //! `i64`, a `Date32` maximum is still a date) instead of squeezing every
 //! result into an `f64`, like pandas does.
 
+use crate::Series;
 use arrow::datatypes::{DataType, TimeUnit};
 use std::sync::Arc;
 
 /// One typed value, or a null.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::ScalarValue;
+///
+/// let v = ScalarValue::Int64(42);
+/// assert_eq!(v.as_i64(), Some(42));
+/// assert_eq!(v.to_string(), "42");
+/// ```
 ///
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -47,7 +58,7 @@ impl ScalarValue {
     /// Whether this is [`ScalarValue::Null`].
     #[must_use]
     pub fn is_null(&self) -> bool {
-        todo!("parity: ScalarValue::is_null")
+        matches!(self, ScalarValue::Null)
     }
 
     /// The value as an `f64`: numbers converted, dates and timestamps as
@@ -56,7 +67,21 @@ impl ScalarValue {
     /// Integers above 2^53 are rounded.
     #[must_use]
     pub fn as_f64(&self) -> Option<f64> {
-        todo!("parity: ScalarValue::as_f64")
+        Some(match self {
+            ScalarValue::Null => return None,
+            ScalarValue::Int8(v) => f64::from(*v),
+            ScalarValue::Int16(v) => f64::from(*v),
+            ScalarValue::Int32(v) | ScalarValue::Date32(v) => f64::from(*v),
+            ScalarValue::Int64(v) | ScalarValue::Date64(v) | ScalarValue::Timestamp(v, _, _) => {
+                *v as f64
+            }
+            ScalarValue::UInt8(v) => f64::from(*v),
+            ScalarValue::UInt16(v) => f64::from(*v),
+            ScalarValue::UInt32(v) => f64::from(*v),
+            ScalarValue::UInt64(v) => *v as f64,
+            ScalarValue::Float32(v) => f64::from(*v),
+            ScalarValue::Float64(v) => *v,
+        })
     }
 
     /// The value as an `i64`: integers that fit, dates and timestamps as
@@ -64,19 +89,78 @@ impl ScalarValue {
     /// [`ScalarValue::Null`].
     #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
-        todo!("parity: ScalarValue::as_i64")
+        match self {
+            ScalarValue::Null | ScalarValue::Float32(_) | ScalarValue::Float64(_) => None,
+            ScalarValue::Int8(v) => Some(i64::from(*v)),
+            ScalarValue::Int16(v) => Some(i64::from(*v)),
+            ScalarValue::Int32(v) | ScalarValue::Date32(v) => Some(i64::from(*v)),
+            ScalarValue::Int64(v) | ScalarValue::Date64(v) | ScalarValue::Timestamp(v, _, _) => {
+                Some(*v)
+            }
+            ScalarValue::UInt8(v) => Some(i64::from(*v)),
+            ScalarValue::UInt16(v) => Some(i64::from(*v)),
+            ScalarValue::UInt32(v) => Some(i64::from(*v)),
+            ScalarValue::UInt64(v) => i64::try_from(*v).ok(),
+        }
     }
 
     /// The Arrow data type of the value; `None` for [`ScalarValue::Null`].
     #[must_use]
     pub fn data_type(&self) -> Option<DataType> {
-        todo!("parity: ScalarValue::data_type")
+        Some(match self {
+            ScalarValue::Null => return None,
+            ScalarValue::Int8(_) => DataType::Int8,
+            ScalarValue::Int16(_) => DataType::Int16,
+            ScalarValue::Int32(_) => DataType::Int32,
+            ScalarValue::Int64(_) => DataType::Int64,
+            ScalarValue::UInt8(_) => DataType::UInt8,
+            ScalarValue::UInt16(_) => DataType::UInt16,
+            ScalarValue::UInt32(_) => DataType::UInt32,
+            ScalarValue::UInt64(_) => DataType::UInt64,
+            ScalarValue::Float32(_) => DataType::Float32,
+            ScalarValue::Float64(_) => DataType::Float64,
+            ScalarValue::Date32(_) => DataType::Date32,
+            ScalarValue::Date64(_) => DataType::Date64,
+            ScalarValue::Timestamp(_, unit, tz) => DataType::Timestamp(*unit, tz.clone()),
+        })
     }
 }
 
 impl std::fmt::Display for ScalarValue {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("parity: ScalarValue Display")
+    // Formats the value through a one-row `Series`, so numbers, dates and
+    // timestamps read exactly as they do in a `Series`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use arrow::array::*;
+        let array: ArrayRef = match self {
+            ScalarValue::Null => return f.write_str("null"),
+            ScalarValue::Int8(v) => Arc::new(Int8Array::from(vec![*v])),
+            ScalarValue::Int16(v) => Arc::new(Int16Array::from(vec![*v])),
+            ScalarValue::Int32(v) => Arc::new(Int32Array::from(vec![*v])),
+            ScalarValue::Int64(v) => Arc::new(Int64Array::from(vec![*v])),
+            ScalarValue::UInt8(v) => Arc::new(UInt8Array::from(vec![*v])),
+            ScalarValue::UInt16(v) => Arc::new(UInt16Array::from(vec![*v])),
+            ScalarValue::UInt32(v) => Arc::new(UInt32Array::from(vec![*v])),
+            ScalarValue::UInt64(v) => Arc::new(UInt64Array::from(vec![*v])),
+            ScalarValue::Float32(v) => Arc::new(Float32Array::from(vec![*v])),
+            ScalarValue::Float64(v) => Arc::new(Float64Array::from(vec![*v])),
+            ScalarValue::Date32(v) => Arc::new(Date32Array::from(vec![*v])),
+            ScalarValue::Date64(v) => Arc::new(Date64Array::from(vec![*v])),
+            ScalarValue::Timestamp(v, unit, tz) => match unit {
+                TimeUnit::Second => {
+                    Arc::new(TimestampSecondArray::from(vec![*v]).with_timezone_opt(tz.clone()))
+                }
+                TimeUnit::Millisecond => Arc::new(
+                    TimestampMillisecondArray::from(vec![*v]).with_timezone_opt(tz.clone()),
+                ),
+                TimeUnit::Microsecond => Arc::new(
+                    TimestampMicrosecondArray::from(vec![*v]).with_timezone_opt(tz.clone()),
+                ),
+                TimeUnit::Nanosecond => {
+                    Arc::new(TimestampNanosecondArray::from(vec![*v]).with_timezone_opt(tz.clone()))
+                }
+            },
+        };
+        f.write_str(&Series::new("", array).value_to_string(0))
     }
 }
 
@@ -104,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn is_null_only_for_null() {
         for v in all_variants() {
             assert_eq!(v.is_null(), v == ScalarValue::Null, "{v:?}");
@@ -112,7 +195,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn as_f64_every_variant() {
         let expected = [
             None,
@@ -147,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn as_i64_every_variant() {
         let expected = [
             None,
@@ -171,7 +252,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn as_i64_range_limits() {
         assert_eq!(
             ScalarValue::UInt64(i64::MAX as u64).as_i64(),
@@ -185,7 +265,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn data_type_every_variant() {
         let tz: Option<Arc<str>> = Some("UTC".into());
         let expected = [
@@ -221,7 +300,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn display_numbers_like_series_values() {
         assert_eq!(ScalarValue::Null.to_string(), "null");
         assert_eq!(ScalarValue::Int8(-8).to_string(), "-8");
@@ -244,7 +322,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn display_dates_like_series_values() {
         // pandas: pd.Timestamp(19000 * 86400, unit="s") -> 2022-01-08
         assert_eq!(ScalarValue::Date32(19_000).to_string(), "2022-01-08");
@@ -258,7 +335,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn display_timestamps_in_every_unit() {
         // pandas: pd.Timestamp(1_700_000_000, unit="s") -> 2023-11-14 22:13:20
         let want = "2023-11-14 22:13:20";
@@ -284,7 +360,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "parity: ScalarValue not implemented yet"]
     fn clone_and_equality() {
         for v in all_variants() {
             assert_eq!(v.clone(), v);
