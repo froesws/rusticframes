@@ -28,7 +28,6 @@ fn rows(df: &DataFrame) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_two_columns_mixed_directions() {
     let df = DataFrame::new(vec![
         Series::from("g", vec!["b", "a", "b", "a", "b"]),
@@ -44,7 +43,6 @@ fn test_two_columns_mixed_directions() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_nulls_in_each_column_sort_first_in_both_directions() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
@@ -63,7 +61,6 @@ fn test_nulls_in_each_column_sort_first_in_both_directions() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_nan_and_signed_zero_follow_total_cmp() {
     let df = DataFrame::new(vec![
         Series::from(
@@ -91,7 +88,6 @@ fn test_nan_and_signed_zero_follow_total_cmp() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_ties_keep_row_order() {
     let n = 100;
     let df = DataFrame::new(vec![
@@ -107,7 +103,6 @@ fn test_ties_keep_row_order() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_three_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 1, 1, 1]),
@@ -123,7 +118,6 @@ fn test_three_columns() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_empty_frame_keeps_schema() {
     let df = DataFrame::new(vec![
         Series::from("a", Vec::<i32>::new()),
@@ -135,7 +129,6 @@ fn test_empty_frame_keeps_schema() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_all_columns_are_reordered_together() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![2i32, 1, 2, 1]),
@@ -156,7 +149,6 @@ fn test_all_columns_are_reordered_together() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_errors() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),
@@ -241,7 +233,6 @@ fn gen_bools(rng: &mut Lcg, n: usize) -> Vec<Option<bool>> {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_sort_by_equals_single_column_sort_by_columns() {
     let n = 300;
     let mut rng = Lcg(42);
@@ -326,14 +317,12 @@ fn check_against_naive(n_cols: usize, domain: u64) {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_matches_naive_reference_for_few_columns() {
     check_against_naive(2, 5);
     check_against_naive(3, 4);
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_matches_naive_reference_for_many_columns() {
     // Enough columns that the rank tuples no longer fit in 64, then 128 bits.
     check_against_naive(9, 3);
@@ -341,7 +330,6 @@ fn test_matches_naive_reference_for_many_columns() {
 }
 
 #[test]
-#[ignore = "M0: sort_by_columns not implemented yet"]
 fn test_mixed_dtypes_match_naive_reference() {
     let n = 200;
     let mut rng = Lcg(99);

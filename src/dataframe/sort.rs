@@ -3,9 +3,11 @@
 //! With the `rayon` feature enabled, sorting key sets longer than
 //! `PAR_MIN_LEN` (65 536 elements) uses a parallel sort.
 
+use crate::Series;
 use crate::expected_array;
 use crate::{DataFrame, RusticFramesError};
 use arrow::array::Array;
+use arrow::datatypes::{DataType, TimeUnit};
 use std::cmp::Ordering;
 
 // Comparator helper: nulls always sort first, in both directions.
@@ -28,39 +30,68 @@ fn cmp_nulls_first_desc<K: Ord>(a: &Option<K>, b: &Option<K>) -> Ordering {
     }
 }
 
-// Sorts the keyed pairs with the given comparator, using the parallel sort
-// for large key sets when the `rayon` feature is enabled.
+// Sorts `items` unstably, in parallel for large inputs when the `rayon`
+// feature is enabled. The comparators used here are total orders, so the
+// result never depends on the algorithm or the thread count.
 #[cfg(feature = "rayon")]
-fn sort_keyed_by<K: Send + Sync>(
-    keyed: &mut [(Option<K>, usize)],
-    cmp: impl Fn(&(Option<K>, usize), &(Option<K>, usize)) -> Ordering + Sync,
-) {
-    if keyed.len() >= crate::utils::PAR_MIN_LEN {
+fn par_sort_by<T: Send>(items: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync) {
+    if items.len() >= crate::utils::PAR_MIN_LEN {
         use rayon::prelude::*;
-        keyed.par_sort_unstable_by(cmp);
+        items.par_sort_unstable_by(cmp);
     } else {
-        keyed.sort_unstable_by(cmp);
+        items.sort_unstable_by(cmp);
     }
 }
 
 #[cfg(not(feature = "rayon"))]
+fn par_sort_by<T: Send>(items: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync) {
+    items.sort_unstable_by(cmp);
+}
+
+// The result of sorting one column: the row order, and optionally a rank per
+// row (`ranks[row]`). Ranks are 0 for nulls and otherwise count the distinct
+// keys below the row's key, starting at 1, so equal keys share a rank and
+// ranks compare exactly like the keys in the requested direction.
+struct Sorted {
+    order: Vec<usize>,
+    ranks: Vec<u32>,
+}
+
+// Sorts `(key, row)` pairs with `cmp` on the keys. Rows with equal keys are
+// ordered by row number, which makes the order total and the sort stable.
+// The keys are extracted in a single O(n) pass, so the O(n log n)
+// comparisons never touch the source array.
 fn sort_keyed_by<K: Send + Sync>(
-    keyed: &mut [(Option<K>, usize)],
-    cmp: impl Fn(&(Option<K>, usize), &(Option<K>, usize)) -> Ordering,
-) {
-    keyed.sort_unstable_by(cmp);
+    mut keyed: Vec<(Option<K>, usize)>,
+    cmp: impl Fn(&Option<K>, &Option<K>) -> Ordering + Sync,
+    want_ranks: bool,
+) -> Sorted {
+    par_sort_by(&mut keyed, |a, b| cmp(&a.0, &b.0).then(a.1.cmp(&b.1)));
+    let mut ranks = Vec::new();
+    if want_ranks {
+        ranks = vec![0u32; keyed.len()];
+        let mut rank = 0u32;
+        for (j, (key, row)) in keyed.iter().enumerate() {
+            if key.is_some() {
+                if j == 0 || cmp(&keyed[j - 1].0, key) != Ordering::Equal {
+                    rank += 1;
+                }
+                ranks[*row] = rank;
+            }
+        }
+    }
+    Sorted {
+        order: keyed.into_iter().map(|(_, i)| i).collect(),
+        ranks,
+    }
 }
 
-// Sorts `(key, index)` pairs ascending. The keys are extracted in a single
-// O(n) pass, so the O(n log n) comparisons never touch the source array.
-fn sort_keyed_asc<K: Ord + Send + Sync>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
-    sort_keyed_by(&mut keyed, |a, b| cmp_nulls_first(&a.0, &b.0));
-    keyed.into_iter().map(|(_, i)| i).collect()
+fn sort_keyed_asc<K: Ord + Send + Sync>(keyed: Vec<(Option<K>, usize)>, ranks: bool) -> Sorted {
+    sort_keyed_by(keyed, cmp_nulls_first, ranks)
 }
 
-fn sort_keyed_desc<K: Ord + Send + Sync>(mut keyed: Vec<(Option<K>, usize)>) -> Vec<usize> {
-    sort_keyed_by(&mut keyed, |a, b| cmp_nulls_first_desc(&a.0, &b.0));
-    keyed.into_iter().map(|(_, i)| i).collect()
+fn sort_keyed_desc<K: Ord + Send + Sync>(keyed: Vec<(Option<K>, usize)>, ranks: bool) -> Sorted {
+    sort_keyed_by(keyed, cmp_nulls_first_desc, ranks)
 }
 
 // Total-order comparison for float keys (f32/f64), giving NaN a
@@ -82,27 +113,29 @@ impl TotalCmp for f64 {
 }
 
 fn sort_keyed_float_asc<F: TotalCmp + Copy + Send + Sync>(
-    mut keyed: Vec<(Option<F>, usize)>,
-) -> Vec<usize> {
-    sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
+    keyed: Vec<(Option<F>, usize)>,
+    ranks: bool,
+) -> Sorted {
+    let cmp = |a: &Option<F>, b: &Option<F>| match (a, b) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
         (Some(x), Some(y)) => x.total_cmp(y),
-    });
-    keyed.into_iter().map(|(_, i)| i).collect()
+    };
+    sort_keyed_by(keyed, cmp, ranks)
 }
 
 fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(
-    mut keyed: Vec<(Option<F>, usize)>,
-) -> Vec<usize> {
-    sort_keyed_by(&mut keyed, |a, b| match (&a.0, &b.0) {
+    keyed: Vec<(Option<F>, usize)>,
+    ranks: bool,
+) -> Sorted {
+    let cmp = |a: &Option<F>, b: &Option<F>| match (a, b) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
         (Some(x), Some(y)) => y.total_cmp(x),
-    });
-    keyed.into_iter().map(|(_, i)| i).collect()
+    };
+    sort_keyed_by(keyed, cmp, ranks)
 }
 
 // Precomputes `(key, index)` pairs for an integer/date array and sorts them
@@ -113,8 +146,9 @@ fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(
 //   $array_ty:  the concrete Arrow array type (e.g. `Int32Array`)
 //   $label:     human-readable type name for error messages
 //   $ascending: `true` for smallest-first, `false` for largest-first
+//   $ranks:     whether to also compute per-row ranks
 macro_rules! sort_keys_ord {
-    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr) => {{
+    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr, $ranks:expr) => {{
         let arr = $sort_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array($label))?;
@@ -122,16 +156,16 @@ macro_rules! sort_keys_ord {
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
         if $ascending {
-            sort_keyed_asc(keyed)
+            sort_keyed_asc(keyed, $ranks)
         } else {
-            sort_keyed_desc(keyed)
+            sort_keyed_desc(keyed, $ranks)
         }
     }};
 }
 
 // Same key-precompute strategy for float columns, comparing with total_cmp.
 macro_rules! sort_keys_float {
-    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr) => {{
+    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr, $ranks:expr) => {{
         let arr = $sort_col
             .as_primitive::<$array_ty>()
             .ok_or_else(|| expected_array($label))?;
@@ -139,17 +173,192 @@ macro_rules! sort_keys_float {
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
         if $ascending {
-            sort_keyed_float_asc(keyed)
+            sort_keyed_float_asc(keyed, $ranks)
         } else {
-            sort_keyed_float_desc(keyed)
+            sort_keyed_float_desc(keyed, $ranks)
         }
     }};
+}
+
+fn unsupported(dtype: &arrow::datatypes::DataType) -> RusticFramesError {
+    RusticFramesError::OperationNotSupported(format!("Sorting not supported for {dtype:?}"))
+}
+
+// Sorts one column, nulls first, with row order breaking ties.
+fn sort_column(
+    sort_col: &Series,
+    ascending: bool,
+    ranks: bool,
+) -> Result<Sorted, RusticFramesError> {
+    Ok(match sort_col.dtype() {
+        DataType::Int32 => {
+            sort_keys_ord!(
+                sort_col,
+                arrow::array::Int32Array,
+                "Int32Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Int64 => {
+            sort_keys_ord!(
+                sort_col,
+                arrow::array::Int64Array,
+                "Int64Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Float32 => {
+            sort_keys_float!(
+                sort_col,
+                arrow::array::Float32Array,
+                "Float32Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Float64 => {
+            sort_keys_float!(
+                sort_col,
+                arrow::array::Float64Array,
+                "Float64Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Utf8 => {
+            let arr = sort_col
+                .data()
+                .as_any()
+                .downcast_ref::<arrow::array::StringArray>()
+                .ok_or_else(|| expected_array("StringArray"))?;
+
+            let keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
+                .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+                .collect();
+            if ascending {
+                sort_keyed_asc(keyed, ranks)
+            } else {
+                sort_keyed_desc(keyed, ranks)
+            }
+        }
+        DataType::Date32 => {
+            sort_keys_ord!(
+                sort_col,
+                arrow::array::Date32Array,
+                "Date32Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Date64 => {
+            sort_keys_ord!(
+                sort_col,
+                arrow::array::Date64Array,
+                "Date64Array",
+                ascending,
+                ranks
+            )
+        }
+        DataType::Timestamp(unit, _) => match unit {
+            TimeUnit::Second => sort_keys_ord!(
+                sort_col,
+                arrow::array::TimestampSecondArray,
+                "TimestampSecondArray",
+                ascending,
+                ranks
+            ),
+            TimeUnit::Millisecond => sort_keys_ord!(
+                sort_col,
+                arrow::array::TimestampMillisecondArray,
+                "TimestampMillisecondArray",
+                ascending,
+                ranks
+            ),
+            TimeUnit::Microsecond => sort_keys_ord!(
+                sort_col,
+                arrow::array::TimestampMicrosecondArray,
+                "TimestampMicrosecondArray",
+                ascending,
+                ranks
+            ),
+            TimeUnit::Nanosecond => sort_keys_ord!(
+                sort_col,
+                arrow::array::TimestampNanosecondArray,
+                "TimestampNanosecondArray",
+                ascending,
+                ranks
+            ),
+        },
+        DataType::Boolean => {
+            let arr = sort_col
+                .as_primitive::<arrow::array::BooleanArray>()
+                .ok_or_else(|| expected_array("BooleanArray"))?;
+            let keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
+                .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
+                .collect();
+            if ascending {
+                sort_keyed_asc(keyed, ranks)
+            } else {
+                sort_keyed_desc(keyed, ranks)
+            }
+        }
+        other => return Err(unsupported(other)),
+    })
+}
+
+// Row order for several rank columns, compared lexicographically with the
+// row number as the last tie-break. The ranks of one row are packed into a
+// single integer when they fit in 64 or 128 bits, so the sort compares one
+// number per pair instead of walking the columns.
+fn order_by_ranks(ranks: &[Vec<u32>], n: usize) -> Vec<usize> {
+    // Ranks go up to `n`, so each takes this many bits.
+    let bits = (usize::BITS - n.leading_zeros()) as usize;
+    let total = bits * ranks.len();
+    if total <= 64 {
+        order_packed::<u64>(ranks, n, bits)
+    } else if total <= 128 {
+        order_packed::<u128>(ranks, n, bits)
+    } else {
+        let mut idx: Vec<u32> = (0..n as u32).collect();
+        par_sort_by(&mut idx, |&a, &b| {
+            ranks
+                .iter()
+                .map(|r| r[a as usize].cmp(&r[b as usize]))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| a.cmp(&b))
+        });
+        idx.into_iter().map(|i| i as usize).collect()
+    }
+}
+
+fn order_packed<T>(ranks: &[Vec<u32>], n: usize, bits: usize) -> Vec<usize>
+where
+    T: Ord
+        + Copy
+        + Send
+        + From<u32>
+        + std::ops::Shl<usize, Output = T>
+        + std::ops::BitOr<Output = T>,
+{
+    let mut keyed: Vec<(T, u32)> = (0..n)
+        .map(|i| {
+            let key = ranks
+                .iter()
+                .fold(T::from(0), |acc, r| (acc << bits) | T::from(r[i]));
+            (key, i as u32)
+        })
+        .collect();
+    par_sort_by(&mut keyed, |a, b| a.cmp(b));
+    keyed.into_iter().map(|(_, i)| i as usize).collect()
 }
 
 impl DataFrame {
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
     /// smallest-first, `false` for largest-first. Null values always sort
-    /// first, regardless of direction.
+    /// first, regardless of direction. Rows with equal keys keep their
+    /// original order.
     ///
     /// # Examples
     ///
@@ -167,126 +376,7 @@ impl DataFrame {
         column_name: &str,
         ascending: bool,
     ) -> Result<DataFrame, RusticFramesError> {
-        let sort_col = self.select(column_name)?;
-
-        let indices: Vec<usize> = match sort_col.dtype() {
-            arrow::datatypes::DataType::Int32 => {
-                sort_keys_ord!(sort_col, arrow::array::Int32Array, "Int32Array", ascending)
-            }
-            arrow::datatypes::DataType::Int64 => {
-                sort_keys_ord!(sort_col, arrow::array::Int64Array, "Int64Array", ascending)
-            }
-            arrow::datatypes::DataType::Float32 => {
-                sort_keys_float!(
-                    sort_col,
-                    arrow::array::Float32Array,
-                    "Float32Array",
-                    ascending
-                )
-            }
-            arrow::datatypes::DataType::Float64 => {
-                sort_keys_float!(
-                    sort_col,
-                    arrow::array::Float64Array,
-                    "Float64Array",
-                    ascending
-                )
-            }
-            arrow::datatypes::DataType::Utf8 => {
-                let arr = sort_col
-                    .data()
-                    .as_any()
-                    .downcast_ref::<arrow::array::StringArray>()
-                    .ok_or_else(|| expected_array("StringArray"))?;
-
-                let keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
-                    .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
-                    .collect();
-                if ascending {
-                    sort_keyed_asc(keyed)
-                } else {
-                    sort_keyed_desc(keyed)
-                }
-            }
-            arrow::datatypes::DataType::Date32 => {
-                sort_keys_ord!(
-                    sort_col,
-                    arrow::array::Date32Array,
-                    "Date32Array",
-                    ascending
-                )
-            }
-            arrow::datatypes::DataType::Date64 => {
-                sort_keys_ord!(
-                    sort_col,
-                    arrow::array::Date64Array,
-                    "Date64Array",
-                    ascending
-                )
-            }
-            arrow::datatypes::DataType::Timestamp(unit, _) => match unit {
-                arrow::datatypes::TimeUnit::Second => {
-                    sort_keys_ord!(
-                        sort_col,
-                        arrow::array::TimestampSecondArray,
-                        "TimestampSecondArray",
-                        ascending
-                    )
-                }
-                arrow::datatypes::TimeUnit::Millisecond => {
-                    sort_keys_ord!(
-                        sort_col,
-                        arrow::array::TimestampMillisecondArray,
-                        "TimestampMillisecondArray",
-                        ascending
-                    )
-                }
-                arrow::datatypes::TimeUnit::Microsecond => {
-                    sort_keys_ord!(
-                        sort_col,
-                        arrow::array::TimestampMicrosecondArray,
-                        "TimestampMicrosecondArray",
-                        ascending
-                    )
-                }
-                arrow::datatypes::TimeUnit::Nanosecond => {
-                    sort_keys_ord!(
-                        sort_col,
-                        arrow::array::TimestampNanosecondArray,
-                        "TimestampNanosecondArray",
-                        ascending
-                    )
-                }
-            },
-            arrow::datatypes::DataType::Boolean => {
-                let arr = sort_col
-                    .as_primitive::<arrow::array::BooleanArray>()
-                    .ok_or_else(|| expected_array("BooleanArray"))?;
-                let keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
-                    .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
-                    .collect();
-                if ascending {
-                    sort_keyed_asc(keyed)
-                } else {
-                    sort_keyed_desc(keyed)
-                }
-            }
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "Sorting not supported for {:?}",
-                    sort_col.dtype()
-                )));
-            }
-        };
-
-        let index_array = crate::utils::indices_to_u32(&indices)?;
-        let mut sorted_columns = Vec::with_capacity(self.columns.len());
-        for series in &self.columns {
-            let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
-            sorted_columns.push(series.with_data(built));
-        }
-
-        DataFrame::new(sorted_columns)
+        self.sort_by_columns(&[(column_name, ascending)])
     }
 
     /// Sorts the `DataFrame` by a column in ascending order (smallest first).
@@ -337,11 +427,64 @@ impl DataFrame {
     ///
     /// `sort_by(c, asc)` is equivalent to `sort_by_columns(&[(c, asc)])`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let g = Series::from("g", vec!["b", "a", "b", "a"]);
+    /// let v = Series::from("v", vec![1i32, 2, 3, 4]);
+    /// let df = DataFrame::new(vec![g, v]).unwrap();
+    /// let sorted = df.sort_by_columns(&[("g", true), ("v", false)]).unwrap();
+    /// assert_eq!(sorted.row(0).unwrap(), vec!["a", "4"]);
+    /// assert_eq!(sorted.row(3).unwrap(), vec!["b", "1"]);
+    /// ```
+    ///
+    /// # Errors
+    ///
     /// Returns an error if `by` is empty
     /// ([`RusticFramesError::OperationNotSupported`]), names a column that
     /// does not exist ([`RusticFramesError::ColumnNotFound`]), or names a
     /// column of a type `sort_by` does not support.
-    pub fn sort_by_columns(&self, _by: &[(&str, bool)]) -> Result<DataFrame, RusticFramesError> {
-        todo!("M0: multi-column sort")
+    pub fn sort_by_columns(&self, by: &[(&str, bool)]) -> Result<DataFrame, RusticFramesError> {
+        let indices = self.sorted_order(by)?;
+        self.take_sorted(&indices)
+    }
+
+    // Row order of the stable lexicographic sort by `by`.
+    fn sorted_order(&self, by: &[(&str, bool)]) -> Result<Vec<usize>, RusticFramesError> {
+        if by.is_empty() {
+            return Err(RusticFramesError::OperationNotSupported(
+                "sort_by_columns needs at least one column".to_string(),
+            ));
+        }
+        let cols: Vec<&Series> = by
+            .iter()
+            .map(|(name, _)| self.select(name))
+            .collect::<Result<_, _>>()?;
+        let n = self.shape().0;
+        // Ranks and row numbers are u32.
+        u32::try_from(n).map_err(|_| RusticFramesError::IndexOutOfBounds(n))?;
+
+        if let [col] = cols[..] {
+            return Ok(sort_column(col, by[0].1, false)?.order);
+        }
+        let ranks = cols
+            .iter()
+            .zip(by)
+            .map(|(col, (_, ascending))| Ok(sort_column(col, *ascending, true)?.ranks))
+            .collect::<Result<Vec<_>, RusticFramesError>>()?;
+        Ok(order_by_ranks(&ranks, n))
+    }
+
+    // Rebuilds every column in the given row order.
+    fn take_sorted(&self, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
+        let index_array = crate::utils::indices_to_u32(indices)?;
+        let mut sorted_columns = Vec::with_capacity(self.columns.len());
+        for series in &self.columns {
+            let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
+            sorted_columns.push(series.with_data(built));
+        }
+        DataFrame::new(sorted_columns)
     }
 }
