@@ -1,0 +1,371 @@
+//! Lazy group-by: `group_by`, `group_by_columns`, `group_by_with` and the
+//! `LazyGroupBy` aggregates.
+
+use super::{assert_same, check, fixture};
+use crate::lazy::LazyFrame;
+use crate::{AggExpr, AggOptions, DataFrame, GroupByOptions, RusticFramesError, Series, col, lit};
+use arrow::datatypes::DataType;
+
+const KEYS: [&[&str]; 7] = [
+    &["i32"],
+    &["f64"],
+    &["s"],
+    &["b"],
+    &["d"],
+    &["u8", "s"],
+    &["s", "f32", "d"],
+];
+
+const NUMERIC: [&str; 5] = ["i32", "i64", "u8", "f32", "f64"];
+
+fn every_group_by_options() -> Vec<GroupByOptions> {
+    let mut out = Vec::new();
+    for dropna in [false, true] {
+        for nan_is_null in [false, true] {
+            out.push(
+                GroupByOptions::new()
+                    .dropna(dropna)
+                    .nan_is_null(nan_is_null),
+            );
+        }
+    }
+    out
+}
+
+// Every aggregate of every numeric column, with both `skipna` values.
+fn numeric_aggs() -> Vec<AggExpr> {
+    let mut out = vec![AggExpr::count()];
+    for c in NUMERIC {
+        for skipna in [true, false] {
+            let options = AggOptions::new().skipna(skipna);
+            out.push(AggExpr::sum_with(c, options).alias(&format!("{c}_sum_{skipna}")));
+            out.push(AggExpr::mean_with(c, options).alias(&format!("{c}_mean_{skipna}")));
+        }
+        out.push(AggExpr::min(c));
+        out.push(AggExpr::max(c));
+    }
+    out
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_agg_matches_eager_for_every_option() {
+    let aggs = numeric_aggs();
+    for keys in KEYS {
+        for options in every_group_by_options() {
+            // All aggregates at once; the key columns are among them, so the
+            // `_agg` suffix shows up too.
+            let valid = aggs
+                .iter()
+                .filter(|a| {
+                    fixture()
+                        .group_by_with(keys, options)
+                        .and_then(|g| g.agg(std::slice::from_ref(a)))
+                        .is_ok()
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(valid.len(), aggs.len(), "{keys:?}");
+            check(
+                |df| df.lazy().group_by_with(keys, options).agg(aggs.clone()),
+                |df| df.group_by_with(keys, options)?.agg(&aggs),
+            );
+            // One at a time, with the default names.
+            for c in NUMERIC {
+                for skipna in [true, false] {
+                    let o = AggOptions::new().skipna(skipna);
+                    check(
+                        |df| df.lazy().group_by_with(keys, options).sum_with(c, o),
+                        |df| df.group_by_with(keys, options)?.sum_with(c, o),
+                    );
+                    check(
+                        |df| df.lazy().group_by_with(keys, options).mean_with(c, o),
+                        |df| df.group_by_with(keys, options)?.mean_with(c, o),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_sugar_matches_eager() {
+    for c in NUMERIC {
+        check(
+            |df| df.lazy().group_by("s").sum(c),
+            |df| df.group_by("s")?.sum(c),
+        );
+        check(
+            |df| df.lazy().group_by("s").mean(c),
+            |df| df.group_by("s")?.mean(c),
+        );
+        check(
+            |df| df.lazy().group_by("d").min(c),
+            |df| df.group_by("d")?.min(c),
+        );
+        check(
+            |df| df.lazy().group_by("b").max(c),
+            |df| df.group_by("b")?.max(c),
+        );
+        let keys = ["b", "i32"];
+        check(
+            |df| df.lazy().group_by_columns(&keys).sum(c),
+            |df| df.group_by_columns(&keys)?.sum(c),
+        );
+        check(
+            |df| df.lazy().group_by_columns(&keys).mean(c),
+            |df| df.group_by_columns(&keys)?.mean(c),
+        );
+    }
+    for key in ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"] {
+        check(
+            |df| df.lazy().group_by(key).count(),
+            |df| df.group_by(key)?.count(),
+        );
+    }
+    // A key aggregated: the `_agg` suffix.
+    check(
+        |df| df.lazy().group_by("i32").sum("i32"),
+        |df| df.group_by("i32")?.sum("i32"),
+    );
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_sugar_is_agg_of_one() {
+    let skip = AggOptions::new().skipna(false);
+    type Sugar = fn(&crate::lazy::LazyGroupBy) -> LazyFrame;
+    let pairs: [(Sugar, AggExpr); 7] = [
+        (|g| g.count(), AggExpr::count()),
+        (|g| g.sum("f64"), AggExpr::sum("f64")),
+        (
+            |g| g.sum_with("f64", AggOptions::new().skipna(false)),
+            AggExpr::sum_with("f64", skip),
+        ),
+        (|g| g.mean("f32"), AggExpr::mean("f32")),
+        (
+            |g| g.mean_with("f32", AggOptions::new().skipna(false)),
+            AggExpr::mean_with("f32", skip),
+        ),
+        (|g| g.min("i64"), AggExpr::min("i64")),
+        (|g| g.max("u8"), AggExpr::max("u8")),
+    ];
+    for (sugar, agg) in pairs {
+        let grouped = fixture().lazy().group_by_columns(&["s", "b"]);
+        let one = grouped.agg([agg]);
+        assert_eq!(sugar(&grouped).explain(), one.explain());
+        assert_same(&sugar(&grouped), one.collect());
+        // group_by(c) is group_by_columns(&[c]).
+        let single = fixture().lazy().group_by("s");
+        assert_eq!(
+            sugar(&single).explain(),
+            sugar(&fixture().lazy().group_by_columns(&["s"])).explain()
+        );
+    }
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_schema() {
+    let df = fixture();
+    let lf = df.lazy().group_by("s").agg([
+        AggExpr::sum("i32"),
+        AggExpr::sum("u8"),
+        AggExpr::sum("f32"),
+        AggExpr::mean("i32"),
+        AggExpr::count(),
+        AggExpr::min("d"),
+    ]);
+    let schema = lf.schema().unwrap();
+    let dtypes: Vec<&DataType> = schema.fields().iter().map(|f| f.data_type()).collect();
+    let eager = df
+        .group_by("s")
+        .unwrap()
+        .agg(&[
+            AggExpr::sum("i32"),
+            AggExpr::sum("u8"),
+            AggExpr::sum("f32"),
+            AggExpr::mean("i32"),
+            AggExpr::count(),
+            AggExpr::min("d"),
+        ])
+        .unwrap();
+    let eager_dtypes: Vec<&DataType> = eager.columns().iter().map(|c| c.dtype()).collect();
+    assert_eq!(dtypes, eager_dtypes);
+    // Int32 sums widen to Int64, unsigned ones to UInt64.
+    assert_eq!(dtypes[1], &DataType::Int64);
+    assert_eq!(dtypes[2], &DataType::UInt64);
+    // Known on zero rows.
+    assert_eq!(
+        df.head(0)
+            .lazy()
+            .group_by("s")
+            .sum("i32")
+            .schema()
+            .unwrap()
+            .field(1)
+            .data_type(),
+        &DataType::Int64
+    );
+    assert_same(&lf, Ok(eager));
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_errors_match_eager() {
+    type Agg = fn(&DataFrame) -> LazyFrame;
+    type Eager = fn(&DataFrame) -> Result<DataFrame, RusticFramesError>;
+    let cases: [(Agg, Eager); 9] = [
+        // No key, a key twice, an unknown key.
+        (
+            |df| df.lazy().group_by_columns(&[]).count(),
+            |df| df.group_by_columns(&[])?.count(),
+        ),
+        (
+            |df| df.lazy().group_by_columns(&["s", "s"]).count(),
+            |df| df.group_by_columns(&["s", "s"])?.count(),
+        ),
+        (
+            |df| df.lazy().group_by("nope").count(),
+            |df| df.group_by("nope")?.count(),
+        ),
+        // An unknown or unsupported aggregated column.
+        (
+            |df| df.lazy().group_by("s").sum("nope"),
+            |df| df.group_by("s")?.sum("nope"),
+        ),
+        (
+            |df| df.lazy().group_by("i32").sum("s"),
+            |df| df.group_by("i32")?.sum("s"),
+        ),
+        (
+            |df| df.lazy().group_by("i32").mean("b"),
+            |df| df.group_by("i32")?.mean("b"),
+        ),
+        // No aggregate, two outputs with one name, an alias equal to a key.
+        (
+            |df| df.lazy().group_by("s").agg([]),
+            |df| df.group_by("s")?.agg(&[]),
+        ),
+        (
+            |df| {
+                df.lazy()
+                    .group_by("s")
+                    .agg([AggExpr::count(), AggExpr::count()])
+            },
+            |df| df.group_by("s")?.agg(&[AggExpr::count(), AggExpr::count()]),
+        ),
+        (
+            |df| {
+                df.lazy()
+                    .group_by("s")
+                    .agg([AggExpr::sum("i32").alias("s")])
+            },
+            |df| df.group_by("s")?.agg(&[AggExpr::sum("i32").alias("s")]),
+        ),
+    ];
+    for (lazy, eager) in cases {
+        assert!(eager(&fixture()).is_err());
+        check(lazy, eager);
+        assert_eq!(
+            format!("{:?}", lazy(&fixture()).schema().unwrap_err()),
+            format!("{:?}", eager(&fixture()).unwrap_err())
+        );
+    }
+    assert!(matches!(
+        fixture().lazy().group_by_columns(&[]).count().collect(),
+        Err(RusticFramesError::OperationNotSupported(_))
+    ));
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_chains_match_the_eager_chain() {
+    // A Q1-like shape: derived columns, filter, many aggregates, then a
+    // filter on an aggregate.
+    let aggs = [
+        AggExpr::sum("f64").alias("sum_f"),
+        AggExpr::sum("rev").alias("sum_rev"),
+        AggExpr::mean("i64").alias("avg_i"),
+        AggExpr::count().alias("n"),
+    ];
+    check(
+        |df| {
+            df.lazy()
+                .with_columns([(col("f64") * (lit(1.0) - col("f64"))).alias("rev")])
+                .filter(col("i32").is_not_null())
+                .group_by_columns(&["b", "s"])
+                .agg(aggs.clone())
+                .filter(col("n").gt(lit(0)))
+        },
+        |df| {
+            df.with_columns([(col("f64") * (lit(1.0) - col("f64"))).alias("rev")])?
+                .filter(col("i32").is_not_null())?
+                .group_by_columns(&["b", "s"])?
+                .agg(&aggs)?
+                .filter(col("n").gt(lit(0)))
+        },
+    );
+}
+
+#[test]
+#[ignore = "M2: lazy group-by not implemented yet"]
+fn test_explain() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "b"]),
+        Series::from("j", vec![1i32, 2]),
+        Series::from("v", vec![0.5, 1.5]),
+    ])
+    .unwrap();
+    let base = "  DATAFRAME [k, j, v] (2 rows)\n";
+    assert_eq!(
+        df.lazy().group_by("k").sum("v").explain(),
+        format!("AGGREGATE BY [k] [sum(v)]\n{base}")
+    );
+    assert_eq!(
+        df.lazy()
+            .group_by_columns(&["k", "j"])
+            .agg([
+                AggExpr::sum_with("v", AggOptions::new().skipna(false)),
+                AggExpr::count(),
+                AggExpr::mean("v").alias("avg_v"),
+                AggExpr::min("v"),
+                AggExpr::max("v"),
+            ])
+            .explain(),
+        format!(
+            "AGGREGATE BY [k, j] [sum(v, skipna=false), count(), mean(v) AS avg_v, min(v), max(v)]\n{base}"
+        )
+    );
+    let explain = |options| df.lazy().group_by_with(&["k"], options).count().explain();
+    assert_eq!(
+        explain(GroupByOptions::new()),
+        format!("AGGREGATE BY [k] [count()]\n{base}")
+    );
+    assert_eq!(
+        explain(GroupByOptions::new().dropna(true)),
+        format!("AGGREGATE BY [k] [count()] (dropna=true)\n{base}")
+    );
+    assert_eq!(
+        explain(GroupByOptions::new().nan_is_null(false)),
+        format!("AGGREGATE BY [k] [count()] (nan_is_null=false)\n{base}")
+    );
+    assert_eq!(
+        explain(GroupByOptions::new().dropna(true).nan_is_null(false)),
+        format!("AGGREGATE BY [k] [count()] (dropna=true, nan_is_null=false)\n{base}")
+    );
+    // Nothing is validated: no key, no aggregate, unknown names.
+    assert_eq!(
+        df.lazy().group_by_columns(&[]).agg([]).explain(),
+        format!("AGGREGATE BY [] []\n{base}")
+    );
+    assert_eq!(
+        df.lazy()
+            .filter(col("j").gt(lit(1)))
+            .group_by("nope")
+            .mean("v")
+            .explain(),
+        format!("AGGREGATE BY [nope] [mean(v)]\n  FILTER j > 1\n  {base}")
+    );
+}

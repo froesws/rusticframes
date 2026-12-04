@@ -58,7 +58,7 @@ pub use expr::{BinaryOp, Expr, Literal, col, lit, lit_date};
 pub use io::csv::{read_csv, write_csv};
 pub use io::parquet::{read_parquet, read_parquet_columns, write_parquet};
 pub use kernels::{SimdLevel, simd_level};
-pub use lazy::LazyFrame;
+pub use lazy::{LazyFrame, LazyGroupBy};
 pub use numeric::Numeric;
 pub use scalar::ScalarValue;
 pub use series::IntoDatum;

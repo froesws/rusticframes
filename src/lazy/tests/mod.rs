@@ -7,6 +7,7 @@
 //! frame, over the fixture, its first row and its zero-row head.
 
 mod core;
+mod group_by;
 mod select;
 
 use super::LazyFrame;

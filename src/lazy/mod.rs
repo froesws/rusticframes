@@ -64,7 +64,7 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use crate::{DataFrame, Expr, RusticFramesError};
+use crate::{AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError};
 use arrow::datatypes::SchemaRef;
 use plan::LogicalPlan;
 use std::sync::Arc;
@@ -192,6 +192,24 @@ impl LazyFrame {
         })
     }
 
+    /// Groups the rows by the values of `column`, as
+    /// [`DataFrame::group_by`].
+    pub fn group_by(&self, column: &str) -> LazyGroupBy {
+        todo!("M2: LazyFrame::group_by {column:?}")
+    }
+
+    /// Groups the rows by the distinct combinations of `columns`, as
+    /// [`DataFrame::group_by_columns`].
+    pub fn group_by_columns(&self, columns: &[&str]) -> LazyGroupBy {
+        todo!("M2: LazyFrame::group_by_columns {columns:?}")
+    }
+
+    /// Groups the rows by `columns` with [`GroupByOptions`], as
+    /// [`DataFrame::group_by_with`].
+    pub fn group_by_with(&self, columns: &[&str], options: GroupByOptions) -> LazyGroupBy {
+        todo!("M2: LazyFrame::group_by_with {columns:?} {options:?}")
+    }
+
     /// The names and dtypes of the result, in order, without running the
     /// query on any data. Nullability is not tracked: every field is
     /// nullable.
@@ -253,5 +271,57 @@ impl LazyFrame {
     /// ```
     pub fn explain(&self) -> String {
         explain::explain(&self.plan)
+    }
+}
+
+/// The groups of a [`LazyFrame`], from [`LazyFrame::group_by`] and its
+/// siblings.
+#[derive(Clone, Debug)]
+pub struct LazyGroupBy {
+    _todo: (),
+}
+
+impl LazyGroupBy {
+    /// The key columns, then one column per aggregate in order.
+    pub fn agg<I: IntoIterator<Item = AggExpr>>(&self, aggs: I) -> LazyFrame {
+        todo!(
+            "M2: LazyGroupBy::agg {:?}",
+            aggs.into_iter().collect::<Vec<_>>()
+        )
+    }
+
+    /// Rows per group.
+    pub fn count(&self) -> LazyFrame {
+        todo!("M2: LazyGroupBy::count")
+    }
+
+    /// The sum of `column` per group.
+    pub fn sum(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyGroupBy::sum {column:?}")
+    }
+
+    /// The sum of `column` per group with [`AggOptions`].
+    pub fn sum_with(&self, column: &str, options: AggOptions) -> LazyFrame {
+        todo!("M2: LazyGroupBy::sum_with {column:?} {options:?}")
+    }
+
+    /// The mean of `column` per group.
+    pub fn mean(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyGroupBy::mean {column:?}")
+    }
+
+    /// The mean of `column` per group with [`AggOptions`].
+    pub fn mean_with(&self, column: &str, options: AggOptions) -> LazyFrame {
+        todo!("M2: LazyGroupBy::mean_with {column:?} {options:?}")
+    }
+
+    /// The minimum of `column` per group.
+    pub fn min(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyGroupBy::min {column:?}")
+    }
+
+    /// The maximum of `column` per group.
+    pub fn max(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyGroupBy::max {column:?}")
     }
 }
