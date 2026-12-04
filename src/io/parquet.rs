@@ -6,7 +6,7 @@ use crate::DataFrame;
 use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use arrow::array::RecordBatch;
-use arrow::datatypes::SchemaRef;
+use arrow::datatypes::{Schema, SchemaRef};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::fs::File;
@@ -26,10 +26,7 @@ use std::sync::Arc;
 /// println!("{:?}", df.shape());
 /// ```
 pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
-    let builder = open(path)?;
-    let schema = builder.schema().clone();
-    let batch = read_all(builder, &schema)?;
-    batch_to_dataframe(&schema, batch)
+    read_whole(open(path)?)
 }
 
 /// The schema [`read_parquet`] gives the file at `path`, from its footer
@@ -49,16 +46,14 @@ pub(crate) fn read_scan(
     projection: Option<&[Arc<str>]>,
 ) -> Result<DataFrame, RusticFramesError> {
     let builder = open(path)?;
-    let file_schema = builder.schema().clone();
-    check_unchanged(path, expected, &file_schema)?;
-    let Some(columns) = projection else {
-        let batch = read_all(builder, &file_schema)?;
-        return batch_to_dataframe(&file_schema, batch);
-    };
-    let (indices, schema) = project(&file_schema, columns)?;
-    let mask = ProjectionMask::roots(builder.parquet_schema(), indices);
-    let batch = read_all(builder.with_projection(mask), &schema)?;
-    batch_to_dataframe(&schema, batch)
+    check_unchanged(path, expected, builder.schema())?;
+    match projection {
+        None => read_whole(builder),
+        Some(columns) => {
+            let indices = indices_of(builder.schema(), columns)?;
+            read_projected(builder, &indices)
+        }
+    }
 }
 
 /// The schema of a lazy scan of a file whose schema is `schema`, read
@@ -69,30 +64,31 @@ pub(crate) fn scan_schema(
 ) -> Result<SchemaRef, RusticFramesError> {
     match projection {
         None => Ok(Arc::clone(schema)),
-        Some(columns) => Ok(project(schema, columns)?.1),
+        Some(columns) => Ok(SchemaRef::new(
+            schema.project(&indices_of(schema, columns)?)?,
+        )),
     }
 }
 
-// The indices of `columns` in `schema` (which must list them in its own
-// order) and the schema of those columns.
-fn project(
-    schema: &SchemaRef,
-    columns: &[Arc<str>],
-) -> Result<(Vec<usize>, SchemaRef), RusticFramesError> {
+// The indices of `columns` in `schema`, which must list them in its own
+// order.
+fn indices_of(schema: &Schema, columns: &[Arc<str>]) -> Result<Vec<usize>, RusticFramesError> {
     let indices = columns
         .iter()
-        .map(|name| {
-            schema
-                .index_of(name)
-                .map_err(|_| RusticFramesError::ColumnNotFound(name.to_string()))
-        })
+        .map(|name| index_of(schema, name))
         .collect::<Result<Vec<_>, _>>()?;
     debug_assert!(
         indices.is_sorted(),
         "a projection lists columns in file order"
     );
-    let projected = SchemaRef::new(schema.project(&indices)?);
-    Ok((indices, projected))
+    Ok(indices)
+}
+
+// The index of the column `name` in `schema`.
+fn index_of(schema: &Schema, name: &str) -> Result<usize, RusticFramesError> {
+    schema
+        .index_of(name)
+        .map_err(|_| RusticFramesError::ColumnNotFound(name.to_string()))
 }
 
 // `Ok` when the file at `path` still has the schema `expected` (from its
@@ -137,6 +133,24 @@ fn open(path: &str) -> Result<Builder, RusticFramesError> {
         .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))
 }
 
+// Every column of the file, as `read_parquet` gives it.
+fn read_whole(builder: Builder) -> Result<DataFrame, RusticFramesError> {
+    let schema = builder.schema().clone();
+    let batch = read_all(builder, &schema)?;
+    batch_to_dataframe(&schema, batch)
+}
+
+// The columns of the file at `indices` (in file order, no repeats), as
+// `read_parquet` gives them. Only those columns are decoded.
+fn read_projected(builder: Builder, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
+    // `builder.schema()` keeps describing the whole file, so the projected
+    // schema is derived here.
+    let schema = SchemaRef::new(builder.schema().project(indices)?);
+    let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
+    let batch = read_all(builder.with_projection(mask), &schema)?;
+    batch_to_dataframe(&schema, batch)
+}
+
 // Reads every row the builder selects into a single batch with `schema`.
 fn read_all(builder: Builder, schema: &SchemaRef) -> Result<RecordBatch, RusticFramesError> {
     // Batch size equal to the total row count yields a single batch,
@@ -172,26 +186,17 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     }
     // Resolve names to top-level column indices, rejecting unknown and
     // repeated names before any data is read.
-    let file_schema = builder.schema().clone();
     let mut indices = Vec::with_capacity(columns.len());
     for &name in columns {
-        let i = file_schema
-            .index_of(name)
-            .map_err(|_| RusticFramesError::ColumnNotFound(name.to_string()))?;
+        let i = index_of(builder.schema(), name)?;
         if indices.contains(&i) {
             return Err(RusticFramesError::DuplicateColumnName(name.to_string()));
         }
         indices.push(i);
     }
-    // Only the projected columns are decoded, and they come back in file
-    // order. (`builder.schema()` keeps describing the whole file, so the
-    // projected schema is derived here.)
-    let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
-    let mut file_order = indices.clone();
-    file_order.sort_unstable();
-    let schema = SchemaRef::new(file_schema.project(&file_order)?);
-    let batch = read_all(builder.with_projection(mask), &schema)?;
-    let by_name = batch_to_dataframe(&schema, batch)?;
+    // The columns come back in file order, then are put in the asked one.
+    indices.sort_unstable();
+    let by_name = read_projected(builder, &indices)?;
     let series = columns
         .iter()
         .map(|name| by_name.select(name).cloned())
