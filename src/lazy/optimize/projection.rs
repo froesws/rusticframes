@@ -12,15 +12,23 @@
 //!
 //! - `Filter`: `R` and the predicate's columns.
 //! - `Sort`, `TopK`: `R` and the sort keys. `Head`: `R`.
-//! - `Select`: a bare column nobody needs is dropped; the input must give
-//!   the columns of the other expressions (all kept, even unused ones). A
-//!   select of bare columns that are exactly its input's columns, in
-//!   order, is removed. (Dropping the unused bare columns keeps the pass
-//!   idempotent: otherwise a select that asked for an unused column could
-//!   be removed as an identity, and the next pass would prune further.)
-//! - `WithColumns`: `R` minus the columns the expressions produce, plus
-//!   the expressions' columns, plus every input column an expression
-//!   replaces: a replaced column keeps its position only if it is there.
+//! - `Select`: an expression whose column nobody needs is dropped, unless
+//!   it can fail on values (see [`may_fail`]): it must still run, on the
+//!   same rows, to raise its error. The input must give the columns of
+//!   the kept expressions. A select of bare columns that are exactly its
+//!   input's columns, in order, is removed. (Dropping the unused bare
+//!   columns keeps the pass idempotent: otherwise a select that asked for
+//!   an unused column could be removed as an identity, and the next pass
+//!   would prune further.)
+//! - `WithColumns`: an expression whose column nobody needs is dropped
+//!   when it cannot fail on values and appends its column. One that
+//!   replaces an input column stays: the input may still carry that
+//!   column as an extra, and without the expression its old values would
+//!   be passed on under the name. Without expressions left, the node is
+//!   removed. The input must give `R` minus the columns the kept
+//!   expressions produce, plus their columns, plus every input column a
+//!   kept expression replaces: a replaced column keeps its position only
+//!   if it is there.
 //! - `Aggregate`: the keys and the aggregated columns.
 //! - `Join`: on each side, the columns `R` needs from it and the keys.
 //!   The right side's column names depend on the left side's names and on
@@ -39,7 +47,7 @@
 //! `select_exprs([lit(1)])`) is asked for its first column instead: a
 //! frame without columns has no rows.
 
-use super::analysis::column_refs;
+use super::analysis::{column_refs, may_fail};
 use super::schemas::Schemas;
 use super::walk::{DownUp, rebuilt, transform_down_up};
 use crate::lazy::plan::LogicalPlan;
@@ -67,6 +75,8 @@ enum State {
     Nothing,
     // A select: the expressions it keeps.
     Select(Vec<Expr>),
+    // A with_columns: the expressions it keeps.
+    WithColumns(Vec<Expr>),
     // A source: the columns asked of it.
     Source(Names),
     // A join: the columns asked of each input, in its order as built.
@@ -105,32 +115,41 @@ impl DownUp for Projection {
                 (State::Nothing, vec![required])
             }
             LogicalPlan::Head { .. } => (State::Nothing, vec![required]),
-            LogicalPlan::Select { exprs, .. } => {
-                let kept: Vec<Expr> = exprs
-                    .iter()
-                    .filter(|e| !matches!(e, Expr::Column(c) if !required.contains(c)))
-                    .cloned()
-                    .collect();
+            LogicalPlan::Select { input, exprs } => {
+                let input = self.schemas.of(input)?;
+                let mut kept = Vec::with_capacity(exprs.len());
+                for e in exprs {
+                    if required.contains(e.evaluate(&input)?.name()) || may_fail(e, &input) {
+                        kept.push(e.clone());
+                    }
+                }
                 let refs = kept.iter().flat_map(column_refs).collect();
                 (State::Select(kept), vec![refs])
             }
             LogicalPlan::WithColumns { input, exprs } => {
                 let input = self.schemas.of(input)?;
+                let mut kept = Vec::with_capacity(exprs.len());
                 let mut outputs = Vec::with_capacity(exprs.len());
                 for e in exprs {
-                    outputs.push(Arc::<str>::from(e.evaluate(&input)?.name()));
+                    let name = Arc::<str>::from(e.evaluate(&input)?.name());
+                    let appends = input.select(&name).is_err();
+                    if !required.contains(&name) && appends && !may_fail(e, &input) {
+                        continue;
+                    }
+                    kept.push(e.clone());
+                    outputs.push(name);
                 }
                 let mut needed: Names = required
                     .into_iter()
                     .filter(|name| !outputs.contains(name))
                     .collect();
-                needed.extend(exprs.iter().flat_map(column_refs));
+                needed.extend(kept.iter().flat_map(column_refs));
                 needed.extend(
                     outputs
                         .into_iter()
                         .filter(|name| input.select(name).is_ok()),
                 );
-                (State::Nothing, vec![needed])
+                (State::WithColumns(kept), vec![needed])
             }
             LogicalPlan::Aggregate { keys, aggs, .. } => {
                 let mut needed: Names = keys.iter().cloned().collect();
@@ -260,6 +279,16 @@ impl DownUp for Projection {
                     Ok(rebuilt(node, vec![input]))
                 } else {
                     Ok(Arc::new(LogicalPlan::Select { input, exprs: kept }))
+                }
+            }
+            (LogicalPlan::WithColumns { exprs, .. }, State::WithColumns(kept)) => {
+                let input = inputs.pop().expect("a with_columns has one input");
+                if kept.is_empty() {
+                    Ok(input)
+                } else if kept.len() == exprs.len() {
+                    Ok(rebuilt(node, vec![input]))
+                } else {
+                    Ok(Arc::new(LogicalPlan::WithColumns { input, exprs: kept }))
                 }
             }
             (LogicalPlan::Join { .. }, State::Join { left, right }) => {

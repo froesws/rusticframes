@@ -57,7 +57,10 @@
 //!   after it need, so in-memory sources are narrowed to those columns
 //!   (their arrays are shared, not copied), Parquet scans decode only
 //!   those columns, and a `select_exprs` that would only repeat its
-//!   input's columns is removed.
+//!   input's columns is removed. A `select_exprs` or `with_columns`
+//!   expression whose column nobody needs is dropped (a `with_columns`
+//!   left with none is removed), unless it can fail on values (integer
+//!   `+`, `-`, `*` and `%`), or, in `with_columns`, replaces a column.
 //!
 //! ```
 //! use rusticframes::{DataFrame, Series, col, lit};
@@ -75,6 +78,16 @@
 //!     "SELECT [b]\n  FILTER a > 1\n    DATAFRAME [a, b] (3 rows)\n"
 //! );
 //! let eager = df.filter(col("a").gt(lit(1))).unwrap().select_exprs([col("b")]).unwrap();
+//! assert_eq!(lf.collect().unwrap(), eager);
+//! // Nobody reads `twice`, and float arithmetic cannot fail: it is not
+//! // computed. `a + 1` may overflow, so it still runs.
+//! let exprs = [(col("b") * lit(2.0)).alias("twice"), (col("a") + lit(1)).alias("next")];
+//! let lf = df.lazy().with_columns(exprs.clone()).select_exprs([col("c")]);
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "SELECT [c]\n  WITH_COLUMNS [a + 1 AS next]\n    DATAFRAME [a, c] (3 rows)\n"
+//! );
+//! let eager = df.with_columns(exprs).unwrap().select_exprs([col("c")]).unwrap();
 //! assert_eq!(lf.collect().unwrap(), eager);
 //! ```
 //!

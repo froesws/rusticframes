@@ -8,7 +8,6 @@ use super::projection::{assert_pruned, df, pruned};
 use crate::{RusticFramesError, col, lit};
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_an_unused_select_expression_is_dropped() {
     let df = df();
     let exprs = [
@@ -43,7 +42,6 @@ fn test_an_unused_select_expression_is_dropped() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_an_unused_select_expression_that_may_fail_stays() {
     let df = df();
     // `a * 1000000000` overflows on the third row (`a` is 1, 2, 3, 4);
@@ -83,7 +81,6 @@ fn test_an_unused_select_expression_that_may_fail_stays() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_float_arithmetic_is_dropped_but_integer_arithmetic_stays() {
     let df = df();
     let exprs = [
@@ -102,7 +99,6 @@ fn test_float_arithmetic_is_dropped_but_integer_arithmetic_stays() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_a_remainder_always_stays() {
     let df = df();
     // `a % 2` cannot divide by zero here, but `%` counts as fallible
@@ -129,7 +125,6 @@ fn test_a_remainder_always_stays() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_a_with_columns_left_without_expressions_is_removed() {
     let df = df();
     let exprs = [
@@ -150,7 +145,6 @@ fn test_a_with_columns_left_without_expressions_is_removed() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_an_expression_that_replaces_a_column_stays() {
     let df = df();
     // `b` is replaced (in place) and nobody reads it, but the input still
@@ -179,7 +173,6 @@ fn test_an_expression_that_replaces_a_column_stays() {
 }
 
 #[test]
-#[ignore = "M3: pruning of unused expressions not implemented yet"]
 fn test_pruning_matches_eager_for_every_dtype() {
     let exprs = [
         col("i32"),
