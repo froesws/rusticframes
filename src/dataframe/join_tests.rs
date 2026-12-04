@@ -300,3 +300,36 @@ fn test_single_key_joins_match_the_multi_key_joins() {
         rows(&l.join_outer_on(&r, &["k"], &["k"]).unwrap())
     );
 }
+
+fn assert_repeated_key_rejected(result: Result<DataFrame, RusticFramesError>, what: &str) {
+    match result {
+        Err(RusticFramesError::OperationNotSupported(msg)) => {
+            assert!(msg.contains("twice"), "{what}: unexpected message {msg:?}")
+        }
+        other => panic!("{what}: expected OperationNotSupported, got {other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "M0: repeated join keys not implemented yet"]
+fn test_join_inner_rejects_repeated_keys() {
+    let (l, r) = (left(), right());
+    assert_repeated_key_rejected(l.join_inner_on(&r, &["a", "a"], &["a", "r"]), "left");
+    assert_repeated_key_rejected(l.join_inner_on(&r, &["a", "l"], &["a", "a"]), "right");
+}
+
+#[test]
+#[ignore = "M0: repeated join keys not implemented yet"]
+fn test_join_left_rejects_repeated_keys() {
+    let (l, r) = (left(), right());
+    assert_repeated_key_rejected(l.join_left_on(&r, &["a", "a"], &["a", "r"]), "left");
+    assert_repeated_key_rejected(l.join_left_on(&r, &["a", "l"], &["a", "a"]), "right");
+}
+
+#[test]
+#[ignore = "M0: repeated join keys not implemented yet"]
+fn test_join_outer_rejects_repeated_keys() {
+    let (l, r) = (left(), right());
+    assert_repeated_key_rejected(l.join_outer_on(&r, &["a", "a"], &["a", "r"]), "left");
+    assert_repeated_key_rejected(l.join_outer_on(&r, &["a", "l"], &["a", "a"]), "right");
+}
