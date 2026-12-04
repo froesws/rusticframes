@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Sorting (`sort_by*`, `top_k`) puts missing values last in both directions, like pandas' `na_position="last"`; NaN in float columns counts as missing, like null.
+- Sorting treats `-0.0` and `0.0` as equal (ties keep row order), like pandas.
 - `simd` and `rayon` are now enabled by default; the `wide` dependency is gone.
 - Aggregations, arithmetic and their parallel versions give bit-identical results across SIMD levels, feature sets and thread counts.
 - `std`/`var` use a two-pass algorithm (mean, then squared deviations), like pandas, instead of Welford.

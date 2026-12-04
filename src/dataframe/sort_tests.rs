@@ -79,7 +79,6 @@ fn test_nan_is_missing_and_sorts_last_in_both_directions() {
 }
 
 #[test]
-#[ignore = "parity: signed zero sorting not implemented yet"]
 fn test_signed_zero_is_a_tie_in_float_keys() {
     let zeros = DataFrame::new(vec![
         Series::from("x", vec![0.0f64, -0.0, 0.0, -0.0]),
@@ -390,7 +389,6 @@ fn test_matches_naive_reference_for_many_columns() {
 }
 
 #[test]
-#[ignore = "parity: signed zero sorting not implemented yet"]
 fn test_mixed_dtypes_match_naive_reference() {
     let n = 200;
     let mut rng = Lcg(99);
@@ -612,7 +610,6 @@ fn test_sort_and_top_k_int64() {
 }
 
 #[test]
-#[ignore = "parity: signed zero sorting not implemented yet"]
 fn test_sort_and_top_k_float32_and_float64() {
     // Null and NaN are one missing value, last in both directions; -0.0
     // and 0.0 are equal, so they keep row order.

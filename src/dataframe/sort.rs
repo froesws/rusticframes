@@ -10,8 +10,9 @@ use arrow::datatypes::{DataType, TimeUnit};
 use std::cmp::Ordering;
 
 // A value that can be a sort key. Integers, dates, strings and booleans
-// compare with `Ord`; floats use `total_cmp`, which puts `-0.0` before
-// `0.0`. NaN is a missing value, like null (see `key_at`).
+// compare with `Ord`; floats compare numerically, so `-0.0` equals `0.0`
+// (they tie and keep row order). NaN is a missing value, like null (see
+// `key_at`).
 trait SortKey: Copy + Send + Sync {
     fn cmp_key(&self, other: &Self) -> Ordering;
     // Missing values are sorted like nulls: last, in both directions.
@@ -38,7 +39,13 @@ macro_rules! float_sort_key {
         $(impl SortKey for $t {
             #[inline]
             fn cmp_key(&self, other: &Self) -> Ordering {
-                self.total_cmp(other)
+                // `==` makes the two zeros equal; `total_cmp` orders the
+                // rest (NaN never gets here: it is missing).
+                if self == other {
+                    Ordering::Equal
+                } else {
+                    self.total_cmp(other)
+                }
             }
             #[inline]
             fn is_missing(&self) -> bool {
@@ -355,7 +362,8 @@ impl DataFrame {
     /// same conventions as [`DataFrame::sort_by`]: missing values (nulls, and
     /// NaN in float columns, as in pandas) sort last in both directions,
     /// within the group of rows tied on the earlier keys, and floats are
-    /// ordered with `total_cmp`, so `-0.0` sorts before `0.0`.
+    /// ordered numerically, so `-0.0` and `0.0` are equal and keep their
+    /// original order.
     ///
     /// `sort_by(c, asc)` is equivalent to `sort_by_columns(&[(c, asc)])`.
     ///
@@ -437,7 +445,7 @@ impl DataFrame {
     /// `k == 0` gives an empty frame with the same columns. The ordering
     /// conventions are those of `sort_by_columns`: missing values last in both
     /// directions for nulls and NaN (pandas' `na_position="last"`) and
-    /// floats by `total_cmp`.
+    /// floats numerically (`-0.0` equals `0.0`).
     ///
     /// # Examples
     ///
