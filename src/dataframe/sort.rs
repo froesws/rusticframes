@@ -250,6 +250,10 @@ where
     keyed.into_iter().map(|(_, i)| i as usize).collect()
 }
 
+// `top_k` sorts everything once k reaches n / this: past that point the full
+// radix/rank sort beats selecting k rows with per-row comparators.
+const TOP_K_FULL_SORT_DIVISOR: usize = 8;
+
 impl DataFrame {
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
     /// smallest-first, `false` for largest-first. Null values always sort
@@ -422,14 +426,20 @@ impl DataFrame {
     pub fn top_k(&self, by: &[(&str, bool)], k: usize) -> Result<DataFrame, RusticFramesError> {
         let cols = self.sort_columns(by, "top_k")?;
         let n = self.shape().0;
+        // For large k the full sort is faster than selecting through boxed
+        // row comparators, and its first k rows are the same rows in the
+        // same order (the selection below uses a total order that agrees
+        // with the stable sort).
+        if k >= n / TOP_K_FULL_SORT_DIVISOR {
+            let mut indices = self.sorted_order(by)?;
+            indices.truncate(k);
+            return self.take_sorted(&indices);
+        }
         let cmps: Vec<RowCmp<'_>> = cols
             .iter()
             .zip(by)
             .map(|(col, (_, ascending))| row_cmp(col, *ascending))
             .collect::<Result<_, _>>()?;
-        if k >= n {
-            return self.sort_by_columns(by);
-        }
 
         // Total order: the keys, then the row number. Because it is total,
         // the k smallest rows and their order are the same as in a stable
