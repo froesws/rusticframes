@@ -245,7 +245,7 @@ impl DataFrame {
         let col_strings: Vec<Vec<String>> = self
             .columns
             .iter()
-            .map(|series| series.values_to_strings(indices))
+            .map(|series| series.format_values(indices))
             .collect();
         let mut rows = Vec::with_capacity(indices.len());
         let ncols = self.columns.len();
@@ -407,7 +407,7 @@ impl fmt::Display for DataFrame {
         let cells: Vec<Vec<String>> = self
             .columns
             .iter()
-            .map(|series| series.values_to_strings(&rows_to_display))
+            .map(|series| series.format_values(&rows_to_display))
             .collect();
 
         let mut col_widths: Vec<usize> = self
