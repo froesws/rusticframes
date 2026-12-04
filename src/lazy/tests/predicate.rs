@@ -435,7 +435,6 @@ fn test_a_deep_chain_pushes_down_on_a_small_stack() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown is quadratic in chain length"]
 fn test_predicate_pushdown_is_linear_in_chain_length() {
     // 20_000 selects that swap `a` and `b`, each followed by a filter on
     // `a`: every filter passes every select below it, renamed at each.
