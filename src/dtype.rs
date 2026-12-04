@@ -99,6 +99,11 @@ pub(crate) fn is_float(dtype: &DataType) -> bool {
     with_primitive_type!(dtype, float, |_T| true, false)
 }
 
+/// Whether `dtype` is an integer or a float (`number` family).
+pub(crate) fn is_number(dtype: &DataType) -> bool {
+    with_primitive_type!(dtype, number, |_T| true, false)
+}
+
 /// The `OperationNotSupported` error of `op` (e.g. `"sum()"`) for `dtype`.
 #[cold]
 pub(crate) fn unsupported(op: &str, dtype: &DataType) -> RusticFramesError {

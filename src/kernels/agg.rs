@@ -16,6 +16,8 @@ pub(crate) trait Elem: Copy + PartialOrd + Send + Sync + 'static {
     const LOW: Self;
     /// Identity of `min` (largest value).
     const HIGH: Self;
+    /// Whether this is a float type (which can hold NaN).
+    const IS_FLOAT: bool;
     fn to_f64(self) -> f64;
     fn is_nan(self) -> bool;
 }
@@ -25,6 +27,7 @@ macro_rules! impl_elem {
         impl Elem for $t {
             const LOW: Self = $low;
             const HIGH: Self = $high;
+            const IS_FLOAT: bool = true;
             #[inline(always)]
             fn to_f64(self) -> f64 {
                 self as f64
@@ -39,6 +42,7 @@ macro_rules! impl_elem {
         impl Elem for $t {
             const LOW: Self = $low;
             const HIGH: Self = $high;
+            const IS_FLOAT: bool = false;
             #[inline(always)]
             fn to_f64(self) -> f64 {
                 self as f64
@@ -594,15 +598,11 @@ where
     };
     // The identity (e.g. -inf for max) is also what an all-NaN float column
     // yields; only then is a scan needed to tell the two apart.
-    if is_float::<T::Native>() && best == identity {
+    if T::Native::IS_FLOAT && best == identity {
         let any_number = arr.iter().flatten().any(|v| !v.is_nan());
         return any_number.then_some(best);
     }
     Some(best)
-}
-
-fn is_float<T: Elem>() -> bool {
-    T::LOW.to_f64().is_infinite()
 }
 
 fn fold_lanes_vec<T: Elem, const MAX: bool>(parts: Vec<T>) -> T {

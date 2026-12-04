@@ -931,18 +931,8 @@ fn evaluate_starts_with(
 // integer type: next to an integer column both sides are `Float64`, as in
 // pandas.
 fn coerced_type(value: &Literal, dtype: &DataType) -> Option<DataType> {
-    let integer = matches!(
-        dtype,
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-    );
-    let float = matches!(dtype, DataType::Float32 | DataType::Float64);
+    let integer = crate::dtype::is_integer(dtype);
+    let float = crate::dtype::is_float(dtype);
     match value {
         Literal::Int64(_) if integer || float => Some(dtype.clone()),
         Literal::Float64(_) if integer => Some(DataType::Float64),

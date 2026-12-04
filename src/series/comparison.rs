@@ -7,6 +7,7 @@
 //! with NaN is `false` except `!=`, which is `true` (so `NaN == NaN` is `false`).
 //! Nulls stay null.
 
+use crate::dtype::is_float;
 use crate::error::RusticFramesError;
 use crate::series::Series;
 use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, Scalar};
@@ -29,7 +30,6 @@ pub(crate) fn compare(
 ) -> Result<BooleanArray, RusticFramesError> {
     let (right, is_scalar) = rhs.get();
     let left: &dyn Array = lhs.data().as_ref();
-    let is_float = |t: &DataType| matches!(t, DataType::Float32 | DataType::Float64);
     if !is_float(left.data_type()) && !is_float(right.data_type()) {
         return Ok(kernel(&left, rhs)?);
     }

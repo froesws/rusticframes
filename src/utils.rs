@@ -234,16 +234,7 @@ pub(crate) fn key_domain(dtype: &arrow::datatypes::DataType) -> KeyDomain {
     use arrow::datatypes::DataType;
     match dtype {
         DataType::Utf8 => KeyDomain::Str,
-        DataType::Int8
-        | DataType::Int16
-        | DataType::Int32
-        | DataType::Int64
-        | DataType::UInt8
-        | DataType::UInt16
-        | DataType::UInt32
-        | DataType::UInt64
-        | DataType::Float32
-        | DataType::Float64 => KeyDomain::Number,
+        dtype if crate::dtype::is_number(dtype) => KeyDomain::Number,
         DataType::Boolean => KeyDomain::Bool,
         DataType::Date32 => KeyDomain::Date32,
         DataType::Date64 => KeyDomain::Date64,

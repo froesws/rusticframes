@@ -153,19 +153,7 @@ impl Series {
     /// assert!(s.is_numeric());
     /// ```
     pub fn is_numeric(&self) -> bool {
-        matches!(
-            self.dtype(),
-            DataType::Int8
-                | DataType::Int16
-                | DataType::Int32
-                | DataType::Int64
-                | DataType::UInt8
-                | DataType::UInt16
-                | DataType::UInt32
-                | DataType::UInt64
-                | DataType::Float32
-                | DataType::Float64
-        )
+        crate::dtype::is_number(self.dtype())
     }
 
     /// Returns `true` if the `Series` holds string data.
