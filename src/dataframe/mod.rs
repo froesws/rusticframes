@@ -145,6 +145,7 @@ impl DataFrame {
     /// assert_eq!(df.head(10).shape(), (3, 1));
     /// assert_eq!(df.head(0).column_names(), ["x"]);
     /// ```
+    #[must_use]
     pub fn head(&self, n: usize) -> DataFrame {
         let n = n.min(self.shape().0);
         let columns = self

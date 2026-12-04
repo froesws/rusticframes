@@ -96,6 +96,7 @@ use std::sync::Arc;
 /// assert_eq!(big.shape(), (2, 1));
 /// ```
 #[derive(Clone, Debug)]
+#[must_use = "a lazy plan does nothing until collect()"]
 pub struct LazyFrame {
     plan: Arc<LogicalPlan>,
 }
@@ -738,6 +739,7 @@ fn owned_pairs(by: &[(&str, bool)]) -> Vec<(Arc<str>, bool)> {
 /// empty or repeated key list or an unknown column fails at
 /// [`LazyFrame::schema`] or [`LazyFrame::collect`] with the eager error.
 #[derive(Clone, Debug)]
+#[must_use = "a lazy group-by does nothing until aggregated and collected"]
 pub struct LazyGroupBy {
     input: LazyFrame,
     keys: Vec<Arc<str>>,
