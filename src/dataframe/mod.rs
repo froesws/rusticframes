@@ -90,6 +90,20 @@ impl DataFrame {
         Ok(DataFrame { columns })
     }
 
+    /// Gathers the rows at `idx` from every column. Null index slots give
+    /// null values; out-of-bounds indices are an error.
+    pub(crate) fn take(
+        &self,
+        idx: &arrow::array::UInt32Array,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for series in &self.columns {
+            let built = crate::utils::take_rows(series.data().as_ref(), idx)?;
+            columns.push(series.with_data(built));
+        }
+        DataFrame::new(columns)
+    }
+
     /// Returns the shape as `(rows, columns)`.
     ///
     /// # Examples

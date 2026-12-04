@@ -582,12 +582,7 @@ impl DataFrame {
     // Rebuilds every column in the given row order.
     fn take_sorted(&self, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
         let index_array = crate::utils::indices_to_u32(indices)?;
-        let mut sorted_columns = Vec::with_capacity(self.columns.len());
-        for series in &self.columns {
-            let built = crate::utils::take_rows(series.data().as_ref(), &index_array)?;
-            sorted_columns.push(series.with_data(built));
-        }
-        DataFrame::new(sorted_columns)
+        self.take(&index_array)
     }
 
     /// Returns the first `k` rows of [`DataFrame::sort_by_columns`], without

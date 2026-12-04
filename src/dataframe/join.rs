@@ -499,10 +499,7 @@ fn join_impl(
     let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_rows)?;
     let right_idx_array = opt_indices_to_u32(&out_right_indices)?;
 
-    for col in left.columns() {
-        let built = take_rows(col.data().as_ref(), &left_idx_array)?;
-        new_columns.push(col.with_data(built));
-    }
+    new_columns.extend(left.take(&left_idx_array)?.columns);
 
     if join_type == JoinType::Outer {
         for (&left_name, &(_, right_key)) in left_on.iter().zip(&key_pairs) {
