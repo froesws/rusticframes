@@ -75,11 +75,15 @@
 
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, Scalar,
-    StringArray,
+    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray,
+    Scalar, StringArray,
 };
+use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type};
+use arrow::datatypes::{
+    DataType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type,
+    UInt16Type, UInt32Type, UInt64Type,
+};
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 use std::sync::Arc;
 
@@ -771,20 +775,34 @@ fn without_signed_zero_array(array: &ArrayRef) -> ArrayRef {
 // Which elements of a float array are NaN (null elements are not), or
 // `None` for other types and for float arrays without any NaN.
 fn nan_mask(array: &ArrayRef) -> Option<BooleanArray> {
-    let flags: Vec<bool> = match array.data_type() {
-        DataType::Float32 => array
-            .as_primitive::<Float32Type>()
-            .iter()
-            .map(|v| v.is_some_and(f32::is_nan))
-            .collect(),
-        DataType::Float64 => array
-            .as_primitive::<Float64Type>()
-            .iter()
-            .map(|v| v.is_some_and(f64::is_nan))
-            .collect(),
-        _ => return None,
-    };
-    flags.contains(&true).then(|| BooleanArray::from(flags))
+    match array.data_type() {
+        DataType::Float32 => {
+            let a = array.as_primitive::<Float32Type>();
+            nan_flags(a.values(), a.nulls(), f32::is_nan)
+        }
+        DataType::Float64 => {
+            let a = array.as_primitive::<Float64Type>();
+            nan_flags(a.values(), a.nulls(), f64::is_nan)
+        }
+        _ => None,
+    }
+}
+
+// The NaN mask of `values`. A plain scan for any NaN comes first (it
+// vectorizes, and most arrays have none); the bitmap is only built when one
+// is found, and is dropped again if every NaN sits under a null.
+fn nan_flags<N: Copy>(
+    values: &[N],
+    nulls: Option<&NullBuffer>,
+    is_nan: fn(N) -> bool,
+) -> Option<BooleanArray> {
+    if !values.iter().any(|&v| is_nan(v)) {
+        return None;
+    }
+    let flags = BooleanBuffer::collect_bool(values.len(), |i| {
+        is_nan(values[i]) && nulls.is_none_or(|n| n.is_valid(i))
+    });
+    (flags.count_set_bits() > 0).then(|| BooleanArray::new(flags, None))
 }
 
 // Arrow orders NaN above every number; IEEE says every comparison with NaN
@@ -1016,15 +1034,43 @@ fn literal_series(
                     literal_display(value)
                 ))
             };
-            // Check the conversion on one value, then convert the column.
+            // Convert one value (and check it), then repeat the result.
             let one = cast(&repeat(value, 1), dtype).map_err(|_| mismatch())?;
             if !is_weak_float(value, dtype) && !round_trips(value, &one) {
                 return Err(mismatch());
             }
-            cast(&repeat(value, len), dtype)?
+            repeat_array(&one, len)?
         }
     };
     Ok(Series::new("literal", data))
+}
+
+// A one-element array repeated `len` times.
+fn repeat_array(one: &ArrayRef, len: usize) -> Result<ArrayRef, RusticFramesError> {
+    macro_rules! fill {
+        ($t:ty) => {
+            Arc::new(PrimitiveArray::<$t>::from_value(
+                one.as_primitive::<$t>().value(0),
+                len,
+            )) as ArrayRef
+        };
+    }
+    Ok(match one.data_type() {
+        DataType::Int8 => fill!(Int8Type),
+        DataType::Int16 => fill!(Int16Type),
+        DataType::Int32 => fill!(Int32Type),
+        DataType::Int64 => fill!(Int64Type),
+        DataType::UInt8 => fill!(UInt8Type),
+        DataType::UInt16 => fill!(UInt16Type),
+        DataType::UInt32 => fill!(UInt32Type),
+        DataType::UInt64 => fill!(UInt64Type),
+        DataType::Float32 => fill!(Float32Type),
+        DataType::Float64 => fill!(Float64Type),
+        _ => {
+            let indices = arrow::array::UInt32Array::from(vec![0u32; len]);
+            arrow::compute::take(one, &indices, None)?
+        }
+    })
 }
 
 // Whether `converted` (one value, a conversion of `value`) converts back to
