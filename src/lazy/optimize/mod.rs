@@ -4,12 +4,28 @@
 //! and the guarantees.
 
 use super::plan::LogicalPlan;
+use super::{execute, explain};
 use std::sync::Arc;
 
 /// Which rewrites [`LazyFrame::collect_with`](super::LazyFrame::collect_with)
 /// may apply. The default turns every rewrite on; none of them changes a
 /// result or an error (see the [module documentation](super#optimization)),
 /// so turning one off only makes a query slower.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{DataFrame, OptimizeOptions, Series};
+///
+/// // The builders are `const`.
+/// const NO_TOP_K: OptimizeOptions = OptimizeOptions::new().top_k(false);
+/// assert!(!NO_TOP_K.top_k && NO_TOP_K.projection_pushdown);
+/// assert_eq!(OptimizeOptions::default(), OptimizeOptions::new());
+///
+/// let df = DataFrame::new(vec![Series::from("x", vec![3i32, 1, 2])]).unwrap();
+/// let lf = df.lazy().sort_by_asc("x").head(2);
+/// assert_eq!(lf.collect_with(NO_TOP_K).unwrap(), lf.collect().unwrap());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct OptimizeOptions {
@@ -26,69 +42,95 @@ pub struct OptimizeOptions {
 impl OptimizeOptions {
     /// Every rewrite on, as [`OptimizeOptions::default`].
     pub const fn new() -> Self {
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::new")
+        OptimizeOptions {
+            predicate_pushdown: true,
+            filter_merge: true,
+            top_k: true,
+            projection_pushdown: true,
+        }
     }
 
     /// Every rewrite off: the plan runs as built.
     pub const fn none() -> Self {
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::none")
+        OptimizeOptions {
+            predicate_pushdown: false,
+            filter_merge: false,
+            top_k: false,
+            projection_pushdown: false,
+        }
     }
 
     /// Sets [`predicate_pushdown`](OptimizeOptions::predicate_pushdown).
-    pub const fn predicate_pushdown(self, on: bool) -> Self {
-        let _ = (self, on);
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::predicate_pushdown")
+    pub const fn predicate_pushdown(mut self, on: bool) -> Self {
+        self.predicate_pushdown = on;
+        self
     }
 
     /// Sets [`filter_merge`](OptimizeOptions::filter_merge).
-    pub const fn filter_merge(self, on: bool) -> Self {
-        let _ = (self, on);
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::filter_merge")
+    pub const fn filter_merge(mut self, on: bool) -> Self {
+        self.filter_merge = on;
+        self
     }
 
     /// Sets [`top_k`](OptimizeOptions::top_k).
-    pub const fn top_k(self, on: bool) -> Self {
-        let _ = (self, on);
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::top_k")
+    pub const fn top_k(mut self, on: bool) -> Self {
+        self.top_k = on;
+        self
     }
 
     /// Sets [`projection_pushdown`](OptimizeOptions::projection_pushdown).
-    pub const fn projection_pushdown(self, on: bool) -> Self {
-        let _ = (self, on);
-        // `todo!` formats, which a `const fn` cannot.
-        panic!("not yet implemented: M3: OptimizeOptions::projection_pushdown")
+    pub const fn projection_pushdown(mut self, on: bool) -> Self {
+        self.projection_pushdown = on;
+        self
     }
 }
 
 impl Default for OptimizeOptions {
     fn default() -> Self {
-        todo!("M3: OptimizeOptions::default")
+        OptimizeOptions::new()
     }
 }
 
-/// `plan` rewritten with the rules `options` turns on. `plan` must be valid
-/// (its zero-row run succeeds).
-// Used by `collect_with` once it is implemented.
-#[allow(dead_code)]
+/// `plan` rewritten with the rules `options` turns on: a pure function
+/// that shares every unchanged subtree with `plan`. `plan` must be valid
+/// (`collect` has checked it on zero rows); the result is checked by
+/// [`verify`].
 pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc<LogicalPlan> {
-    todo!(
-        "M3: optimize {options:?}\n{}",
-        super::explain::explain(plan)
-    )
+    // One pass per rule, each once, in a fixed order; each pass binds its
+    // field here, so a new field cannot be forgotten. None exists yet.
+    let OptimizeOptions {
+        predicate_pushdown: _,
+        filter_merge: _,
+        top_k: _,
+        projection_pushdown: _,
+    } = options;
+    let optimized = Arc::clone(plan);
+    // A pass that changes nothing returns its input, so an unchanged plan
+    // needs no check.
+    if Arc::ptr_eq(&optimized, plan) {
+        optimized
+    } else {
+        verify(plan, optimized)
+    }
 }
 
-/// `optimized` when its schema equals `plan`'s, else `plan`.
-// Used by `optimize` once it is implemented.
-#[allow(dead_code)]
+/// `optimized` when its zero-row result has `plan`'s names and dtypes, else
+/// `plan`: a bug in a rule then costs speed, not a wrong result. Debug
+/// builds (the tests) fail instead.
 pub(crate) fn verify(plan: &Arc<LogicalPlan>, optimized: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
-    todo!(
-        "M3: verify\n{}\n{}",
-        super::explain::explain(plan),
-        super::explain::explain(&optimized)
-    )
+    let same = match (execute::schema(plan), execute::schema(&optimized)) {
+        (Ok(want), Ok(got)) => want == got,
+        _ => false,
+    };
+    if same {
+        optimized
+    } else {
+        debug_assert!(
+            false,
+            "the optimizer changed the plan's schema; plan:\n{}optimized:\n{}",
+            explain::explain(plan),
+            explain::explain(&optimized)
+        );
+        Arc::clone(plan)
+    }
 }

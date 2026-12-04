@@ -97,7 +97,6 @@ fn plans() -> Vec<Plan> {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_options_default_turns_every_rewrite_on() {
     let all = OptimizeOptions::new();
     assert_eq!(all, OptimizeOptions::default());
@@ -137,7 +136,6 @@ fn test_options_default_turns_every_rewrite_on() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_every_setting_collects_the_eager_result() {
     for (lazy, eager) in plans() {
         check_all_optimized(lazy, eager);
@@ -153,7 +151,6 @@ fn test_every_setting_collects_the_eager_result() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_collect_with_none_runs_the_plan_as_built() {
     for (lazy, eager) in plans() {
         for df in inputs() {
@@ -169,7 +166,6 @@ fn test_collect_with_none_runs_the_plan_as_built() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_explain_optimized_is_explain_when_no_rule_applies() {
     let df = fixture();
     let right = DataFrame::new(vec![
@@ -199,7 +195,6 @@ fn test_explain_optimized_is_explain_when_no_rule_applies() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_invalid_plans_fail_with_the_schema_error() {
     let df = fixture();
     let invalid = [
@@ -228,7 +223,6 @@ fn test_invalid_plans_fail_with_the_schema_error() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_value_errors_are_the_eager_ones_under_every_setting() {
     let df = DataFrame::new(vec![
         Series::from("x", vec![1i32, i32::MAX, 3, 5]),
@@ -284,7 +278,6 @@ fn test_value_errors_are_the_eager_ones_under_every_setting() {
 }
 
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 fn test_deep_plans_optimize_on_a_small_stack() {
     on_small_stack(|| {
         let df = DataFrame::new(vec![
@@ -333,7 +326,6 @@ fn test_deep_plans_optimize_on_a_small_stack() {
 // the plan's, or that is invalid, is replaced by the plan as built (and
 // fails a debug assertion, since it is a bug in a rule).
 #[test]
-#[ignore = "M3: optimizer entry points not implemented yet"]
 #[cfg_attr(
     debug_assertions,
     should_panic(expected = "the optimizer changed the plan's schema")

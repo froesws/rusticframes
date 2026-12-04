@@ -38,8 +38,33 @@
 //! result is the eager chain's result bit for bit: same values, names,
 //! dtypes and date formats, the same pandas defaults and the same options
 //! for Arrow behaviour, and the same independence from SIMD level, `rayon`
-//! and thread count. The plan executed is the plan built: nothing is
-//! reordered or merged.
+//! and thread count.
+//!
+//! # Optimization
+//!
+//! [`collect`](LazyFrame::collect) does not always run the plan as built:
+//! it first rewrites it into a plan that does less work, by removing,
+//! moving or fusing eager calls whose composition is provably the same.
+//! [`explain`](LazyFrame::explain) shows the plan as built,
+//! [`explain_optimized`](LazyFrame::explain_optimized) the plan that runs.
+//! Each rewrite has a switch in [`OptimizeOptions`], for
+//! [`collect_with`](LazyFrame::collect_with);
+//! `collect_with(OptimizeOptions::none())` runs the plan as built.
+//!
+//! No rewrite changes what a query returns or how it fails, for any
+//! options:
+//!
+//! - the result is the eager chain's, bit for bit, as above;
+//! - the plan is validated as built, before it is optimized, so a mistake
+//!   in it gives the same error as without the optimizer;
+//! - an error that depends on the values (integer overflow, division by
+//!   zero) is neither added nor removed nor changed, even where running a
+//!   later filter first would avoid it: a step that can fail on values
+//!   always sees the rows it would see in the plan as built.
+//!
+//! As a last check, an optimized plan whose result would not have the
+//! plan's column names and dtypes is discarded, and the plan runs as
+//! built.
 //!
 //! # Errors
 //!
@@ -701,7 +726,7 @@ impl LazyFrame {
     /// assert!(matches!(typo, Err(RusticFramesError::ColumnNotFound(_))));
     /// ```
     pub fn collect(&self) -> Result<DataFrame, RusticFramesError> {
-        execute::collect(&self.plan)
+        self.collect_with(OptimizeOptions::default())
     }
 
     /// The plan as text, one node per line with its inputs indented
@@ -727,11 +752,19 @@ impl LazyFrame {
     /// # Errors
     ///
     /// [`collect`](LazyFrame::collect)'s.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, OptimizeOptions, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+    /// let lf = df.lazy().filter(col("x").gt(lit(2)));
+    /// let as_built = lf.collect_with(OptimizeOptions::none()).unwrap();
+    /// assert_eq!(as_built, lf.collect().unwrap());
+    /// ```
     pub fn collect_with(&self, options: OptimizeOptions) -> Result<DataFrame, RusticFramesError> {
-        todo!(
-            "M3: LazyFrame::collect_with {options:?}\n{}",
-            self.explain()
-        )
+        execute::collect(&self.plan, options)
     }
 
     /// The plan [`collect`](LazyFrame::collect) runs, after the default
@@ -740,8 +773,20 @@ impl LazyFrame {
     /// # Errors
     ///
     /// [`schema`](LazyFrame::schema)'s, for a plan with a mistake in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+    /// let lf = df.lazy().filter(col("x").gt(lit(2)));
+    /// // Nothing to improve here: the plan runs as built.
+    /// assert_eq!(lf.explain_optimized().unwrap(), lf.explain());
+    /// assert!(df.lazy().filter(col("y")).explain_optimized().is_err());
+    /// ```
     pub fn explain_optimized(&self) -> Result<String, RusticFramesError> {
-        todo!("M3: LazyFrame::explain_optimized\n{}", self.explain())
+        self.explain_optimized_with(OptimizeOptions::default())
     }
 
     /// The plan [`collect_with`](LazyFrame::collect_with) runs with
@@ -754,10 +799,8 @@ impl LazyFrame {
         &self,
         options: OptimizeOptions,
     ) -> Result<String, RusticFramesError> {
-        todo!(
-            "M3: LazyFrame::explain_optimized_with {options:?}\n{}",
-            self.explain()
-        )
+        execute::schema(&self.plan)?;
+        Ok(explain::explain(&optimize::optimize(&self.plan, options)))
     }
 }
 

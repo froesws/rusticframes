@@ -6,6 +6,7 @@
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code.
 
+use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
@@ -23,12 +24,16 @@ enum Mode {
     Schema,
 }
 
-/// The result of `plan`, after validating the whole plan on zero rows, so a
-/// type error or an unknown column anywhere fails before any data is
-/// processed.
-pub(crate) fn collect(plan: &LogicalPlan) -> Result<DataFrame, RusticFramesError> {
+/// The result of `plan`, after validating the whole plan as built on zero
+/// rows, so a type error or an unknown column anywhere fails before any
+/// data is processed, with the error of the plan the user wrote; then the
+/// plan is optimized with `options` and run.
+pub(crate) fn collect(
+    plan: &Arc<LogicalPlan>,
+    options: OptimizeOptions,
+) -> Result<DataFrame, RusticFramesError> {
     run(plan, Mode::Schema)?;
-    run(plan, Mode::Data)
+    run(&optimize(plan, options), Mode::Data)
 }
 
 /// The names and dtypes of `plan`'s result, every field nullable.
