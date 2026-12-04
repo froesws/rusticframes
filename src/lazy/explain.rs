@@ -3,8 +3,8 @@
 //! `LogicalPlan::inputs` order. The format is stable (tests pin it
 //! exactly); options are printed only when they differ from the default.
 
-use super::plan::LogicalPlan;
-use crate::{GroupByOptions, SortOptions};
+use super::plan::{JoinHow, LogicalPlan};
+use crate::{GroupByOptions, JoinOptions, SortOptions};
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -64,6 +64,28 @@ fn line(plan: &LogicalPlan) -> String {
             format!("TOP_K {k} BY [{}]{}", sort_keys(by), sort_options(*options))
         }
         LogicalPlan::Head { n, .. } => format!("HEAD {n}"),
+        LogicalPlan::Join {
+            left_on,
+            right_on,
+            how,
+            options,
+            ..
+        } => {
+            let how = match how {
+                JoinHow::Inner => "INNER",
+                JoinHow::Left => "LEFT",
+                JoinHow::Outer => "OUTER",
+            };
+            let default = JoinOptions::default();
+            format!(
+                "JOIN {how} ON [{}]{}",
+                join_keys(left_on, right_on),
+                non_default(&[
+                    ("nulls_equal", options.nulls_equal, default.nulls_equal),
+                    ("nan_is_null", options.nan_is_null, default.nan_is_null),
+                ])
+            )
+        }
     }
 }
 
@@ -73,6 +95,22 @@ fn sort_keys(by: &[(Arc<str>, bool)]) -> String {
         .map(|(name, asc)| format!("{name} {}", if *asc { "ASC" } else { "DESC" }))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+// `l1 = r1, l2 = r2`; key lists of different lengths (which the join
+// rejects when it runs) print as `[l1, l2] = [r1]` inside the brackets, so
+// nothing is dropped.
+fn join_keys(left_on: &[Arc<str>], right_on: &[Arc<str>]) -> String {
+    if left_on.len() == right_on.len() {
+        left_on
+            .iter()
+            .zip(right_on)
+            .map(|(l, r)| format!("{l} = {r}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        format!("[{}] = [{}]", left_on.join(", "), right_on.join(", "))
+    }
 }
 
 fn sort_options(options: SortOptions) -> String {

@@ -67,7 +67,6 @@ fn every_join_options() -> Vec<JoinOptions> {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_joins_with_options_match_eager() {
     for (left_on, right_on) in KEYS {
         for options in every_join_options() {
@@ -152,7 +151,6 @@ fn test_joins_with_options_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_sugar_matches_eager() {
     let right = |df: &DataFrame| df.select_exprs(right_exprs());
     let lazy_right = |df: &DataFrame| df.lazy().select_exprs(right_exprs());
@@ -186,7 +184,6 @@ fn test_sugar_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_sugar_builds_the_with_plan() {
     let (a, b) = (
         fixture().lazy(),
@@ -221,7 +218,6 @@ fn test_sugar_builds_the_with_plan() {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_a_plan_on_both_sides() {
     // A self-join: the same plan is the left and the right input.
     for (how, lazy, eager) in JOINS {
@@ -268,7 +264,6 @@ fn test_a_plan_on_both_sides() {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_errors_match_eager() {
     let right = fixture().select_exprs(right_exprs()).unwrap();
     let bad: [(&[&str], &[&str]); 5] = [
@@ -312,7 +307,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy joins not implemented yet"]
 fn test_explain() {
     let left = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),

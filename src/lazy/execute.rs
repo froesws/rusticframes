@@ -6,7 +6,7 @@
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code.
 
-use super::plan::LogicalPlan;
+use super::plan::{JoinHow, LogicalPlan};
 use crate::{DataFrame, RusticFramesError};
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use std::sync::Arc;
@@ -76,6 +76,26 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
         }
         LogicalPlan::TopK { by, k, options, .. } => inputs[0].top_k_with(&pairs(by), *k, *options),
         LogicalPlan::Head { n, .. } => Ok(inputs[0].head(*n)),
+        LogicalPlan::Join {
+            left_on,
+            right_on,
+            how,
+            options,
+            ..
+        } => {
+            let join = match how {
+                JoinHow::Inner => DataFrame::join_inner_with,
+                JoinHow::Left => DataFrame::join_left_with,
+                JoinHow::Outer => DataFrame::join_outer_with,
+            };
+            join(
+                &inputs[0],
+                &inputs[1],
+                &strs(left_on),
+                &strs(right_on),
+                *options,
+            )
+        }
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }

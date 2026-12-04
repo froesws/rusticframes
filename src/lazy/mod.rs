@@ -69,7 +69,7 @@ use crate::{
     SortOptions,
 };
 use arrow::datatypes::SchemaRef;
-use plan::LogicalPlan;
+use plan::{JoinHow, LogicalPlan};
 use std::sync::Arc;
 
 /// A query plan over [`DataFrame`]s, run by [`LazyFrame::collect`].
@@ -260,7 +260,7 @@ impl LazyFrame {
     pub fn group_by_with(&self, columns: &[&str], options: GroupByOptions) -> LazyGroupBy {
         LazyGroupBy {
             input: self.clone(),
-            keys: columns.iter().map(|&c| Arc::from(c)).collect(),
+            keys: names(columns),
             options,
         }
     }
@@ -414,38 +414,87 @@ impl LazyFrame {
     }
 
     /// Inner join on one key column per side, as [`DataFrame::join_inner`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let orders = DataFrame::new(vec![
+    ///     Series::from("o_key", vec![1i32, 2, 3]),
+    ///     Series::from("o_cust", vec![10i32, 20, 10]),
+    /// ])
+    /// .unwrap();
+    /// let customers = DataFrame::new(vec![
+    ///     Series::from("c_key", vec![10i32, 20]),
+    ///     Series::from("c_name", vec!["ann", "bob"]),
+    /// ])
+    /// .unwrap();
+    /// let lf = orders.lazy().join_inner(&customers.lazy(), "o_cust", "c_key");
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "JOIN INNER ON [o_cust = c_key]\n  \
+    ///      DATAFRAME [o_key, o_cust] (3 rows)\n  \
+    ///      DATAFRAME [c_key, c_name] (2 rows)\n"
+    /// );
+    /// let eager = orders.join_inner(&customers, "o_cust", "c_key").unwrap();
+    /// assert_eq!(lf.collect().unwrap(), eager);
+    /// ```
     pub fn join_inner(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
-        todo!("M2: LazyFrame::join_inner {other:?} {left_on:?} {right_on:?}")
+        self.join_inner_on(other, &[left_on], &[right_on])
     }
 
     /// Left join on one key column per side, as [`DataFrame::join_left`].
     pub fn join_left(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
-        todo!("M2: LazyFrame::join_left {other:?} {left_on:?} {right_on:?}")
+        self.join_left_on(other, &[left_on], &[right_on])
     }
 
     /// Outer join on one key column per side, as [`DataFrame::join_outer`].
     pub fn join_outer(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
-        todo!("M2: LazyFrame::join_outer {other:?} {left_on:?} {right_on:?}")
+        self.join_outer_on(other, &[left_on], &[right_on])
     }
 
-    /// Inner join on several key columns, as [`DataFrame::join_inner_on`].
+    /// Inner join on several key columns, `left_on[i]` matched with
+    /// `right_on[i]`, as [`DataFrame::join_inner_on`].
     pub fn join_inner_on(
         &self,
         other: &LazyFrame,
         left_on: &[&str],
         right_on: &[&str],
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_inner_on {other:?} {left_on:?} {right_on:?}")
+        self.join_inner_with(other, left_on, right_on, JoinOptions::default())
     }
 
     /// Left join on several key columns, as [`DataFrame::join_left_on`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("a", vec![1i32, 1, 2]),
+    ///     Series::from("b", vec!["x", "y", "x"]),
+    /// ])
+    /// .unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("a", vec![1i32]),
+    ///     Series::from("b", vec!["y"]),
+    ///     Series::from("v", vec![9.5]),
+    /// ])
+    /// .unwrap();
+    /// let lf = left.lazy().join_left_on(&right.lazy(), &["a", "b"], &["a", "b"]);
+    /// assert!(lf.explain().starts_with("JOIN LEFT ON [a = a, b = b]\n"));
+    /// let eager = left.join_left_on(&right, &["a", "b"], &["a", "b"]).unwrap();
+    /// assert_eq!(lf.collect().unwrap(), eager);
+    /// ```
     pub fn join_left_on(
         &self,
         other: &LazyFrame,
         left_on: &[&str],
         right_on: &[&str],
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_left_on {other:?} {left_on:?} {right_on:?}")
+        self.join_left_with(other, left_on, right_on, JoinOptions::default())
     }
 
     /// Outer join on several key columns, as [`DataFrame::join_outer_on`].
@@ -455,10 +504,26 @@ impl LazyFrame {
         left_on: &[&str],
         right_on: &[&str],
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_outer_on {other:?} {left_on:?} {right_on:?}")
+        self.join_outer_with(other, left_on, right_on, JoinOptions::default())
     }
 
-    /// Inner join with [`JoinOptions`], as [`DataFrame::join_inner_with`].
+    /// Inner join on several key columns with [`JoinOptions`], as
+    /// [`DataFrame::join_inner_with`]. Options other than the default show
+    /// in [`explain`](LazyFrame::explain).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, JoinOptions, Series};
+    ///
+    /// let left = DataFrame::new(vec![Series::from("k", vec![Some(1i32), None])]).unwrap();
+    /// let right = DataFrame::new(vec![Series::from("k", vec![Some(1i32), None])]).unwrap();
+    /// let strict = JoinOptions::new().nulls_equal(false);
+    /// let lf = left.lazy().join_inner_with(&right.lazy(), &["k"], &["k"], strict);
+    /// assert!(lf.explain().starts_with("JOIN INNER ON [k = k] (nulls_equal=false)\n"));
+    /// // The null keys do not match each other.
+    /// assert_eq!(lf.collect().unwrap().shape(), (1, 1));
+    /// ```
     pub fn join_inner_with(
         &self,
         other: &LazyFrame,
@@ -466,10 +531,11 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_inner_with {other:?} {left_on:?} {right_on:?} {options:?}")
+        self.join(other, left_on, right_on, JoinHow::Inner, options)
     }
 
-    /// Left join with [`JoinOptions`], as [`DataFrame::join_left_with`].
+    /// Left join on several key columns with [`JoinOptions`], as
+    /// [`DataFrame::join_left_with`].
     pub fn join_left_with(
         &self,
         other: &LazyFrame,
@@ -477,10 +543,11 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_left_with {other:?} {left_on:?} {right_on:?} {options:?}")
+        self.join(other, left_on, right_on, JoinHow::Left, options)
     }
 
-    /// Outer join with [`JoinOptions`], as [`DataFrame::join_outer_with`].
+    /// Outer join on several key columns with [`JoinOptions`], as
+    /// [`DataFrame::join_outer_with`].
     pub fn join_outer_with(
         &self,
         other: &LazyFrame,
@@ -488,7 +555,25 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        todo!("M2: LazyFrame::join_outer_with {other:?} {left_on:?} {right_on:?} {options:?}")
+        self.join(other, left_on, right_on, JoinHow::Outer, options)
+    }
+
+    fn join(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        how: JoinHow,
+        options: JoinOptions,
+    ) -> LazyFrame {
+        LazyFrame::new(LogicalPlan::Join {
+            left: Arc::clone(&self.plan),
+            right: Arc::clone(&other.plan),
+            left_on: names(left_on),
+            right_on: names(right_on),
+            how,
+            options,
+        })
     }
 
     /// The names and dtypes of the result, in order, without running the
@@ -553,6 +638,11 @@ impl LazyFrame {
     pub fn explain(&self) -> String {
         explain::explain(&self.plan)
     }
+}
+
+// Column names as a plan node stores them.
+fn names(columns: &[&str]) -> Vec<Arc<str>> {
+    columns.iter().map(|&c| Arc::from(c)).collect()
 }
 
 // `(column, ascending)` pairs as a plan node stores them.
