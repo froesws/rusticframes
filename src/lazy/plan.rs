@@ -13,7 +13,10 @@ use arrow::datatypes::SchemaRef;
 use std::sync::{Arc, OnceLock};
 
 /// One node of a logical plan.
-#[derive(Debug)]
+///
+/// `Clone` is shallow: the inputs are `Arc`s, and frames and expressions
+/// share their data.
+#[derive(Debug, Clone)]
 pub(crate) enum LogicalPlan {
     /// A frame already in memory (its arrays are shared, not copied).
     DataFrameScan { df: DataFrame },
@@ -96,85 +99,41 @@ impl LogicalPlan {
         }
     }
 
+    // The node's input slots, in `inputs` order: the one mutable listing,
+    // which `with_inputs` and `take_inputs` both go through.
+    fn inputs_mut(&mut self) -> Vec<&mut Arc<LogicalPlan>> {
+        match self {
+            LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => Vec::new(),
+            LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Select { input, .. }
+            | LogicalPlan::WithColumns { input, .. }
+            | LogicalPlan::Aggregate { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::TopK { input, .. }
+            | LogicalPlan::Head { input, .. } => vec![input],
+            LogicalPlan::Join { left, right, .. } => vec![left, right],
+            LogicalPlan::Concat { inputs } => inputs.iter_mut().collect(),
+        }
+    }
+
     /// A copy of this node over `inputs`, which replace its own inputs in
     /// [`inputs`](LogicalPlan::inputs) order (one each); a leaf takes none.
     /// The node's own arguments are cloned (frames and expressions share
     /// their data).
     pub(crate) fn with_inputs(&self, inputs: Vec<Arc<LogicalPlan>>) -> LogicalPlan {
+        // The clone's inputs are only replaced: `self` still owns the old
+        // ones, so no subplan is freed here.
+        let mut copy = self.clone();
+        let slots = copy.inputs_mut();
         assert_eq!(
             inputs.len(),
-            self.inputs().len(),
+            slots.len(),
             "one new input per input of the node"
         );
-        let mut inputs = inputs.into_iter();
-        let mut input = || inputs.next().expect("counted above");
-        match self {
-            LogicalPlan::DataFrameScan { df } => LogicalPlan::DataFrameScan { df: df.clone() },
-            LogicalPlan::ParquetScan {
-                path,
-                schema,
-                projection,
-            } => LogicalPlan::ParquetScan {
-                path: Arc::clone(path),
-                schema: Arc::clone(schema),
-                projection: projection.clone(),
-            },
-            LogicalPlan::Filter { predicate, .. } => LogicalPlan::Filter {
-                input: input(),
-                predicate: predicate.clone(),
-            },
-            LogicalPlan::Select { exprs, .. } => LogicalPlan::Select {
-                input: input(),
-                exprs: exprs.clone(),
-            },
-            LogicalPlan::WithColumns { exprs, .. } => LogicalPlan::WithColumns {
-                input: input(),
-                exprs: exprs.clone(),
-            },
-            LogicalPlan::Aggregate {
-                keys,
-                options,
-                aggs,
-                ..
-            } => LogicalPlan::Aggregate {
-                input: input(),
-                keys: keys.clone(),
-                options: *options,
-                aggs: aggs.clone(),
-            },
-            LogicalPlan::Sort { by, options, .. } => LogicalPlan::Sort {
-                input: input(),
-                by: by.clone(),
-                options: *options,
-            },
-            LogicalPlan::TopK { by, k, options, .. } => LogicalPlan::TopK {
-                input: input(),
-                by: by.clone(),
-                k: *k,
-                options: *options,
-            },
-            LogicalPlan::Head { n, .. } => LogicalPlan::Head {
-                input: input(),
-                n: *n,
-            },
-            LogicalPlan::Join {
-                left_on,
-                right_on,
-                how,
-                options,
-                ..
-            } => LogicalPlan::Join {
-                left: input(),
-                right: input(),
-                left_on: left_on.clone(),
-                right_on: right_on.clone(),
-                how: *how,
-                options: *options,
-            },
-            LogicalPlan::Concat { inputs: old } => LogicalPlan::Concat {
-                inputs: (0..old.len()).map(|_| input()).collect(),
-            },
+        for (slot, input) in slots.into_iter().zip(inputs) {
+            *slot = input;
         }
+        copy
     }
 
     // Moves the node's inputs out, leaving an empty `Concat` in each `Arc`
@@ -185,21 +144,10 @@ impl LogicalPlan {
         let empty = || {
             Arc::clone(EMPTY.get_or_init(|| Arc::new(LogicalPlan::Concat { inputs: Vec::new() })))
         };
-        match self {
-            LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => Vec::new(),
-            LogicalPlan::Filter { input, .. }
-            | LogicalPlan::Select { input, .. }
-            | LogicalPlan::WithColumns { input, .. }
-            | LogicalPlan::Aggregate { input, .. }
-            | LogicalPlan::Sort { input, .. }
-            | LogicalPlan::TopK { input, .. }
-            | LogicalPlan::Head { input, .. } => vec![std::mem::replace(input, empty())],
-            LogicalPlan::Join { left, right, .. } => vec![
-                std::mem::replace(left, empty()),
-                std::mem::replace(right, empty()),
-            ],
-            LogicalPlan::Concat { inputs } => std::mem::take(inputs),
-        }
+        self.inputs_mut()
+            .into_iter()
+            .map(|slot| std::mem::replace(slot, empty()))
+            .collect()
     }
 }
 
