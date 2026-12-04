@@ -11,6 +11,7 @@ mod core;
 mod group_by;
 mod join;
 mod optimize;
+mod projection;
 mod random_plans;
 mod scan_parquet;
 mod select;

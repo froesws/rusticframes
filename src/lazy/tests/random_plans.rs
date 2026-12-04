@@ -562,6 +562,11 @@ fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Opt
             if rng.random_bool(0.3) {
                 exprs.push(derived(rng, df, &format!("s{step}")));
             }
+            // Sometimes no column at all: only the input's row count
+            // matters (often under a literal).
+            if rng.random_bool(0.08) {
+                exprs = vec![derived(rng, df, &format!("s{step}"))];
+            }
             if rng.random_bool(0.03) {
                 exprs.push(exprs[0].clone());
             }
