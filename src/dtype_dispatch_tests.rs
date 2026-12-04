@@ -332,3 +332,119 @@ fn test_group_by_keys_per_dtype() {
         assert_eq!(&aggregate(&out), &counts, "{dtype:?}");
     }
 }
+
+// Dtypes no operation of the crate supports, next to the supported ones.
+fn unsupported_everywhere() -> Vec<DataType> {
+    vec![
+        DataType::Float16,
+        DataType::Decimal128(10, 2),
+        DataType::LargeUtf8,
+        DataType::Null,
+    ]
+}
+
+#[test]
+fn test_is_numeric_per_dtype() {
+    for dtype in numbers() {
+        let s = Series::new("x", arrow::array::new_empty_array(&dtype));
+        assert!(s.is_numeric(), "{dtype:?}");
+    }
+    for dtype in temporal()
+        .into_iter()
+        .chain(others())
+        .chain(unsupported_everywhere())
+    {
+        let s = Series::new("x", arrow::array::new_empty_array(&dtype));
+        assert!(!s.is_numeric(), "{dtype:?}");
+    }
+}
+
+#[test]
+fn test_key_domain_per_dtype() {
+    use crate::utils::{KeyDomain, key_domain};
+    for dtype in numbers() {
+        assert_eq!(key_domain(&dtype), KeyDomain::Number, "{dtype:?}");
+    }
+    assert_eq!(key_domain(&DataType::Utf8), KeyDomain::Str);
+    assert_eq!(key_domain(&DataType::Boolean), KeyDomain::Bool);
+    assert_eq!(key_domain(&DataType::Date32), KeyDomain::Date32);
+    assert_eq!(key_domain(&DataType::Date64), KeyDomain::Date64);
+    for unit in UNITS {
+        for tz in [None, Some(Arc::from("+00:00"))] {
+            let dtype = DataType::Timestamp(unit, tz);
+            assert_eq!(key_domain(&dtype), KeyDomain::Timestamp(unit));
+        }
+    }
+    for dtype in unsupported_everywhere() {
+        assert_eq!(key_domain(&dtype), KeyDomain::Unsupported, "{dtype:?}");
+    }
+}
+
+#[test]
+fn test_number_literals_next_to_each_number_dtype() {
+    use crate::{col, lit};
+    for dtype in numbers() {
+        let x = series(&dtype, &[Some(1), None, Some(2)]);
+        let df = DataFrame::new(vec![x]).unwrap();
+        let shown = |e: crate::Expr| {
+            let s = e.evaluate(&df).unwrap();
+            assert_eq!(s.dtype(), &DataType::Boolean, "{dtype:?}");
+            (0..s.len())
+                .map(|i| s.value_at(i).unwrap())
+                .collect::<Vec<_>>()
+        };
+        // An integer literal takes the column's type; a float one is
+        // compared in Float64 next to integers (0.5 is exact in Float32).
+        assert_eq!(shown(col("v").gt(lit(1))), ["false", "null", "true"]);
+        assert_eq!(shown(col("v").gt(lit(1.5))), ["false", "null", "true"]);
+        assert_eq!(shown(col("v").eq(lit(2))), ["false", "null", "true"]);
+    }
+}
+
+#[test]
+fn test_float_min_max_at_the_identity() {
+    // A float column whose extreme is the kernel's identity (an infinity)
+    // still has that value; one with only NaN has none.
+    let f64s = Series::from("x", vec![f64::NEG_INFINITY, f64::NAN]);
+    assert_eq!(f64s.min().unwrap(), ScalarValue::Float64(f64::NEG_INFINITY));
+    assert_eq!(f64s.max().unwrap(), ScalarValue::Float64(f64::NEG_INFINITY));
+    let f32s = Series::from("x", vec![f32::INFINITY, f32::NAN]);
+    assert_eq!(f32s.min().unwrap(), ScalarValue::Float32(f32::INFINITY));
+    for nan in [
+        Series::from("x", vec![f64::NAN, f64::NAN]),
+        Series::from("x", vec![Some(f32::NAN), None]),
+    ] {
+        assert_eq!(nan.min().unwrap(), ScalarValue::Null);
+        assert_eq!(nan.max().unwrap(), ScalarValue::Null);
+    }
+    // Integers have no NaN: their identity is an ordinary value.
+    let ints = Series::from("x", vec![i64::MIN]);
+    assert_eq!(ints.max().unwrap(), ScalarValue::Int64(i64::MIN));
+    let bytes = Series::from("x", vec![u8::MAX]);
+    assert_eq!(bytes.min().unwrap(), ScalarValue::UInt8(u8::MAX));
+}
+
+#[test]
+fn test_comparisons_treat_signed_zero_and_nan_like_pandas_per_float_dtype() {
+    for dtype in FLOATS {
+        let zeros = arrow::compute::cast(
+            &(Arc::new(arrow::array::Float64Array::from(vec![-0.0, f64::NAN, 1.0])) as ArrayRef),
+            &dtype,
+        )
+        .unwrap();
+        let s = Series::new("x", zeros);
+        // A scalar compares in the column's own type: build +0.0 in it.
+        let zero = arrow::compute::cast(
+            &(Arc::new(arrow::array::Float64Array::from(vec![0.0])) as ArrayRef),
+            &dtype,
+        )
+        .unwrap();
+        let zero = Series::new("z", zero);
+        let mask = s.equal(zero.min().unwrap()).unwrap();
+        let shown: Vec<String> = (0..3).map(|i| mask.value_at(i).unwrap()).collect();
+        assert_eq!(shown, ["true", "false", "false"], "{dtype:?}");
+        let mask = s.not_equal(zero.min().unwrap()).unwrap();
+        let shown: Vec<String> = (0..3).map(|i| mask.value_at(i).unwrap()).collect();
+        assert_eq!(shown, ["false", "true", "true"], "{dtype:?}");
+    }
+}
