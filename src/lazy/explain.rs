@@ -11,19 +11,19 @@ use std::sync::Arc;
 /// The plan as text, every line `'\n'`-terminated.
 pub(crate) fn explain(plan: &LogicalPlan) -> String {
     let mut out = String::new();
-    write_node(plan, 0, &mut out);
+    // Pre-order with an explicit stack of (node, depth), so a plan of any
+    // depth prints in constant stack; inputs are pushed in reverse so they
+    // print in `inputs` order.
+    let mut todo = vec![(plan, 0usize)];
+    while let Some((node, depth)) = todo.pop() {
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+        // Writing to a String cannot fail.
+        let _ = writeln!(out, "{}", line(node));
+        todo.extend(node.inputs().into_iter().rev().map(|i| (&**i, depth + 1)));
+    }
     out
-}
-
-fn write_node(plan: &LogicalPlan, depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-    // Writing to a String cannot fail.
-    let _ = writeln!(out, "{}", line(plan));
-    for input in plan.inputs() {
-        write_node(input, depth + 1, out);
-    }
 }
 
 // The node's own line, without indentation.

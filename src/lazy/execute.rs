@@ -42,26 +42,41 @@ pub(crate) fn schema(plan: &LogicalPlan) -> Result<SchemaRef, RusticFramesError>
 }
 
 // Post-order walk: the inputs from left to right, then the node, so the
-// first error is the one the same eager chain gives.
+// first error is the one the same eager chain gives. Iterative, with an
+// explicit work list, so a plan of any depth runs in constant stack.
 fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
-    match plan {
-        LogicalPlan::DataFrameScan { df } => Ok(match mode {
-            Mode::Data => df.clone(),
-            Mode::Schema => df.head(0),
-        }),
-        LogicalPlan::ParquetScan { path, schema } => match mode {
-            Mode::Data => read_scanned(path, schema),
-            Mode::Schema => batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema))),
-        },
-        node => {
-            let inputs = node
-                .inputs()
-                .into_iter()
-                .map(|input| run(input, mode))
-                .collect::<Result<Vec<_>, _>>()?;
-            apply(node, inputs)
+    enum Step<'a> {
+        // Run the node's inputs, then the node.
+        Visit(&'a LogicalPlan),
+        // The node's inputs are the last results; replace them by its own.
+        Apply(&'a LogicalPlan),
+    }
+    let mut todo = vec![Step::Visit(plan)];
+    let mut results: Vec<DataFrame> = Vec::new();
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Visit(LogicalPlan::DataFrameScan { df }) => results.push(match mode {
+                Mode::Data => df.clone(),
+                Mode::Schema => df.head(0),
+            }),
+            Step::Visit(LogicalPlan::ParquetScan { path, schema }) => results.push(match mode {
+                Mode::Data => read_scanned(path, schema)?,
+                Mode::Schema => {
+                    batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema)))?
+                }
+            }),
+            Step::Visit(node) => {
+                todo.push(Step::Apply(node));
+                // Pushed in reverse, so the leftmost input runs first.
+                todo.extend(node.inputs().into_iter().rev().map(|i| Step::Visit(i)));
+            }
+            Step::Apply(node) => {
+                let inputs = results.split_off(results.len() - node.inputs().len());
+                results.push(apply(node, inputs)?);
+            }
         }
     }
+    Ok(results.pop().expect("the walk leaves the plan's result"))
 }
 
 // The one eager call of an inner node, over its inputs' results (in
@@ -104,7 +119,7 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
         }
         LogicalPlan::Concat { .. } => DataFrame::concat(&inputs),
         LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => {
-            unreachable!("leaves are handled by `run`")
+            unreachable!("leaves are read by `run`")
         }
     }
 }

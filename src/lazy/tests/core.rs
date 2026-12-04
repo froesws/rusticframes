@@ -242,7 +242,6 @@ fn on_small_stack(f: impl FnOnce() + Send + 'static) {
 }
 
 #[test]
-#[ignore = "M2: deep plans not fixed yet"]
 fn test_deep_plans_collect_explain_and_drop() {
     on_small_stack(|| {
         let df = DataFrame::new(vec![Series::from("x", vec![3i32, 1, 2])]).unwrap();
@@ -281,7 +280,6 @@ fn test_deep_plans_collect_explain_and_drop() {
 }
 
 #[test]
-#[ignore = "M2: deep plans not fixed yet"]
 fn test_dropping_a_deep_plan() {
     on_small_stack(|| {
         let df = DataFrame::new(vec![Series::from("x", vec![1i32])]).unwrap();

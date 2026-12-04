@@ -9,7 +9,7 @@
 
 use crate::{AggExpr, DataFrame, Expr, GroupByOptions, JoinOptions, SortOptions};
 use arrow::datatypes::SchemaRef;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// One node of a logical plan.
 #[derive(Debug)]
@@ -97,6 +97,47 @@ impl LogicalPlan {
             | LogicalPlan::Head { input, .. } => vec![input],
             LogicalPlan::Join { left, right, .. } => vec![left, right],
             LogicalPlan::Concat { inputs } => inputs.iter().collect(),
+        }
+    }
+
+    // Moves the node's inputs out, leaving an empty `Concat` in each `Arc`
+    // slot (`Concat` with no inputs has nothing to drop).
+    fn take_inputs(&mut self) -> Vec<Arc<LogicalPlan>> {
+        // One shared placeholder, so taking an input allocates nothing.
+        static EMPTY: OnceLock<Arc<LogicalPlan>> = OnceLock::new();
+        let empty = || {
+            Arc::clone(EMPTY.get_or_init(|| Arc::new(LogicalPlan::Concat { inputs: Vec::new() })))
+        };
+        match self {
+            LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => Vec::new(),
+            LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Select { input, .. }
+            | LogicalPlan::WithColumns { input, .. }
+            | LogicalPlan::Aggregate { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::TopK { input, .. }
+            | LogicalPlan::Head { input, .. } => vec![std::mem::replace(input, empty())],
+            LogicalPlan::Join { left, right, .. } => vec![
+                std::mem::replace(left, empty()),
+                std::mem::replace(right, empty()),
+            ],
+            LogicalPlan::Concat { inputs } => std::mem::take(inputs),
+        }
+    }
+}
+
+// The compiler's drop glue would recurse once per node through the `Arc`
+// chain and overflow the stack on a deep plan (a long chain of steps);
+// this frees the nodes it solely owns with an explicit work list instead.
+impl Drop for LogicalPlan {
+    fn drop(&mut self) {
+        let mut todo = self.take_inputs();
+        while let Some(input) = todo.pop() {
+            // Only the last owner frees the node; it has no inputs left
+            // when it is dropped here, so its own `drop` does not recurse.
+            if let Some(mut node) = Arc::into_inner(input) {
+                todo.extend(node.take_inputs());
+            }
         }
     }
 }
