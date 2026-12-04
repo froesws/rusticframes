@@ -326,7 +326,6 @@ fn test_a_self_join_gets_a_filter_on_each_side() {
 // So such a join may fail on values, unlike an inner or left join on the
 // same keys, or an outer join on keys of one dtype.
 #[test]
-#[ignore = "M3: node_may_fail says a join never fails on values"]
 fn test_an_outer_join_on_mixed_key_dtypes_may_fail() {
     use crate::lazy::optimize::analysis::node_may_fail;
     let left = DataFrame::new(vec![Series::from("k", vec![u64::MAX, 1])]).unwrap();

@@ -1,6 +1,7 @@
 //! What the rules need to know about expressions.
 
 use crate::dataframe::groupby::AggKind;
+use crate::dataframe::join::JoinType;
 use crate::expr::literal_of;
 use crate::lazy::plan::LogicalPlan;
 use crate::{AggExpr, BinaryOp, DataFrame, Expr, Series};
@@ -238,12 +239,29 @@ pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
             exprs.iter().any(|e| may_fail(e, inputs[0]))
         }
         LogicalPlan::Aggregate { aggs, .. } => aggs.iter().any(|a| agg_may_fail(a, inputs[0])),
+        // An outer join puts each pair of keys in one type; a UInt64 key
+        // next to a signed one goes to Int64, which a value above
+        // `i64::MAX` fails. Counted, conservatively, for any pair of keys
+        // of different dtypes.
+        LogicalPlan::Join {
+            left_on,
+            right_on,
+            how,
+            ..
+        } => {
+            *how == JoinType::Outer
+                && left_on.iter().zip(right_on).any(|(l, r)| {
+                    match (inputs[0].select(l), inputs[1].select(r)) {
+                        (Ok(l), Ok(r)) => l.dtype() != r.dtype(),
+                        _ => true,
+                    }
+                })
+        }
         LogicalPlan::DataFrameScan { .. }
         | LogicalPlan::ParquetScan { .. }
         | LogicalPlan::Sort { .. }
         | LogicalPlan::TopK { .. }
         | LogicalPlan::Head { .. }
-        | LogicalPlan::Join { .. }
         | LogicalPlan::Concat { .. } => false,
     }
 }
