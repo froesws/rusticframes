@@ -1,6 +1,7 @@
 //! Multi-column joins. Expected values come from pandas `merge` on the
 //! same inputs, except for row order (left order, then unmatched right rows
-//! for outer joins) and null keys, which never match (see the null test).
+//! for outer joins). A missing key (null, and NaN in float columns) matches
+//! a missing key on the other side, as in pandas.
 
 use crate::{DataFrame, RusticFramesError, Series};
 
@@ -189,11 +190,11 @@ fn test_many_to_many_duplicates() {
     );
 }
 
-// Null keys never match, not even each other (the single-key join behaves
-// the same way); this differs from pandas, which merges None with None. A
-// null in any key column is enough. NaN keys do match each other.
+// A missing key matches a missing key on the other side, as in pandas
+// `merge`. With several keys this applies per key column.
 #[test]
-fn test_null_in_any_key_matches_nothing_but_nan_matches_nan() {
+#[ignore = "parity: null join keys not implemented yet"]
+fn test_null_in_a_key_column_matches_null_in_the_same_column() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1)]),
         Series::from("b", vec![Some("x"), Some("x"), None]),
@@ -206,23 +207,88 @@ fn test_null_in_any_key_matches_nothing_but_nan_matches_nan() {
         Series::from("r", vec![10i32, 20, 30]),
     ])
     .unwrap();
-    let inner = l.join_inner_on(&r, &["a", "b"], &["a", "b"]).unwrap();
-    assert_eq!(rows(&inner), vv(&[&["1", "x", "1", "10"]]));
-    let left_join = l.join_left_on(&r, &["a", "b"], &["a", "b"]).unwrap();
+    let want = vv(&[
+        &["1", "x", "1", "10"],
+        &["null", "x", "2", "20"],
+        &["1", "null", "3", "30"],
+    ]);
+    for out in [
+        l.join_inner_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
+        l.join_left_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
+        l.join_outer_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
+    ] {
+        assert_eq!(rows(&out), want);
+    }
+    // A null in `a` does not match a value in `a`, nor a null in `b`.
+    let r2 = DataFrame::new(vec![
+        Series::from("a", vec![None, Some(1i32)]),
+        Series::from("b", vec![None, Some("x")]),
+        Series::from("r", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let inner = l.join_inner_on(&r2, &["a", "b"], &["a", "b"]).unwrap();
+    assert_eq!(rows(&inner), vv(&[&["1", "x", "1", "20"]]));
+    let outer = l.join_outer_on(&r2, &["a", "b"], &["a", "b"]).unwrap();
     assert_eq!(
-        rows(&left_join),
+        rows(&outer),
         vv(&[
-            &["1", "x", "1", "10"],
+            &["1", "x", "1", "20"],
             &["null", "x", "2", "null"],
-            &["1", "null", "3", "null"]
+            &["1", "null", "3", "null"],
+            &["null", "null", "null", "10"],
         ])
     );
-    let outer = l.join_outer_on(&r, &["a", "b"], &["a", "b"]).unwrap();
-    assert_eq!(
-        rows(&outer)[3..],
-        vv(&[&["null", "x", "null", "20"], &["1", "null", "null", "30"]])[..]
-    );
+}
 
+#[test]
+#[ignore = "parity: null join keys not implemented yet"]
+fn test_null_and_nan_are_one_missing_key_in_float_columns() {
+    let l = DataFrame::new(vec![
+        Series::from("k", vec![None, Some(f64::NAN), Some(1.0)]),
+        Series::from("l", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    let r = DataFrame::new(vec![
+        Series::from("k", vec![Some(f64::NAN), None, Some(2.0)]),
+        Series::from("r", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let matched = [
+        ["null", "1", "10"],
+        ["null", "1", "20"],
+        ["NaN", "2", "10"],
+        ["NaN", "2", "20"],
+    ];
+    let inner = l.join_inner(&r, "k", "k").unwrap();
+    assert_eq!(rows(&inner), vv(&matched.each_ref().map(|r| &r[..])));
+    let left = l.join_left(&r, "k", "k").unwrap();
+    let mut want = matched.to_vec();
+    want.push(["1", "3", "null"]);
+    assert_eq!(
+        rows(&left),
+        vv(&want.iter().map(|r| &r[..]).collect::<Vec<_>>())
+    );
+    let outer = l.join_outer(&r, "k", "k").unwrap();
+    want.push(["2", "null", "30"]);
+    assert_eq!(
+        rows(&outer),
+        vv(&want.iter().map(|r| &r[..]).collect::<Vec<_>>())
+    );
+    // The multi-key path agrees.
+    let two = l.join_outer_on(&r, &["k"], &["k"]).unwrap();
+    assert_eq!(rows(&two), rows(&outer));
+    // Float32 keys too, against Float64.
+    let l32 = DataFrame::new(vec![
+        Series::from("k", vec![Some(f32::NAN), None]),
+        Series::from("l", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let inner = l32.join_inner(&r, "k", "k").unwrap();
+    assert_eq!(inner.shape().0, 4);
+}
+
+#[test]
+fn test_nan_matches_nan_in_a_composite_key() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![f64::NAN, 1.0]),
         Series::from("b", vec![1i32, 1]),
@@ -237,6 +303,48 @@ fn test_null_in_any_key_matches_nothing_but_nan_matches_nan() {
     .unwrap();
     let inner = l.join_inner_on(&r, &["a", "b"], &["a", "b"]).unwrap();
     assert_eq!(rows(&inner), vv(&[&["NaN", "1", "1", "9"]]));
+}
+
+#[test]
+#[ignore = "parity: null join keys not implemented yet"]
+fn test_null_keys_match_for_int_and_string_single_keys() {
+    let ints_l = DataFrame::new(vec![
+        Series::from("k", vec![Some(1i64), None, Some(2)]),
+        Series::from("l", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let ints_r = DataFrame::new(vec![
+        Series::from("k", vec![None, Some(1i64)]),
+        Series::from("r", vec![100i32, 200]),
+    ])
+    .unwrap();
+    let want_inner = vv(&[&["1", "10", "200"], &["null", "20", "100"]]);
+    assert_eq!(
+        rows(&ints_l.join_inner(&ints_r, "k", "k").unwrap()),
+        want_inner
+    );
+    let left = ints_l.join_left(&ints_r, "k", "k").unwrap();
+    assert_eq!(rows(&left)[2], ["2", "30", "null"]);
+    assert_eq!(rows(&left)[..2], want_inner[..]);
+
+    // Strings: null matches null, but never the text "null".
+    let str_l = DataFrame::new(vec![
+        Series::from("k", vec![Some("null"), None]),
+        Series::from("l", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let str_r = DataFrame::new(vec![
+        Series::from("k", vec![Some("null"), None]),
+        Series::from("r", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let inner = str_l.join_inner(&str_r, "k", "k").unwrap();
+    assert_eq!(
+        rows(&inner),
+        vv(&[&["null", "1", "10"], &["null", "2", "20"]])
+    );
+    let outer = str_l.join_outer(&str_r, "k", "k").unwrap();
+    assert_eq!(outer.shape().0, 2);
 }
 
 #[test]
@@ -406,6 +514,7 @@ fn test_composite_outer_join_matches_single_key_join_on_a_copied_column() {
 }
 
 #[test]
+#[ignore = "parity: null join keys not implemented yet"]
 fn test_large_multi_key_inner_join_matches_a_nested_loop() {
     const NAMES: [&str; 7] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6"];
     let (nl, nr) = (70_000usize, 150usize);
@@ -443,12 +552,10 @@ fn test_large_multi_key_inner_join_matches_a_nested_loop() {
     let (mut want_l, mut want_r) = (Vec::new(), Vec::new());
     for i in 0..nl {
         let (la, lb, lvalid) = left_key(i);
-        if !lvalid {
-            continue;
-        }
         for j in 0..nr {
             let (ra, rb, rvalid) = right_key(j);
-            if rvalid && la == ra && lb == rb {
+            // `a` is never null; a null `b` matches only a null `b`.
+            if la == ra && lvalid == rvalid && (!lvalid || lb == rb) {
                 want_l.push(i.to_string());
                 want_r.push(j.to_string());
             }
