@@ -41,8 +41,9 @@ pub(crate) fn column_refs(expr: &Expr) -> Vec<Arc<str>> {
 /// zero-row frame) can fail because of the values: an integer `+`, `-` or
 /// `*` can overflow, and `%` can divide by zero. Every other error of an
 /// expression depends only on the schema, which `collect` has checked.
-/// An expression that does not even evaluate on `input` counts as one
-/// that may fail.
+/// A `+`, `-`, `*` or `%` whose operands do not even evaluate on
+/// `input` counts as one that may fail; elsewhere a type error is not
+/// looked for, since `collect` reports it before any rule runs.
 pub(crate) fn may_fail(expr: &Expr, input: &DataFrame) -> bool {
     // Iterative, so a deep expression cannot overflow the stack here.
     let mut todo = vec![expr];
