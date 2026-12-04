@@ -6,7 +6,8 @@
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code.
 
-use super::plan::{JoinHow, LogicalPlan};
+use super::plan::LogicalPlan;
+use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::{DataFrame, RusticFramesError, read_parquet};
 use arrow::array::RecordBatch;
@@ -105,9 +106,9 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
             ..
         } => {
             let join = match how {
-                JoinHow::Inner => DataFrame::join_inner_with,
-                JoinHow::Left => DataFrame::join_left_with,
-                JoinHow::Outer => DataFrame::join_outer_with,
+                JoinType::Inner => DataFrame::join_inner_with,
+                JoinType::Left => DataFrame::join_left_with,
+                JoinType::Outer => DataFrame::join_outer_with,
             };
             join(
                 &inputs[0],

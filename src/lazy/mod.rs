@@ -72,12 +72,13 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
+use crate::dataframe::join::JoinType;
 use crate::{
     AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError,
     SortOptions,
 };
 use arrow::datatypes::SchemaRef;
-use plan::{JoinHow, LogicalPlan};
+use plan::LogicalPlan;
 use std::sync::Arc;
 
 /// A query plan over [`DataFrame`]s, run by [`LazyFrame::collect`].
@@ -580,7 +581,7 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        self.join(other, left_on, right_on, JoinHow::Inner, options)
+        self.join(other, left_on, right_on, JoinType::Inner, options)
     }
 
     /// Left join on several key columns with [`JoinOptions`], as
@@ -592,7 +593,7 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        self.join(other, left_on, right_on, JoinHow::Left, options)
+        self.join(other, left_on, right_on, JoinType::Left, options)
     }
 
     /// Outer join on several key columns with [`JoinOptions`], as
@@ -604,7 +605,7 @@ impl LazyFrame {
         right_on: &[&str],
         options: JoinOptions,
     ) -> LazyFrame {
-        self.join(other, left_on, right_on, JoinHow::Outer, options)
+        self.join(other, left_on, right_on, JoinType::Outer, options)
     }
 
     fn join(
@@ -612,7 +613,7 @@ impl LazyFrame {
         other: &LazyFrame,
         left_on: &[&str],
         right_on: &[&str],
-        how: JoinHow,
+        how: JoinType,
         options: JoinOptions,
     ) -> LazyFrame {
         LazyFrame::new(LogicalPlan::Join {

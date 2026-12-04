@@ -7,6 +7,7 @@
 //! `LazyFrame` method builds a new node over the old plan in O(1), and a
 //! subplan can be shared by several plans.
 
+use crate::dataframe::join::JoinType;
 use crate::{AggExpr, DataFrame, Expr, GroupByOptions, JoinOptions, SortOptions};
 use arrow::datatypes::SchemaRef;
 use std::sync::{Arc, OnceLock};
@@ -64,22 +65,11 @@ pub(crate) enum LogicalPlan {
         right: Arc<LogicalPlan>,
         left_on: Vec<Arc<str>>,
         right_on: Vec<Arc<str>>,
-        how: JoinHow,
+        how: JoinType,
         options: JoinOptions,
     },
     /// [`DataFrame::concat`] of the inputs, in order.
     Concat { inputs: Vec<Arc<LogicalPlan>> },
-}
-
-/// Which rows a [`LogicalPlan::Join`] keeps, as the eager method it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JoinHow {
-    /// Matched rows only.
-    Inner,
-    /// Every left row.
-    Left,
-    /// Every row of both sides.
-    Outer,
 }
 
 impl LogicalPlan {

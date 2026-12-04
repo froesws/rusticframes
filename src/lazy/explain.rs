@@ -3,7 +3,7 @@
 //! `LogicalPlan::inputs` order. The format is stable (tests pin it
 //! exactly); options are printed only when they differ from the default.
 
-use super::plan::{JoinHow, LogicalPlan};
+use super::plan::LogicalPlan;
 use crate::{GroupByOptions, JoinOptions, SortOptions};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -73,14 +73,10 @@ fn line(plan: &LogicalPlan) -> String {
             options,
             ..
         } => {
-            let how = match how {
-                JoinHow::Inner => "INNER",
-                JoinHow::Left => "LEFT",
-                JoinHow::Outer => "OUTER",
-            };
             let default = JoinOptions::default();
             format!(
-                "JOIN {how} ON [{}]{}",
+                "JOIN {} ON [{}]{}",
+                how.name(),
                 join_keys(left_on, right_on),
                 non_default(&[
                     ("nulls_equal", options.nulls_equal, default.nulls_equal),

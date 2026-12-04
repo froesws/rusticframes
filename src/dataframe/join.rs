@@ -120,12 +120,27 @@ impl JoinOptions {
     }
 }
 
-// Enum representing the three supported join strategies.
-#[derive(Clone, Copy, PartialEq)]
-enum JoinType {
+/// Which rows a join keeps: the three join methods, and the kind of a lazy
+/// join node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinType {
+    /// Matched rows only.
     Inner,
+    /// Every row of both sides.
     Outer,
+    /// Every left row.
     Left,
+}
+
+impl JoinType {
+    /// The kind as `explain` prints it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            JoinType::Inner => "INNER",
+            JoinType::Left => "LEFT",
+            JoinType::Outer => "OUTER",
+        }
+    }
 }
 
 // Aligned join output: left row index per output row, and the matching
