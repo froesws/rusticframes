@@ -35,6 +35,7 @@
 
 #![warn(missing_docs)]
 
+pub(crate) mod calendar;
 pub mod dataframe;
 pub mod error;
 pub mod expr;

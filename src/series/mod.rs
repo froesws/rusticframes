@@ -42,6 +42,7 @@
 //! Project: \[rusticframes\]
 //! Developed at: \[Uergs -- Universidade Estadual do Rio Grande do Sul\]
 use crate::RusticFramesError;
+use crate::calendar::{civil_from_days, days_from_civil, days_in_month};
 use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::DataType;
 use std::sync::Arc;
@@ -171,43 +172,7 @@ impl PartialEq for Series {
     }
 }
 
-/// Converts days since Unix epoch (1970-01-01) to (year, month, day) in the
-/// proleptic Gregorian calendar. Uses Howard Hinnant's `civil_from_days`
-/// algorithm — O(1) time, no loops, no precomputed tables.
-///
-/// The calculation uses a March-based year internally (month 3 = March, month 14 =
-/// February of the next year) to handle leap-day adjustment cleanly. The
-/// `if m <= 2 { y + 1 }` adjustment at the end maps back to January-based years.
-///
-/// # Steps
-/// 1. Shift epoch so 0000-03-01 is day 0 (add 719468).
-/// 2. Compute the 400-year era (`z / 146097`) and day-of-era.
-/// 3. Compute year-of-era from day-of-era using the `doe / 1460 - doe / 36524 + doe / 146096` formula.
-/// 4. Compute day-of-year and convert to month/day via `(5 * doy + 2) / 153`.
-///
-/// See: <https://howardhinnant.github.io/date_algorithms.html>
-pub(crate) fn epoch_days_to_ymd(epoch_days: i64) -> (i64, u32, u32) {
-    let z = epoch_days + 719_468i64;
-    let era = if z >= 0 {
-        z / 146_097
-    } else {
-        (z - 146_096) / 146_097
-    };
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
-}
-
-/// Converts (year, month, day) back to days since Unix epoch.
-/// Inverse of `epoch_days_to_ymd`. Uses a March-based year internally:
-/// months Jan–Feb are treated as month 13–14 of the previous year,
-/// so leap-day falls at the end of the year.
+/// Days since the Unix epoch for (year, month, day).
 ///
 /// Returns a [`RusticFramesError::TypeMismatch`] when the date does not fit
 /// in the `Date32` domain (i32 epoch days).
@@ -216,43 +181,12 @@ pub(crate) fn ymd_to_epoch_days(
     month: u32,
     day: u32,
 ) -> Result<i32, crate::error::RusticFramesError> {
-    let (era, yoe): (i64, i64) = if month > 2 {
-        (year.div_euclid(400), year.rem_euclid(400))
-    } else {
-        let y = year - 1;
-        (y.div_euclid(400), y.rem_euclid(400))
-    };
-    let doy: i64 =
-        (153 * (if month > 2 {
-            month as i64 - 3
-        } else {
-            month as i64 + 9
-        }) + 2)
-            / 5
-            + day as i64
-            - 1;
-    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days: i64 = era * 146_097 + doe - 719_468;
-    i32::try_from(days).map_err(|_| {
+    i32::try_from(days_from_civil(year, month, day)).map_err(|_| {
         crate::error::RusticFramesError::TypeMismatch(format!(
             "date {}-{:02}-{:02} is out of range for Date32",
             year, month, day
         ))
     })
-}
-
-/// Returns the number of days in the given month (1-12) for the given year,
-/// accounting for leap years.
-fn days_in_month(year: i32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-            if leap { 29 } else { 28 }
-        }
-        _ => 31, // unreachable: callers validate the month first
-    }
 }
 
 // Formats a date/time value by replacing the tokens of a format string in a
@@ -312,7 +246,7 @@ macro_rules! format_ms_body {
         let ms = $to_ms(arr.value($index));
         let days = ms.div_euclid(86_400_000);
         let ms_of_day = ms.rem_euclid(86_400_000) as u32;
-        let ymd = epoch_days_to_ymd(days);
+        let ymd = civil_from_days(days);
         let fmt = $date_format.as_deref().unwrap_or("YYYY-MM-DD HH:mm:ss");
         format_date(ymd, ms_of_day, fmt)
     }};
@@ -671,7 +605,7 @@ impl Series {
                     day, s
                 )));
             }
-            if day > days_in_month(year, month) {
+            if day > days_in_month(i64::from(year), month) {
                 return Err(RusticFramesError::TypeMismatch(format!(
                     "day {} is not valid for month {} of year {} in '{}'",
                     day, month, year, s
@@ -737,7 +671,7 @@ impl Series {
                     .downcast_ref::<arrow::array::Date32Array>()
                     .expect("Date32 dtype mismatch — caller verifies dtype");
                 let days = arr.value(index) as i64;
-                let ymd = epoch_days_to_ymd(days);
+                let ymd = civil_from_days(days);
                 let fmt = self.date_format.as_deref().unwrap_or("YYYY-MM-DD");
                 format_date(ymd, 0, fmt)
             }

@@ -73,6 +73,7 @@
 //! first. Float operands are normalised (`-0.0 + 0.0 == 0.0`) before they
 //! are compared.
 
+use crate::calendar::{civil_from_days, days_from_civil, days_in_month};
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray,
@@ -276,35 +277,14 @@ pub fn lit(value: impl Into<Literal>) -> Expr {
 /// or if the date is outside the `Date32` range (a day count that does not
 /// fit an `i32`, about years -5877641 to 5881580).
 pub fn lit_date(year: i32, month: u32, day: u32) -> Expr {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days_in_month = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => 0,
-    };
+    let year = i64::from(year);
     assert!(
-        (1..=days_in_month).contains(&day),
+        (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day),
         "invalid date: {year}-{month:02}-{day:02}"
     );
     let days = i32::try_from(days_from_civil(year, month, day))
         .unwrap_or_else(|_| panic!("lit_date: date out of Date32 range"));
     Expr::Literal(Literal::Date32(days))
-}
-
-// Days since 1970-01-01 for a valid proleptic Gregorian date (Howard
-// Hinnant's `days_from_civil`).
-// The maths is in `i64`, which cannot overflow for any `i32` year.
-fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
-    let year = i64::from(year);
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 impl Expr {
@@ -1144,27 +1124,10 @@ fn literal_display(value: &Literal) -> String {
         Literal::Utf8(v) => v.clone(),
         Literal::Boolean(v) => v.to_string(),
         Literal::Date32(days) => {
-            let (y, m, d) = civil_from_days(*days);
+            let (y, m, d) = civil_from_days(i64::from(*days));
             format!("{y:04}-{m:02}-{d:02}")
         }
     }
-}
-
-// The calendar date of a day count since 1970-01-01 (Howard Hinnant's
-// `civil_from_days`, the inverse of `days_from_civil`), in `i64` so that
-// every `i32` day count works.
-fn civil_from_days(days: i32) -> (i32, u32, u32) {
-    let z = i64::from(days) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    // At most about 5.9 million in magnitude for an `i32` day count.
-    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
-    (year, month, day)
 }
 
 // An array holding `value` `len` times.
