@@ -425,6 +425,15 @@ fn join_impl(
             right_on.len()
         )));
     }
+    for (side, names) in [("left", left_on), ("right", right_on)] {
+        for (i, name) in names.iter().enumerate() {
+            if names[..i].contains(name) {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "join got {side} key column {name:?} twice"
+                )));
+            }
+        }
+    }
     let mut key_pairs: Vec<(&Series, &Series)> = Vec::with_capacity(left_on.len());
     for (&l, &r) in left_on.iter().zip(right_on) {
         let (left_col, right_col) = (left.select(l)?, right.select(r)?);
@@ -660,7 +669,8 @@ impl DataFrame {
     ///
     /// `left_on[i]` is compared with `right_on[i]`; a row pair matches when
     /// every pair of keys matches. The slices must have the same non-empty
-    /// length (otherwise an error is returned), and each pair follows the
+    /// length and must not repeat a column on either side (otherwise
+    /// [`RusticFramesError::OperationNotSupported`] is returned), and each pair follows the
     /// single-key rules: same key domain or a
     /// [`RusticFramesError::TypeMismatch`], numeric keys compared by exact
     /// value across widths, NaN matching NaN, and a null in any key column

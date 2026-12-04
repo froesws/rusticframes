@@ -311,7 +311,6 @@ fn assert_repeated_key_rejected(result: Result<DataFrame, RusticFramesError>, wh
 }
 
 #[test]
-#[ignore = "M0: repeated join keys not implemented yet"]
 fn test_join_inner_rejects_repeated_keys() {
     let (l, r) = (left(), right());
     assert_repeated_key_rejected(l.join_inner_on(&r, &["a", "a"], &["a", "r"]), "left");
@@ -319,7 +318,6 @@ fn test_join_inner_rejects_repeated_keys() {
 }
 
 #[test]
-#[ignore = "M0: repeated join keys not implemented yet"]
 fn test_join_left_rejects_repeated_keys() {
     let (l, r) = (left(), right());
     assert_repeated_key_rejected(l.join_left_on(&r, &["a", "a"], &["a", "r"]), "left");
@@ -327,7 +325,6 @@ fn test_join_left_rejects_repeated_keys() {
 }
 
 #[test]
-#[ignore = "M0: repeated join keys not implemented yet"]
 fn test_join_outer_rejects_repeated_keys() {
     let (l, r) = (left(), right());
     assert_repeated_key_rejected(l.join_outer_on(&r, &["a", "a"], &["a", "r"]), "left");
