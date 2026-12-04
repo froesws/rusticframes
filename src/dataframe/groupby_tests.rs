@@ -397,7 +397,13 @@ fn test_null_keys_form_groups_ordered_last_by_default() {
 fn test_dropna_drops_rows_with_a_null_in_any_key() {
     let df = null_keys_frame();
     let g = df
-        .group_by_with(&["a", "b"], GroupByOptions { dropna: true })
+        .group_by_with(
+            &["a", "b"],
+            GroupByOptions {
+                dropna: true,
+                ..GroupByOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(
         rows_of(&g.sum("v").unwrap()),
@@ -459,7 +465,13 @@ fn test_single_key_na_group_for_every_key_dtype() {
         );
         // dropna drops the NA rows.
         let kept = df
-            .group_by_with(&["k"], GroupByOptions { dropna: true })
+            .group_by_with(
+                &["k"],
+                GroupByOptions {
+                    dropna: true,
+                    ..GroupByOptions::default()
+                },
+            )
             .unwrap()
             .count()
             .unwrap();
@@ -515,7 +527,13 @@ fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
         vv(&[&["1", "1", "3"], &["null", "1", "3"], &["null", "2", "9"]])
     );
     let dropped = df
-        .group_by_with(&["a", "b"], GroupByOptions { dropna: true })
+        .group_by_with(
+            &["a", "b"],
+            GroupByOptions {
+                dropna: true,
+                ..GroupByOptions::default()
+            },
+        )
         .unwrap()
         .sum("v")
         .unwrap();
@@ -682,5 +700,204 @@ fn test_two_keys_with_a_copied_column_match_the_single_key_group_by() {
             assert_eq!(br[0], br[1], "copied key {i}");
             assert_eq!(sr.last(), br.last(), "aggregate {i}");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `dropna` x `nan_is_null`, in all four combinations. With `nan_is_null:
+// false` NaN is a value (after every number, before the null group) and
+// `dropna` drops only null keys.
+// ---------------------------------------------------------------------------
+
+fn opts(dropna: bool, nan_is_null: bool) -> GroupByOptions {
+    GroupByOptions {
+        dropna,
+        nan_is_null,
+    }
+}
+
+// ((dropna, nan_is_null), expected rows).
+type Case = ((bool, bool), Vec<Vec<String>>);
+
+fn nan_frame() -> DataFrame {
+    DataFrame::new(vec![
+        Series::from(
+            "k",
+            vec![
+                Some(1.0f64),
+                Some(f64::NAN),
+                None,
+                Some(2.0),
+                Some(f64::NAN),
+                None,
+            ],
+        ),
+        Series::from("b", vec![1i32, 1, 1, 1, 2, 2]),
+        Series::from("v", vec![1i32, 2, 3, 4, 5, 6]),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn test_default_group_by_options() {
+    let o = GroupByOptions::default();
+    assert!(!o.dropna);
+    assert!(o.nan_is_null);
+}
+
+#[test]
+#[ignore = "parity: nan_is_null for group_by not implemented yet"]
+fn test_single_float_key_in_every_option_combination() {
+    let df = nan_frame();
+    let cases: [Case; 4] = [
+        // NaN is null: one NA group last, keyed by null.
+        (
+            (false, true),
+            vv(&[&["1", "1"], &["2", "4"], &["null", "16"]]),
+        ),
+        // NaN is a value: its own group, then the null group.
+        (
+            (false, false),
+            vv(&[&["1", "1"], &["2", "4"], &["NaN", "7"], &["null", "9"]]),
+        ),
+        // Drop every missing key.
+        ((true, true), vv(&[&["1", "1"], &["2", "4"]])),
+        // Drop only null keys; NaN stays a value.
+        (
+            (true, false),
+            vv(&[&["1", "1"], &["2", "4"], &["NaN", "7"]]),
+        ),
+    ];
+    for ((dropna, nan_is_null), want) in cases {
+        let g = df.group_by_with(&["k"], opts(dropna, nan_is_null)).unwrap();
+        assert_eq!(
+            rows_of(&g.sum("v").unwrap()),
+            want,
+            "dropna={dropna} nan_is_null={nan_is_null}"
+        );
+        let counts = g.count().unwrap();
+        assert_eq!(counts.shape().0, want.len());
+    }
+}
+
+#[test]
+#[ignore = "parity: nan_is_null for group_by not implemented yet"]
+fn test_composite_float_key_in_every_option_combination() {
+    let df = nan_frame();
+    let cases: [Case; 4] = [
+        (
+            (false, true),
+            vv(&[
+                &["1", "1", "1"],
+                &["2", "1", "4"],
+                &["null", "1", "5"],
+                &["null", "2", "11"],
+            ]),
+        ),
+        (
+            (false, false),
+            vv(&[
+                &["1", "1", "1"],
+                &["2", "1", "4"],
+                &["NaN", "1", "2"],
+                &["NaN", "2", "5"],
+                &["null", "1", "3"],
+                &["null", "2", "6"],
+            ]),
+        ),
+        ((true, true), vv(&[&["1", "1", "1"], &["2", "1", "4"]])),
+        (
+            (true, false),
+            vv(&[
+                &["1", "1", "1"],
+                &["2", "1", "4"],
+                &["NaN", "1", "2"],
+                &["NaN", "2", "5"],
+            ]),
+        ),
+    ];
+    for ((dropna, nan_is_null), want) in cases {
+        let g = df
+            .group_by_with(&["k", "b"], opts(dropna, nan_is_null))
+            .unwrap();
+        assert_eq!(
+            rows_of(&g.sum("v").unwrap()),
+            want,
+            "dropna={dropna} nan_is_null={nan_is_null}"
+        );
+    }
+}
+
+// NaN-ness is decided per key column, and the key of the null group is null
+// whichever row came first.
+#[test]
+#[ignore = "parity: nan_is_null for group_by not implemented yet"]
+fn test_two_float_key_columns_with_nan_and_null() {
+    let df = DataFrame::new(vec![
+        Series::from(
+            "a",
+            vec![Some(f64::NAN), Some(f64::NAN), Some(1.0), Some(1.0)],
+        ),
+        Series::from(
+            "b",
+            vec![Some(1.0f32), Some(f32::NAN), Some(f32::NAN), None],
+        ),
+        Series::from("v", vec![1i32, 2, 3, 4]),
+    ])
+    .unwrap();
+    let nan_value = df
+        .group_by_with(&["a", "b"], opts(false, false))
+        .unwrap()
+        .sum("v")
+        .unwrap();
+    assert_eq!(
+        rows_of(&nan_value),
+        vv(&[
+            &["1", "NaN", "3"],
+            &["1", "null", "4"],
+            &["NaN", "1", "1"],
+            &["NaN", "NaN", "2"]
+        ])
+    );
+    let nan_null = df
+        .group_by_with(&["a", "b"], opts(false, true))
+        .unwrap()
+        .sum("v")
+        .unwrap();
+    assert_eq!(
+        rows_of(&nan_null),
+        vv(&[
+            &["1", "null", "7"],
+            &["null", "1", "1"],
+            &["null", "null", "2"]
+        ])
+    );
+    // Only null drops with nan_is_null = false: rows 0..=2 stay.
+    let dropped = df
+        .group_by_with(&["a", "b"], opts(true, false))
+        .unwrap()
+        .sum("v")
+        .unwrap();
+    assert_eq!(
+        rows_of(&dropped),
+        vv(&[&["1", "NaN", "3"], &["NaN", "1", "1"], &["NaN", "NaN", "2"]])
+    );
+}
+
+#[test]
+fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
+    let df = DataFrame::new(vec![
+        Series::from("i", vec![Some(2i64), None, Some(1), None]),
+        Series::from("s", vec![Some("b"), None, Some("a"), None]),
+        Series::from("v", vec![1i32, 2, 3, 4]),
+    ])
+    .unwrap();
+    for key in ["i", "s"] {
+        let a = df.group_by_with(&[key], opts(false, false)).unwrap();
+        let b = df.group_by_with(&[key], opts(false, true)).unwrap();
+        assert_eq!(rows_of(&a.count().unwrap()), rows_of(&b.count().unwrap()));
+        assert_eq!(rows_of(&a.count().unwrap()).len(), 3, "{key}");
+        let kept = df.group_by_with(&[key], opts(true, false)).unwrap();
+        assert_eq!(rows_of(&kept.count().unwrap()).len(), 2, "{key}");
     }
 }

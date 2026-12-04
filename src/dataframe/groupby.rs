@@ -125,14 +125,29 @@ fn is_missing_key(col: &Series, row: usize) -> bool {
 
 /// Options for [`DataFrame::group_by_with`].
 ///
-/// The default matches [`DataFrame::group_by`]: missing keys form groups.
-#[derive(Debug, Clone, Copy, Default)]
+/// The default matches [`DataFrame::group_by`]: missing keys form groups,
+/// and NaN is a missing key like null.
+#[derive(Debug, Clone, Copy)]
 pub struct GroupByOptions {
     /// Drop the rows that have a missing key (null, or NaN in a float
     /// column) in any key column, like pandas' default `dropna=True`. When
     /// `false` (the default here), missing keys form a group that sorts
     /// after all the others and whose key is null.
     pub dropna: bool,
+    /// Treat NaN in float key columns as null (the default, as in pandas).
+    /// When `false`, NaN is a value: NaN keys form their own group, ordered
+    /// after every number and before the null group, and `dropna` drops only
+    /// null keys.
+    pub nan_is_null: bool,
+}
+
+impl Default for GroupByOptions {
+    fn default() -> Self {
+        GroupByOptions {
+            dropna: false,
+            nan_is_null: true,
+        }
+    }
 }
 
 impl DataFrame {
@@ -228,7 +243,8 @@ impl DataFrame {
     /// assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     /// assert_eq!(counts.row(1).unwrap(), ["null", "2"]); // the NA group, last
     ///
-    /// let dropped = df.group_by_with(&["k"], GroupByOptions { dropna: true }).unwrap();
+    /// let drop = GroupByOptions { dropna: true, ..GroupByOptions::default() };
+    /// let dropped = df.group_by_with(&["k"], drop).unwrap();
     /// assert_eq!(dropped.count().unwrap().shape(), (1, 2));
     /// ```
     pub fn group_by_with(
