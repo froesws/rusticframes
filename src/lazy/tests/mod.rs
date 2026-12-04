@@ -16,6 +16,7 @@ mod predicate;
 mod predicate_concat_group_by;
 mod predicate_join;
 mod projection;
+mod projection_exprs;
 mod projection_parquet;
 mod random_plans;
 mod scan_parquet;

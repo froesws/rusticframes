@@ -8,7 +8,7 @@ use crate::{AggExpr, DataFrame, Series, col, lit};
 use arrow::array::Date32Array;
 use std::sync::Arc;
 
-fn df() -> DataFrame {
+pub(super) fn df() -> DataFrame {
     let dates = Date32Array::from(vec![Some(9000), None, Some(9100), Some(9000)]);
     DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3, 4]),
@@ -29,14 +29,14 @@ fn right() -> DataFrame {
 }
 
 // The plan `lf` runs with projection pushdown alone.
-fn pruned(lf: &LazyFrame) -> String {
+pub(super) fn pruned(lf: &LazyFrame) -> String {
     lf.explain_optimized_with(OptimizeOptions::none().projection_pushdown(true))
         .unwrap()
 }
 
 // Asserts the pruned plan's text, and that every setting gives `eager`.
 #[track_caller]
-fn assert_pruned(
+pub(super) fn assert_pruned(
     lf: &LazyFrame,
     eager: Result<DataFrame, crate::RusticFramesError>,
     expected: &str,
