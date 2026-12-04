@@ -258,7 +258,6 @@ fn names(df: &DataFrame) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_two_int_keys() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 1, 2, 1]),
@@ -297,7 +296,6 @@ fn test_two_int_keys() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_int_and_string_keys() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![2i32, 1, 2, 1]),
@@ -319,7 +317,6 @@ fn test_int_and_string_keys() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_groups_are_in_lexicographic_key_order() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![2i32, -1, 2, -1, 0]),
@@ -341,7 +338,6 @@ fn test_groups_are_in_lexicographic_key_order() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_null_in_any_key_drops_the_row() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1), Some(2), None]),
@@ -361,7 +357,6 @@ fn test_null_in_any_key_drops_the_row() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_nan_key_forms_groups_and_sorts_last() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![f64::NAN, 1.0, f64::NAN, f64::NAN]),
@@ -377,7 +372,6 @@ fn test_nan_key_forms_groups_and_sorts_last() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_key_column_named_like_the_aggregate() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![1i32, 1, 2]),
@@ -403,7 +397,6 @@ fn test_key_column_named_like_the_aggregate() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_three_keys() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![true, false, true, true, false]),
@@ -425,7 +418,6 @@ fn test_three_keys() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_empty_frame_with_several_keys() {
     let df = DataFrame::new(vec![
         Series::from("a", Vec::<i32>::new()),
@@ -440,7 +432,6 @@ fn test_empty_frame_with_several_keys() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_single_column_matches_group_by() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![Some(3i64), None, Some(1), Some(3), Some(2)]),
@@ -475,7 +466,6 @@ fn test_single_column_matches_group_by() {
 }
 
 #[test]
-#[ignore = "M0: multi-column group_by not implemented yet"]
 fn test_invalid_column_lists() {
     use crate::RusticFramesError;
     let df = DataFrame::new(vec![

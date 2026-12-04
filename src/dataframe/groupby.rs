@@ -17,7 +17,7 @@
 //! `max` keep the aggregated column's data type and return null for groups
 //! without a valid value.
 
-use super::keys::{Groups, dense_ids};
+use super::keys::{Groups, combine_ids, dense_ids};
 use crate::utils::ToF64;
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
 use arrow::array::{Array, PrimitiveArray};
@@ -121,12 +121,7 @@ impl DataFrame {
     /// assert_eq!(result.shape(), (2, 2));
     /// ```
     pub fn group_by(&self, column_name: &str) -> Result<GroupedDataFrame, RusticFramesError> {
-        let groups = dense_ids(self.select(column_name)?)?;
-        Ok(GroupedDataFrame {
-            dataframe: self.clone(),
-            group_column: column_name.to_string(),
-            groups,
-        })
+        self.group_by_columns(&[column_name])
     }
 
     /// Groups rows by the distinct combinations of several columns.
@@ -142,11 +137,46 @@ impl DataFrame {
     /// ([`RusticFramesError::OperationNotSupported`]), names a column twice,
     /// or names a column that does not exist
     /// ([`RusticFramesError::ColumnNotFound`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let a = Series::from("a", vec![1i32, 2, 1, 1]);
+    /// let b = Series::from("b", vec!["x", "x", "y", "x"]);
+    /// let v = Series::from("v", vec![1i32, 2, 3, 4]);
+    /// let df = DataFrame::new(vec![a, b, v]).unwrap();
+    /// let sums = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
+    /// // (1, x) = 5, (1, y) = 3, (2, x) = 2
+    /// assert_eq!(sums.shape(), (3, 3));
+    /// assert_eq!(sums.row(0).unwrap(), ["1", "x", "5"]);
+    /// ```
     pub fn group_by_columns(
         &self,
-        _columns: &[&str],
+        columns: &[&str],
     ) -> Result<GroupedDataFrame, RusticFramesError> {
-        todo!("M0: multi-column group_by")
+        let Some((first, rest)) = columns.split_first() else {
+            return Err(RusticFramesError::OperationNotSupported(
+                "group_by_columns needs at least one column".to_string(),
+            ));
+        };
+        for (i, name) in columns.iter().enumerate() {
+            if columns[..i].contains(name) {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "group_by_columns got column {name:?} twice"
+                )));
+            }
+        }
+        let mut groups = dense_ids(self.select(first)?)?;
+        for name in rest {
+            groups = combine_ids(&groups, &dense_ids(self.select(name)?)?)?;
+        }
+        Ok(GroupedDataFrame {
+            dataframe: self.clone(),
+            group_columns: columns.iter().map(|c| c.to_string()).collect(),
+            groups,
+        })
     }
 }
 
@@ -171,8 +201,8 @@ impl DataFrame {
 pub struct GroupedDataFrame {
     /// The original DataFrame being grouped (cloned).
     dataframe: DataFrame,
-    /// Name of the column used as the grouping key.
-    group_column: String,
+    /// Names of the grouping key columns, in the order they were given.
+    group_columns: Vec<String>,
     /// Dense group id of every row, in key order.
     groups: Groups,
 }
@@ -207,24 +237,36 @@ impl AggKind {
 }
 
 impl GroupedDataFrame {
-    // Builds the key column of an aggregation result by taking the first row
-    // of each group from the original grouping column, preserving its data
-    // type (and therefore its value formatting).
-    fn key_series(&self) -> Result<Series, RusticFramesError> {
-        let col = self.dataframe.select(&self.group_column)?;
+    // Builds the key columns of an aggregation result by taking the first
+    // row of each group from the original grouping columns, preserving
+    // their data types (and therefore their value formatting).
+    fn key_series(&self) -> Result<Vec<Series>, RusticFramesError> {
         let idx = crate::utils::indices_to_u32(&self.groups.firsts)?;
-        let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
-        Ok(col.with_data(arr))
+        self.group_columns
+            .iter()
+            .map(|name| {
+                let col = self.dataframe.select(name)?;
+                let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
+                Ok(col.with_data(arr))
+            })
+            .collect()
     }
 
     // Returns the name for an aggregation output column, deduplicated
-    // against the group key column name.
+    // against the group key column names.
     fn agg_name(&self, base: &str) -> String {
-        if base == self.group_column {
+        if self.group_columns.iter().any(|c| c == base) {
             format!("{}_agg", base)
         } else {
             base.to_string()
         }
+    }
+
+    // Key columns followed by the aggregate column.
+    fn with_keys(&self, agg: Series) -> Result<DataFrame, RusticFramesError> {
+        let mut columns = self.key_series()?;
+        columns.push(agg);
+        DataFrame::new(columns)
     }
 
     // Typed min/max: picks the winning row of each group by exact native
@@ -271,8 +313,7 @@ impl GroupedDataFrame {
         let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
         let kind = if is_max { AggKind::Max } else { AggKind::Min };
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
-        let key_series = self.key_series()?;
-        DataFrame::new(vec![key_series, agg_col.derived(&name, values)])
+        self.with_keys(agg_col.derived(&name, values))
     }
 
     // Computes a numeric aggregation over each group and assembles the
@@ -304,10 +345,8 @@ impl GroupedDataFrame {
                 return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
             }
         };
-        let key_series = self.key_series()?;
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
-        let agg_series = Series::from(name.as_str(), out);
-        DataFrame::new(vec![key_series, agg_series])
+        self.with_keys(Series::from(name.as_str(), out))
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
@@ -327,10 +366,8 @@ impl GroupedDataFrame {
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
         let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
-        let key_series = self.key_series()?;
         let count_name = self.agg_name("count");
-        let count_series = Series::from(count_name.as_str(), counts);
-        DataFrame::new(vec![key_series, count_series])
+        self.with_keys(Series::from(count_name.as_str(), counts))
     }
 
     /// Computes the sum of a numeric column for each group.

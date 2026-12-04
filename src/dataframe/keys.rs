@@ -145,3 +145,16 @@ pub(crate) fn dense_ids(col: &Series) -> Result<Groups, RusticFramesError> {
         )))
     }
 }
+
+/// Groups of the combinations of two key columns' groups: `a` major, `b`
+/// minor, so ids follow the lexicographic order of the key pairs. A row
+/// with `NO_GROUP` in either column belongs to no group.
+pub(crate) fn combine_ids(a: &Groups, b: &Groups) -> Result<Groups, RusticFramesError> {
+    let n_b = b.len() as u64;
+    // Ids are below 2^32, so `id_a * n_b + id_b` cannot overflow a u64.
+    let keys =
+        a.ids.iter().zip(&b.ids).map(|(&ia, &ib)| {
+            (ia != NO_GROUP && ib != NO_GROUP).then(|| ia as u64 * n_b + ib as u64)
+        });
+    Groups::from_keys(keys, a.ids.len())
+}
