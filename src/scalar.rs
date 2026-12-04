@@ -181,6 +181,28 @@ scalar_from!(
     f64 => Float64,
 );
 
+/// A `ScalarValue` is a comparison operand for [`Series::equal`],
+/// [`Series::greater_than`] and the other comparison methods, compared in
+/// its own type: the column must have that same type (as with
+/// [`crate::Numeric`]), and comparing with [`ScalarValue::Null`] returns an
+/// error.
+impl crate::IntoDatum for ScalarValue {
+    type Datum = arrow::array::Scalar<arrow::array::ArrayRef>;
+
+    fn into_datum(self) -> Self::Datum {
+        todo!("followups: ScalarValue as a comparison operand ({self:?})")
+    }
+}
+
+/// Like the owned `ScalarValue`; the value is copied into the comparison.
+impl crate::IntoDatum for &ScalarValue {
+    type Datum = arrow::array::Scalar<arrow::array::ArrayRef>;
+
+    fn into_datum(self) -> Self::Datum {
+        todo!("followups: ScalarValue as a comparison operand ({self:?})")
+    }
+}
+
 impl std::fmt::Display for ScalarValue {
     // Formats the value through a one-row `Series`, so numbers, dates and
     // timestamps read exactly as they do in a `Series`.

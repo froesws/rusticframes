@@ -3559,3 +3559,109 @@ fn test_std_var_integer_extremes() {
     assert_eq!(s.var().unwrap(), 2f64.powi(119));
     assert_eq!(s.std().unwrap(), 2f64.powf(59.5));
 }
+
+// ---------------------------------------------------------------------------
+// ScalarValue as a comparison operand: compared in its own type, with the
+// same IEEE/pandas float rules as any other operand.
+// ---------------------------------------------------------------------------
+
+fn mask(s: &Series) -> Vec<Option<bool>> {
+    use arrow::array::AsArray;
+    s.data().as_boolean().iter().collect()
+}
+
+macro_rules! scalar_operand_tests {
+    ($($name:ident: $t:ty),* $(,)?) => {$(
+        #[test]
+        #[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
+        fn $name() {
+            let s = Series::from("x", vec![Some(1 as $t), Some(2 as $t), None, Some(3 as $t)]);
+            let two = ScalarValue::from(2 as $t);
+            let (t, f) = (Some(true), Some(false));
+            assert_eq!(mask(&s.greater_than(two.clone()).unwrap()), [f, f, None, t]);
+            assert_eq!(mask(&s.greater_than_or_equal(&two).unwrap()), [f, t, None, t]);
+            assert_eq!(mask(&s.less_than(&two).unwrap()), [t, f, None, f]);
+            assert_eq!(mask(&s.less_than_or_equal(&two).unwrap()), [t, t, None, f]);
+            assert_eq!(mask(&s.equal(&two).unwrap()), [f, t, None, f]);
+            assert_eq!(mask(&s.not_equal(two).unwrap()), [t, f, None, t]);
+            assert_eq!(s.equal(ScalarValue::from(2 as $t)).unwrap().name(), "x");
+        }
+    )*};
+}
+
+scalar_operand_tests!(
+    test_scalar_operand_int8: i8,
+    test_scalar_operand_int16: i16,
+    test_scalar_operand_int32: i32,
+    test_scalar_operand_int64: i64,
+    test_scalar_operand_uint8: u8,
+    test_scalar_operand_uint16: u16,
+    test_scalar_operand_uint32: u32,
+    test_scalar_operand_uint64: u64,
+    test_scalar_operand_float32: f32,
+    test_scalar_operand_float64: f64,
+);
+
+#[test]
+#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
+fn test_scalar_operand_dates_and_timestamps() {
+    let (t, f) = (Some(true), Some(false));
+    let d = Series::from_date32("d", vec![19700, 19701, 19702]);
+    let m = d.greater_than(ScalarValue::Date32(19700)).unwrap();
+    assert_eq!(mask(&m), [f, t, t]);
+
+    let day: i64 = 86_400_000;
+    let d = Series::from_date64("d", vec![19700 * day, 19701 * day]);
+    let m = d.equal(ScalarValue::Date64(19701 * day)).unwrap();
+    assert_eq!(mask(&m), [f, t]);
+
+    let ms: i64 = 1_700_000_000_000;
+    let ts = Series::from_timestamp_ms("ts", vec![ms, ms + 1000, ms + 2000]);
+    let at = ScalarValue::Timestamp(ms + 1000, arrow::datatypes::TimeUnit::Millisecond, None);
+    assert_eq!(mask(&ts.less_than(at).unwrap()), [t, f, f]);
+}
+
+#[test]
+#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
+fn test_scalar_operand_float_follows_ieee() {
+    let (t, f) = (Some(true), Some(false));
+    let s = Series::from("x", vec![-0.0f64, f64::NAN, 1.0]);
+    // -0.0 == 0.0, NaN compares false except with !=.
+    assert_eq!(mask(&s.equal(ScalarValue::from(0.0)).unwrap()), [t, f, f]);
+    assert_eq!(
+        mask(&s.not_equal(ScalarValue::from(0.0)).unwrap()),
+        [f, t, t]
+    );
+    assert_eq!(mask(&s.equal(ScalarValue::from(-0.0)).unwrap()), [t, f, f]);
+    assert_eq!(
+        mask(&s.greater_than(ScalarValue::from(f64::NAN)).unwrap()),
+        [f, f, f]
+    );
+    assert_eq!(
+        mask(&s.not_equal(ScalarValue::from(f64::NAN)).unwrap()),
+        [t, t, t]
+    );
+}
+
+#[test]
+#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
+fn test_scalar_operand_from_an_aggregate() {
+    // The result of min/max compares against its own column, exactly even
+    // above 2^53.
+    let s = Series::from("x", vec![u64::MAX - 1, u64::MAX, 5]);
+    let max = s.max().unwrap();
+    let m = s.equal(&max).unwrap();
+    assert_eq!(mask(&m), [Some(false), Some(true), Some(false)]);
+    let m = s.less_than(s.min().unwrap()).unwrap();
+    assert_eq!(mask(&m), [Some(false); 3]);
+}
+
+#[test]
+#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
+fn test_scalar_operand_type_mismatch_and_null_are_errors() {
+    let s = Series::from("x", vec![1i64, 2]);
+    assert!(s.equal(ScalarValue::Int32(1)).is_err());
+    assert!(s.equal(ScalarValue::Float64(1.0)).is_err());
+    assert!(s.equal(ScalarValue::Null).is_err());
+    assert!(s.greater_than(&ScalarValue::Null).is_err());
+}
