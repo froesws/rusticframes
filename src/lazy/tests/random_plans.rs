@@ -16,6 +16,13 @@
 //! select, `with_columns`, concat, group-by, head or filter; a head after
 //! a sort), and integer arithmetic, remainders and sums overflow or divide
 //! by zero often enough that a rule which moves a failing step is caught.
+//! The operations include renaming selects (`col(a).alias(b)`, and names
+//! passed around as in `a AS b, b AS a`), nested arithmetic, concats with
+//! other frames whose columns come in another order, and joins on keys of
+//! different numeric dtypes (whose outer join can fail on a UInt64 value).
+//!
+//! Each rule alone must also rewrite a good share of the valid plans, so
+//! that a rule which silently stopped rewriting fails the test.
 
 use super::{assert_optimized_like_as_built, assert_schema_matches};
 use crate::io::test_util::TempFile;
@@ -25,8 +32,8 @@ use crate::{
     AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError, Series,
     SortOptions, col, lit, lit_date, read_parquet, write_parquet,
 };
-use arrow::array::Date32Array;
-use arrow::datatypes::DataType;
+use arrow::array::{Date32Array, TimestampMillisecondArray};
+use arrow::datatypes::{DataType, TimeUnit};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -74,6 +81,13 @@ enum Op {
     },
     /// The chain stacked on its own filtered rows.
     ConcatSelf(Expr),
+    /// The chain and another frame with the same columns (in another
+    /// order, maybe filtered) stacked, the chain first or second.
+    ConcatOther {
+        other: DataFrame,
+        filter: Option<Expr>,
+        chain_first: bool,
+    },
 }
 
 impl Op {
@@ -88,11 +102,12 @@ impl Op {
             Op::Head(_) => 6,
             Op::Join { .. } => 7,
             Op::ConcatSelf(_) => 8,
+            Op::ConcatOther { .. } => 9,
         }
     }
 }
 
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 fn strs(names: &[String]) -> Vec<&str> {
     names.iter().map(String::as_str).collect()
@@ -135,6 +150,21 @@ fn eager_step(df: &DataFrame, op: &Op) -> Result<DataFrame, RusticFramesError> {
             join(df, &right, &strs(left_on), &strs(right_on), *options)
         }
         Op::ConcatSelf(p) => DataFrame::concat(&[df.clone(), df.filter(p.clone())?]),
+        Op::ConcatOther {
+            other,
+            filter,
+            chain_first,
+        } => {
+            let other = match filter {
+                None => other.clone(),
+                Some(p) => other.filter(p.clone())?,
+            };
+            if *chain_first {
+                DataFrame::concat(&[df.clone(), other])
+            } else {
+                DataFrame::concat(&[other, df.clone()])
+            }
+        }
     }
 }
 
@@ -171,18 +201,47 @@ fn lazy_step(lf: &LazyFrame, op: &Op) -> LazyFrame {
             join(lf, &right, &strs(left_on), &strs(right_on), *options)
         }
         Op::ConcatSelf(p) => LazyFrame::concat(&[lf.clone(), lf.filter(p.clone())]),
+        Op::ConcatOther {
+            other,
+            filter,
+            chain_first,
+        } => {
+            let other = match filter {
+                None => other.lazy(),
+                Some(p) => other.lazy().filter(p.clone()),
+            };
+            if *chain_first {
+                LazyFrame::concat(&[lf.clone(), other])
+            } else {
+                LazyFrame::concat(&[other, lf.clone()])
+            }
+        }
     }
 }
 
 // ---- random data ----
 
-const DTYPES: [DataType; 6] = [
+const DTYPES: [DataType; 10] = [
     DataType::Int32,
     DataType::Int64,
+    DataType::UInt32,
+    DataType::UInt64,
+    DataType::Float32,
     DataType::Float64,
     DataType::Utf8,
     DataType::Date32,
+    DataType::Timestamp(TimeUnit::Millisecond, None),
     DataType::Boolean,
+];
+
+// The numeric dtypes a join key may have on the other side.
+const NUMBERS: [DataType; 6] = [
+    DataType::Int32,
+    DataType::Int64,
+    DataType::UInt32,
+    DataType::UInt64,
+    DataType::Float32,
+    DataType::Float64,
 ];
 
 const FLOATS: [f64; 7] = [0.0, -0.0, f64::NAN, 1.5, -2.25, 3.0, 0.5];
@@ -214,6 +273,15 @@ fn small_or_extreme<T: From<i8> + Copy>(rng: &mut StdRng, min: T, max: T) -> T {
     }
 }
 
+// Mostly 0..=3, sometimes the type's maximum.
+fn small_or_max<T: From<u8> + Copy>(rng: &mut StdRng, max: T) -> T {
+    if rng.random_range(0..8) == 0 {
+        max
+    } else {
+        T::from(rng.random_range(0..=3u8))
+    }
+}
+
 fn random_column(rng: &mut StdRng, name: &str, dtype: &DataType, rows: usize) -> Series {
     match dtype {
         DataType::Int32 => Series::from(
@@ -228,12 +296,36 @@ fn random_column(rng: &mut StdRng, name: &str, dtype: &DataType, rows: usize) ->
                 .map(|_| maybe(rng, |r| small_or_extreme(r, i64::MIN, i64::MAX)))
                 .collect::<Vec<_>>(),
         ),
+        DataType::UInt32 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| maybe(rng, |r| small_or_max(r, u32::MAX)))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::UInt64 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| maybe(rng, |r| small_or_max(r, u64::MAX)))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Float32 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| maybe(rng, |r| *pick(r, &FLOATS) as f32))
+                .collect::<Vec<_>>(),
+        ),
         DataType::Float64 => Series::from(
             name,
             (0..rows)
                 .map(|_| maybe(rng, |r| *pick(r, &FLOATS)))
                 .collect::<Vec<_>>(),
         ),
+        DataType::Timestamp(TimeUnit::Millisecond, None) => {
+            let ms: Vec<Option<i64>> = (0..rows)
+                .map(|_| maybe(rng, |r| r.random_range(0..4) * 86_400_000))
+                .collect();
+            Series::new(name, Arc::new(TimestampMillisecondArray::from(ms)))
+        }
         DataType::Utf8 => Series::from(
             name,
             (0..rows)
@@ -308,17 +400,46 @@ fn dtype_of(df: &DataFrame, name: &str) -> DataType {
     df.select(name).unwrap().dtype().clone()
 }
 
-fn lit_for(rng: &mut StdRng, float: bool) -> Expr {
-    if float {
+// A number literal for an operand of `dtype`: a float for floats, not
+// negative for unsigned integers (which a negative literal cannot be
+// converted to).
+fn lit_for(rng: &mut StdRng, dtype: &DataType) -> Expr {
+    if is_float(dtype) {
         lit(*pick(rng, &[0.0, -0.0, 1.5, -1.0, 2.0]))
+    } else if dtype.is_unsigned_integer() {
+        lit(rng.random_range(0..=3i64))
     } else {
         lit(rng.random_range(-2..=3i64))
     }
 }
 
-// A numeric expression and whether its result is a float. Arithmetic
-// keeps to one dtype: mixed numeric dtypes are a `TypeMismatch`.
-fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, bool)> {
+// An expression of `dtype` (numeric): a column of that dtype or, up to
+// `depth` levels deep, `+`, `-`, `*` (and `%` for integers) of such
+// expressions and literals, which keep the dtype.
+fn same_dtype_expr(rng: &mut StdRng, df: &DataFrame, dtype: &DataType, depth: usize) -> Expr {
+    let same = columns(df, |t| t == dtype);
+    if depth == 0 || rng.random_bool(0.5) {
+        return col(pick_name(rng, &same));
+    }
+    let mut left = same_dtype_expr(rng, df, dtype, depth - 1);
+    let mut right = match rng.random_range(0..3) {
+        0 => lit_for(rng, dtype),
+        _ => same_dtype_expr(rng, df, dtype, depth - 1),
+    };
+    if rng.random_bool(0.2) {
+        std::mem::swap(&mut left, &mut right);
+    }
+    match rng.random_range(0..if is_float(dtype) { 3 } else { 4 }) {
+        0 => left + right,
+        1 => left - right,
+        2 => left * right,
+        _ => left % right,
+    }
+}
+
+// A numeric expression and its dtype. Arithmetic keeps to one dtype:
+// mixed numeric dtypes are a `TypeMismatch`. Sometimes nested.
+fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, DataType)> {
     let names = columns(df, is_numeric);
     if names.is_empty() {
         return None;
@@ -326,22 +447,28 @@ fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, bool)> {
     let c = pick(rng, &names).clone();
     let dtype = dtype_of(df, &c);
     let float = is_float(&dtype);
-    let left = col(&c);
-    let right = match rng.random_range(0..3) {
-        0 => return Some((left, float)),
-        1 => lit_for(rng, float),
+    let left = if rng.random_bool(0.2) {
+        same_dtype_expr(rng, df, &dtype, 2)
+    } else {
+        col(&c)
+    };
+    let right = match rng.random_range(0..4) {
+        0 => return Some((left, dtype)),
+        1 => lit_for(rng, &dtype),
+        2 => same_dtype_expr(rng, df, &dtype, 2),
         _ => {
             let same = columns(df, |t| *t == dtype);
             col(pick_name(rng, &same))
         }
     };
-    // `%` is for integers only.
+    // `%` is for integers only; `/` of integers gives a Float64.
     Some(match rng.random_range(0..if float { 4 } else { 5 }) {
-        0 => (left + right, float),
-        1 => (left - right, float),
-        2 => (left * right, float),
-        3 => (left / right, true),
-        _ => (left % right, false),
+        0 => (left + right, dtype),
+        1 => (left - right, dtype),
+        2 => (left * right, dtype),
+        3 if float => (left / right, dtype),
+        3 => (left / right, DataType::Float64),
+        _ => (left % right, dtype),
     })
 }
 
@@ -360,8 +487,8 @@ fn simple_predicate(rng: &mut StdRng, df: &DataFrame) -> Expr {
     for _ in 0..8 {
         match rng.random_range(0..9) {
             0 | 1 => {
-                if let Some((e, float)) = numeric_expr(rng, df) {
-                    let l = lit_for(rng, float);
+                if let Some((e, dtype)) = numeric_expr(rng, df) {
+                    let l = lit_for(rng, &dtype);
                     return comparison(rng, e, l);
                 }
             }
@@ -388,10 +515,16 @@ fn simple_predicate(rng: &mut StdRng, df: &DataFrame) -> Expr {
             }
             4 => {
                 let names = columns(df, |t| *t == DataType::Date32);
-                if !names.is_empty() {
+                let stamps = columns(df, |t| matches!(t, DataType::Timestamp(..)));
+                if !names.is_empty() && (stamps.is_empty() || rng.random_bool(0.5)) {
                     let c = col(pick_name(rng, &names));
                     let d = lit_date(1994, 8, rng.random_range(23..=27));
                     return comparison(rng, c, d);
+                }
+                // Timestamps have no literal: compared with each other.
+                if !stamps.is_empty() {
+                    let (a, b) = (col(pick_name(rng, &stamps)), col(pick_name(rng, &stamps)));
+                    return comparison(rng, a, b);
                 }
             }
             5 => {
@@ -485,7 +618,9 @@ fn agg_options(rng: &mut StdRng) -> AggOptions {
 
 fn random_agg(rng: &mut StdRng, df: &DataFrame, i: usize) -> AggExpr {
     let numeric = columns(df, is_numeric);
-    let ordered = columns(df, |t| is_numeric(t) || *t == DataType::Date32);
+    let ordered = columns(df, |t| {
+        is_numeric(t) || *t == DataType::Date32 || matches!(t, DataType::Timestamp(..))
+    });
     let agg = match rng.random_range(0..5) {
         1 if !numeric.is_empty() => {
             let c = pick(rng, &numeric).clone();
@@ -519,7 +654,20 @@ fn right_frame(rng: &mut StdRng, df: &DataFrame, left_on: &[String]) -> (DataFra
         } else {
             format!("k{i}")
         };
-        cols.push(random_column(rng, &name, &dtype_of(df, key), rows));
+        // Sometimes a number key of another numeric dtype: an outer join
+        // then puts both sides in one type, and a UInt64 value that does
+        // not fit an Int64 fails.
+        let mut dtype = dtype_of(df, key);
+        if is_numeric(&dtype) && rng.random_bool(0.4) {
+            dtype = if dtype == DataType::UInt64 {
+                DataType::Int64
+            } else if dtype.is_signed_integer() && rng.random_bool(0.5) {
+                DataType::UInt64
+            } else {
+                pick(rng, &NUMBERS).clone()
+            };
+        }
+        cols.push(random_column(rng, &name, &dtype, rows));
         right_on.push(name);
     }
     for i in 0..rng.random_range(0..=2) {
@@ -559,7 +707,26 @@ fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Opt
     Some(match kind {
         0 | 1 => Op::Filter(predicate(rng, df)),
         2 => {
-            let mut exprs: Vec<Expr> = some_columns(rng, df, 4).iter().map(|n| col(n)).collect();
+            let names = some_columns(rng, df, 4);
+            let mut exprs: Vec<Expr> = match rng.random_range(0..10) {
+                // Renamed columns: the names passed on in a rotation
+                // (`a AS b, b AS a` for two), or some given new names.
+                0 | 1 if names.len() >= 2 => (0..names.len())
+                    .map(|i| col(&names[i]).alias(&names[(i + 1) % names.len()]))
+                    .collect(),
+                0..=3 => names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        if rng.random_bool(0.5) {
+                            col(n).alias(&format!("r{step}_{i}"))
+                        } else {
+                            col(n)
+                        }
+                    })
+                    .collect(),
+                _ => names.iter().map(|n| col(n)).collect(),
+            };
             if rng.random_bool(0.3) {
                 exprs.push(derived(rng, df, &format!("s{step}")));
             }
@@ -634,7 +801,26 @@ fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Opt
                 options,
             }
         }
-        CONCAT if rows <= 100 => Op::ConcatSelf(predicate(rng, df)),
+        CONCAT if rows <= 100 && rng.random_bool(0.5) => Op::ConcatSelf(predicate(rng, df)),
+        CONCAT if rows <= 100 => {
+            // The chain's columns, shuffled, over other rows.
+            let mut names = columns(df, |_| true);
+            for i in (1..names.len()).rev() {
+                names.swap(i, rng.random_range(0..=i));
+            }
+            let rows = random_rows(rng, 8);
+            let other = names
+                .iter()
+                .map(|n| random_column(rng, n, &dtype_of(df, n), rows))
+                .collect();
+            let other = DataFrame::new(other).unwrap();
+            let filter = rng.random_bool(0.3).then(|| predicate(rng, &other));
+            Op::ConcatOther {
+                other,
+                filter,
+                chain_first: rng.random_bool(0.5),
+            }
+        }
         _ => return None,
     })
 }
@@ -665,7 +851,9 @@ fn random_tail(rng: &mut StdRng) -> [usize; 2] {
 fn data_dependent(err: &RusticFramesError) -> bool {
     matches!(
         err,
-        RusticFramesError::ArithmeticOverflow(_) | RusticFramesError::DivisionByZero
+        RusticFramesError::ArithmeticOverflow(_)
+            | RusticFramesError::DivisionByZero
+            | RusticFramesError::Arrow(arrow::error::ArrowError::CastError(_))
     )
 }
 
@@ -752,12 +940,28 @@ fn random_source(rng: &mut StdRng, df: DataFrame) -> (LazyFrame, DataFrame, Opti
     }
 }
 
+// Each rule alone, by name.
+const RULES: [(&str, OptimizeOptions); 4] = [
+    (
+        "predicate pushdown",
+        OptimizeOptions::none().predicate_pushdown(true),
+    ),
+    ("filter merge", OptimizeOptions::none().filter_merge(true)),
+    ("top-k", OptimizeOptions::none().top_k(true)),
+    (
+        "projection pushdown",
+        OptimizeOptions::none().projection_pushdown(true),
+    ),
+];
+
 #[test]
 fn test_random_plans_match_eager() {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut valid = 0;
     let mut valid_ops = [0usize; KINDS];
     let (mut tails, mut scans, mut value_errors) = (0, 0, 0);
+    // How many valid plans each rule alone rewrites.
+    let mut rewritten = [0usize; RULES.len()];
     for case in 0..PLANS {
         let frame = random_frame(&mut rng);
         let (mut lf, source, _file) = random_source(&mut rng, frame);
@@ -791,6 +995,10 @@ fn test_random_plans_match_eager() {
                 for k in kinds {
                     valid_ops[k] += 1;
                 }
+                let as_built = lf.explain();
+                for (n, (_, rule)) in rewritten.iter_mut().zip(RULES) {
+                    *n += usize::from(lf.explain_optimized_with(rule).unwrap() != as_built);
+                }
             }
         }
     }
@@ -809,6 +1017,11 @@ fn test_random_plans_match_eager() {
         "only {tails} valid plans end in a rewritable shape"
     );
     assert!(scans >= PLANS / 10, "only {scans} valid plans scan Parquet");
+    // Every rule must rewrite many of them: a rule that silently stopped
+    // rewriting would pass every comparison.
+    for (n, (rule, _)) in rewritten.iter().zip(RULES) {
+        assert!(*n >= PLANS / 20, "{rule} rewrites only {n} valid plans");
+    }
     // And enough plans must overflow or divide by zero for the optimized
     // plans' value errors to be compared.
     assert!(
