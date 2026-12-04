@@ -883,10 +883,11 @@ impl GroupedDataFrame {
         self.with_keys(columns)
     }
 
-    // One aggregate with its default name, after the keys.
+    // One aggregate with its default name, after the keys: `agg` of just
+    // `agg`, so a single method fails exactly as `agg(&[one])` does (an
+    // output name clash before the aggregate's own error).
     fn agg_one(&self, agg: AggExpr) -> Result<DataFrame, RusticFramesError> {
-        let name = self.agg_name(&agg.base_name());
-        self.with_keys(vec![self.aggregate(&agg, &name)?])
+        self.agg(&[agg])
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping

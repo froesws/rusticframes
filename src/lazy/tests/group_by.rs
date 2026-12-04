@@ -163,7 +163,6 @@ fn test_sugar_is_agg_of_one() {
 }
 
 #[test]
-#[ignore = "M2: single group-by aggregates failing like agg of one not fixed yet"]
 fn test_single_aggregates_fail_like_agg_of_one() {
     // Keys named like the aggregate's default name and its `_agg` variant,
     // so the output name clashes, over an aggregate that also fails on its
