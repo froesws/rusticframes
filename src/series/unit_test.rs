@@ -2527,7 +2527,6 @@ fn test_sum_float64_chunk_boundaries() {
 }
 
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_float64_nan_propagates_without_skipna() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
     let arrow = crate::AggOptions::new().skipna(false);
@@ -3666,7 +3665,6 @@ fn test_scalar_operand_type_mismatch_and_null_are_errors() {
 // pandas' `skipna=True`: NaN in a float column is skipped like a null by
 // `sum` and `mean`, and does not count for the mean's divisor.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_mean_skip_nan_like_pandas() {
     // pd.Series([1.0, nan, 2.0]).sum() == 3.0, .mean() == 1.5
     let s = Series::from("x", vec![1.0, f64::NAN, 2.0]);
@@ -3695,7 +3693,6 @@ fn test_sum_mean_skip_nan_like_pandas() {
 // pandas: the sum of only NaN (and nulls) is 0.0 (`min_count=0`), the mean
 // is NaN, like an all-null column.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_mean_of_only_nan_like_pandas() {
     for s in [
         Series::from("x", vec![f64::NAN, f64::NAN]),
@@ -3717,7 +3714,6 @@ fn test_sum_mean_of_only_nan_like_pandas() {
 // pd.Series([-0.0, nan]).sum() are both 0.0, not -0.0 (numpy's nansum turns
 // NaN into 0.0 the same way).
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_of_negative_zero_and_nan_is_positive_zero() {
     let zero = 0.0f64.to_bits();
     for vals in [vec![-0.0], vec![-0.0, -0.0], vec![-0.0, f64::NAN]] {
@@ -3731,7 +3727,6 @@ fn test_sum_of_negative_zero_and_nan_is_positive_zero() {
 // that NaN made null, at every length (lanes, words, blocks and the parallel
 // path), with and without nulls, and leave columns without NaN untouched.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_mean_skipna_match_nan_as_null_bitwise() {
     use crate::AggOptions;
     let arrow = AggOptions::new().skipna(false);
@@ -3796,7 +3791,6 @@ fn test_sum_mean_skipna_match_nan_as_null_bitwise() {
 // Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates; nulls are
 // still skipped, and integer columns are unaffected.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_sum_mean_without_skipna_propagate_nan() {
     use crate::AggOptions;
     let arrow = AggOptions::new().skipna(false);

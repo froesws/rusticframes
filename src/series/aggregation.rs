@@ -1,6 +1,8 @@
 //! # Aggregation and statistical operations on `Series`.
 //!
-//! All functions ignore null values. Standard deviation and variance use
+//! All functions ignore null values, and `sum` and `mean` also skip NaN, like
+//! pandas' default `skipna=True` ([`AggOptions`] lets NaN propagate
+//! instead, as in Arrow). Standard deviation and variance use
 //! the **sample** formula (n-1 denominator), computed in two passes (mean,
 //! then squared deviations) like pandas.
 //!
@@ -30,7 +32,21 @@ use arrow::datatypes::{
 /// skipped like nulls.
 ///
 /// Build it with [`AggOptions::new`] (or `default()`) and one method per
-/// field.
+/// field; the methods are `const`, so options can be constants.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{AggOptions, Series};
+///
+/// const ARROW: AggOptions = AggOptions::new().skipna(false);
+/// assert!(!ARROW.skipna);
+/// assert_eq!(AggOptions::new(), AggOptions::default());
+///
+/// let s = Series::from("x", vec![1.0, f64::NAN, 2.0]);
+/// assert_eq!(s.mean().unwrap(), 1.5);
+/// assert!(s.mean_with(ARROW).unwrap().is_nan());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct AggOptions {
@@ -53,45 +69,20 @@ impl AggOptions {
     /// The default options (pandas' behaviour); the same as
     /// [`AggOptions::default`].
     #[must_use]
-    pub fn new() -> Self {
-        todo!("followups: AggOptions::new")
+    pub const fn new() -> Self {
+        AggOptions { skipna: true }
     }
 
     /// Sets [`AggOptions::skipna`]: skip NaN values (`true`, the default)
     /// or let them propagate (`false`, Arrow's behaviour).
     #[must_use]
-    pub fn skipna(self, skipna: bool) -> Self {
-        todo!("followups: AggOptions::skipna({self:?}, {skipna})")
+    pub const fn skipna(mut self, skipna: bool) -> Self {
+        self.skipna = skipna;
+        self
     }
 }
 
 impl Series {
-    /// Like [`Series::sum`], with [`AggOptions`]: with `skipna: false`, NaN
-    /// propagates, as in Arrow.
-    ///
-    /// # Errors
-    ///
-    /// As [`Series::sum`].
-    pub fn sum_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
-        todo!(
-            "followups: Series::sum_with({options:?}) for '{}'",
-            self.name()
-        )
-    }
-
-    /// Like [`Series::mean`], with [`AggOptions`]: with `skipna: false`, NaN
-    /// propagates, as in Arrow.
-    ///
-    /// # Errors
-    ///
-    /// As [`Series::mean`].
-    pub fn mean_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
-        todo!(
-            "followups: Series::mean_with({options:?}) for '{}'",
-            self.name()
-        )
-    }
-
     /// Sum of all non-null values, exact and typed.
     ///
     /// Signed integer columns (`Int8` to `Int64`) give
@@ -103,8 +94,11 @@ impl Series {
     /// rounded to `f32` once at the end) and `Float64` gives
     /// [`ScalarValue::Float64`].
     ///
-    /// An empty or all-null column sums to zero of the result type (pandas
-    /// `min_count=0`).
+    /// NaN values in float columns are skipped like nulls, as in pandas, so
+    /// an empty column, or one with only nulls and NaN, sums to zero of the
+    /// result type (pandas `min_count=0`). A float sum starts from `+0.0`,
+    /// so a column of `-0.0` values sums to `+0.0`, as in pandas. Use
+    /// [`Series::sum_with`] to let NaN propagate instead.
     ///
     /// # Errors
     ///
@@ -137,6 +131,31 @@ impl Series {
     /// assert!(over.sum().is_err());
     /// ```
     pub fn sum(&self) -> Result<ScalarValue, RusticFramesError> {
+        self.sum_with(AggOptions::new())
+    }
+
+    /// Like [`Series::sum`], with [`AggOptions`].
+    ///
+    /// `sum()` is `sum_with(AggOptions::default())`. With `skipna: false`
+    /// NaN propagates, as in Arrow: a float column holding a NaN (outside
+    /// the nulls) sums to NaN. Integer columns have no NaN, so the option
+    /// changes nothing for them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::sum`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![1.5f64, f64::NAN, 2.0]);
+    /// assert_eq!(s.sum().unwrap(), ScalarValue::Float64(3.5));
+    /// let arrow = s.sum_with(AggOptions::new().skipna(false)).unwrap();
+    /// assert!(matches!(arrow, ScalarValue::Float64(v) if v.is_nan()));
+    /// ```
+    pub fn sum_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
         let level = simd_level();
         macro_rules! signed {
             ($t:ty) => {
@@ -161,14 +180,38 @@ impl Series {
             DataType::UInt16 => unsigned!(UInt16Type),
             DataType::UInt32 => unsigned!(UInt32Type),
             DataType::UInt64 => unsigned!(UInt64Type),
-            DataType::Float32 => Ok(ScalarValue::Float32(agg::sum_float(
+            // Accumulated in f64; a Float32 total is rounded to f32 once.
+            DataType::Float32 => Ok(ScalarValue::Float32(
+                self.float_sum(options.skipna)?.0 as f32,
+            )),
+            DataType::Float64 => Ok(ScalarValue::Float64(self.float_sum(options.skipna)?.0)),
+            _ => Err(RusticFramesError::OperationNotSupported(format!(
+                "sum() not supported for {:?}",
+                self.dtype()
+            ))),
+        }
+    }
+
+    // The `f64` sum of a float column and the number of valid NaN values it
+    // skipped (with `skipna`; none are skipped otherwise, and NaN
+    // propagates). Errors for any other dtype.
+    fn float_sum(&self, skipna: bool) -> Result<(f64, usize), RusticFramesError> {
+        let level = simd_level();
+        match (self.dtype(), skipna) {
+            (DataType::Float32, true) => Ok(agg::sum_float_skipnan(
                 level,
                 self.primitive::<Float32Type>()?,
-            ) as f32)),
-            DataType::Float64 => Ok(ScalarValue::Float64(agg::sum_float(
+            )),
+            (DataType::Float64, true) => Ok(agg::sum_float_skipnan(
                 level,
                 self.primitive::<Float64Type>()?,
-            ))),
+            )),
+            (DataType::Float32, false) => {
+                Ok((agg::sum_float(level, self.primitive::<Float32Type>()?), 0))
+            }
+            (DataType::Float64, false) => {
+                Ok((agg::sum_float(level, self.primitive::<Float64Type>()?), 0))
+            }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "sum() not supported for {:?}",
                 self.dtype()
@@ -208,8 +251,10 @@ impl Series {
         }
     }
 
-    /// Arithmetic mean of all non-null values. Returns `f64::NAN` if the
-    /// `Series` is empty or all values are null (mean of empty set is undefined).
+    /// Arithmetic mean of all non-null values. NaN values in float columns
+    /// are skipped like nulls, as in pandas. Returns `f64::NAN` if the
+    /// `Series` is empty or holds only nulls and NaN (mean of empty set is
+    /// undefined). Use [`Series::mean_with`] to let NaN propagate instead.
     ///
     /// Supports every integer width, `Float32` and `Float64` columns. Always
     /// returns `f64`, like pandas.
@@ -221,8 +266,35 @@ impl Series {
     ///
     /// let s = Series::from("x", vec![2.0, 4.0, 6.0]);
     /// assert_eq!(s.mean().unwrap(), 4.0);
+    ///
+    /// // NaN is skipped, like pandas' skipna=True.
+    /// let s = Series::from("x", vec![2.0, f64::NAN, 6.0]);
+    /// assert_eq!(s.mean().unwrap(), 4.0);
     /// ```
     pub fn mean(&self) -> Result<f64, RusticFramesError> {
+        self.mean_with(AggOptions::new())
+    }
+
+    /// Like [`Series::mean`], with [`AggOptions`].
+    ///
+    /// `mean()` is `mean_with(AggOptions::default())`. With `skipna: false`
+    /// NaN propagates, as in Arrow: the mean of a float column holding a NaN
+    /// (outside the nulls) is NaN.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::mean`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, Series};
+    ///
+    /// let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(2.0)]);
+    /// assert_eq!(s.mean().unwrap(), 1.5);
+    /// assert!(s.mean_with(AggOptions::new().skipna(false)).unwrap().is_nan());
+    /// ```
+    pub fn mean_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
         match self.dtype() {
             DataType::Int8
             | DataType::Int16
@@ -231,21 +303,24 @@ impl Series {
             | DataType::UInt8
             | DataType::UInt16
             | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64 => {
-                let sum = self.sum_f64()?;
-                let count = self.count_non_null();
-                if count == 0 {
-                    Ok(f64::NAN)
-                } else {
-                    Ok(sum / count as f64)
-                }
+            | DataType::UInt64 => Ok(Self::mean_of(self.sum_f64()?, self.count_non_null())),
+            DataType::Float32 | DataType::Float64 => {
+                let (sum, skipped) = self.float_sum(options.skipna)?;
+                Ok(Self::mean_of(sum, self.count_non_null() - skipped))
             }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "mean() not supported for {:?}",
                 self.dtype()
             ))),
+        }
+    }
+
+    // `sum / count`, NaN when nothing was counted.
+    fn mean_of(sum: f64, count: usize) -> f64 {
+        if count == 0 {
+            f64::NAN
+        } else {
+            sum / count as f64
         }
     }
 

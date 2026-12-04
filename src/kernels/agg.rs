@@ -130,6 +130,34 @@ fn float_sum_masked<T: Elem>(v: &[T], valid: &[u64]) -> f64 {
     reduce_f64(acc)
 }
 
+// Like `float_sum`, but a NaN adds `0.0` (like an invalid row in
+// `float_sum_masked`) and is counted instead. Without NaN this is exactly
+// `float_sum`.
+#[inline(always)]
+fn float_sum_skipnan<T: Elem>(v: &[T]) -> (f64, usize) {
+    let mut acc = [0.0f64; LANES];
+    let mut nan = [0u64; LANES];
+    for_each_lane(v, |j, x| {
+        let skip = x.is_nan();
+        acc[j] += if skip { 0.0 } else { x.to_f64() };
+        nan[j] += u64::from(skip);
+    });
+    (reduce_f64(acc), nan.iter().sum::<u64>() as usize)
+}
+
+// `float_sum_skipnan` over the valid rows: a NaN counts only when valid.
+#[inline(always)]
+fn float_sum_skipnan_masked<T: Elem>(v: &[T], valid: &[u64]) -> (f64, usize) {
+    let mut acc = [0.0f64; LANES];
+    let mut nan = [0u64; LANES];
+    for_each_lane_masked(v, valid, |j, x, keep| {
+        let is_nan = x.is_nan();
+        acc[j] += if keep && !is_nan { x.to_f64() } else { 0.0 };
+        nan[j] += u64::from(keep && is_nan);
+    });
+    (reduce_f64(acc), nan.iter().sum::<u64>() as usize)
+}
+
 // Exact for every integer type up to 32 bits: a block holds at most 2^14
 // rows, so i64 lanes cannot overflow (2^14 * 2^32 = 2^46).
 #[inline(always)]
@@ -308,6 +336,8 @@ pub(crate) trait Kernels: Elem {
 pub(crate) trait FloatSum: Kernels {
     fn sum(level: SimdLevel, v: &[Self]) -> f64;
     fn sum_masked(level: SimdLevel, v: &[Self], valid: &[u64]) -> f64;
+    fn sum_skipnan(level: SimdLevel, v: &[Self]) -> (f64, usize);
+    fn sum_skipnan_masked(level: SimdLevel, v: &[Self], valid: &[u64]) -> (f64, usize);
 }
 
 /// Exact integer sum kernels.
@@ -366,6 +396,14 @@ macro_rules! float_sum_for {
             }
             fn sum_masked(level: SimdLevel, v: &[$t], valid: &[u64]) -> f64 {
                 multiversion!(fn k(v: &[$t], valid: &[u64]) -> f64 = float_sum_masked::<$t>;);
+                k(level, v, valid)
+            }
+            fn sum_skipnan(level: SimdLevel, v: &[$t]) -> (f64, usize) {
+                multiversion!(fn k(v: &[$t]) -> (f64, usize) = float_sum_skipnan::<$t>;);
+                k(level, v)
+            }
+            fn sum_skipnan_masked(level: SimdLevel, v: &[$t], valid: &[u64]) -> (f64, usize) {
+                multiversion!(fn k(v: &[$t], valid: &[u64]) -> (f64, usize) = float_sum_skipnan_masked::<$t>;);
                 k(level, v, valid)
             }
         }
@@ -436,6 +474,42 @@ where
     )
     .into_iter()
     .fold(0.0, |a, b| a + b)
+}
+
+/// Sum of the valid, non-NaN values of a float column, in `f64`, and the
+/// number of valid NaN values skipped.
+///
+/// Each block is summed as in [`sum_float`] first: NaN propagates through
+/// addition, so a block whose sum is not NaN holds no NaN and its sum is
+/// kept. Only a block whose sum is NaN is summed again, skipping NaN rows
+/// in place (each adds `0.0` to its lane, like an invalid row), so the
+/// result is bit-identical to the same column with every NaN made null.
+pub(crate) fn sum_float_skipnan<T>(level: SimdLevel, arr: &PrimitiveArray<T>) -> (f64, usize)
+where
+    T: ArrowPrimitiveType,
+    T::Native: FloatSum,
+{
+    per_block(
+        arr,
+        |v| {
+            let s = T::Native::sum(level, v);
+            if s.is_nan() {
+                T::Native::sum_skipnan(level, v)
+            } else {
+                (s, 0)
+            }
+        },
+        |v, w| {
+            let s = T::Native::sum_masked(level, v, w);
+            if s.is_nan() {
+                T::Native::sum_skipnan_masked(level, v, w)
+            } else {
+                (s, 0)
+            }
+        },
+    )
+    .into_iter()
+    .fold((0.0, 0), |(a, n), (b, m)| (a + b, n + m))
 }
 
 /// Exact sum of the valid values of an integer column.

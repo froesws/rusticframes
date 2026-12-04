@@ -113,7 +113,6 @@ fn new_equals_default() {
 }
 
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn agg_options_builder_sets_skipna() {
     for skipna in BOOLS {
         assert_eq!(AggOptions::default().skipna(skipna).skipna, skipna);

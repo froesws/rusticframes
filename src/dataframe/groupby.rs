@@ -30,9 +30,11 @@
 //! (a group total outside that type is an
 //! [`ArithmeticOverflow`](RusticFramesError::ArithmeticOverflow) error where
 //! pandas wraps), `Float32` to `Float32` and `Float64` to `Float64`; groups
-//! without a valid value sum to 0. `mean` returns a `Float64` column. `min`
-//! and `max` keep the aggregated column's data type and return null for
-//! groups without a valid value.
+//! without a valid value sum to 0. `mean` returns a `Float64` column. `sum`
+//! and `mean` skip NaN values like nulls, as pandas does, unless
+//! [`AggOptions::skipna`] is `false`. `min` and `max` keep the aggregated
+//! column's data type, skip NaN, and return null for groups without a valid
+//! value.
 
 use super::keys::{Groups, combine_ids, dense_ids};
 use crate::utils::ToF64;
@@ -41,8 +43,14 @@ use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 // Per-group sums of the valid values of a float column, accumulated in f64 in
-// row order.
-fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
+// row order. With `skipna`, NaN values are skipped like nulls; otherwise they
+// propagate.
+//
+// The first pass adds every valid value. NaN propagates through addition, so
+// a group whose sum is not NaN holds no NaN, and when no group sum is NaN
+// that pass is the answer: data without NaN costs one check per group.
+// Otherwise, with `skipna`, `group_sums_skipnan` sums again.
+fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>, skipna: bool) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
     T::Native: ToF64 + Copy,
@@ -50,7 +58,38 @@ where
     let values = arr.values();
     let mut sums = vec![0.0f64; groups.len()];
     groups.for_each_valid(arr, |g, row| sums[g] += values[row].to_f64());
+    if skipna && has_nan(&sums) {
+        return group_sums_skipnan(groups, arr).0;
+    }
     sums
+}
+
+// Whether any of `sums` is NaN. A fold without early exit, so it compiles
+// to vector compares: the check costs little even with a million groups.
+fn has_nan(sums: &[f64]) -> bool {
+    sums.iter().fold(false, |any, s| any | s.is_nan())
+}
+
+// Per-group sums and counts of the valid, non-NaN values. Every other value
+// is added in the same order as in `group_sums`, and skipping a value is the
+// same as adding `+0.0` to a sum that starts at `+0.0` (so is never `-0.0`):
+// the sums are bit-identical to those of the column with every NaN made null.
+fn group_sums_skipnan<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> (Vec<f64>, Vec<usize>)
+where
+    T: ArrowPrimitiveType,
+    T::Native: ToF64 + Copy,
+{
+    let values = arr.values();
+    let mut sums = vec![0.0f64; groups.len()];
+    let mut counts = vec![0usize; groups.len()];
+    groups.for_each_valid(arr, |g, row| {
+        let v = values[row].to_f64();
+        if !v.is_nan() {
+            sums[g] += v;
+            counts[g] += 1;
+        }
+    });
+    (sums, counts)
 }
 
 // Exact per-group sums of the valid values of an integer column. `None`
@@ -88,8 +127,10 @@ where
     sums.into_iter().map(|s| W::try_from(s).ok()).collect()
 }
 
-// Per-group means of the valid values; NaN for a group without any.
-fn group_means<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
+// Per-group means of the valid values; NaN for a group without any. With
+// `skipna`, NaN values are skipped like nulls (not counted either), checked
+// as in `group_sums`; otherwise they propagate.
+fn group_means<T>(groups: &Groups, arr: &PrimitiveArray<T>, skipna: bool) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
     T::Native: ToF64 + Copy,
@@ -101,6 +142,9 @@ where
         sums[g] += values[row].to_f64();
         counts[g] += 1;
     });
+    if skipna && has_nan(&sums) {
+        (sums, counts) = group_sums_skipnan(groups, arr);
+    }
     sums.iter()
         .zip(&counts)
         .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
@@ -524,7 +568,7 @@ impl GroupedDataFrame {
     // integers and exact `UInt64` for unsigned ones (an error when a group
     // total does not fit), `Float32` for `Float32` and `Float64` for
     // `Float64`. Groups without a valid value sum to zero.
-    fn agg_sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+    fn agg_sum(&self, column_name: &str, skipna: bool) -> Result<DataFrame, RusticFramesError> {
         use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
         let name = self.agg_name(&format!("{}{}", column_name, AggKind::Sum.suffix()));
@@ -553,14 +597,14 @@ impl GroupedDataFrame {
             DataType::UInt64 => exact!(UInt64Type, u64),
             DataType::Float32 => {
                 let arr = agg_col.downcast::<PrimitiveArray<Float32Type>>()?;
-                let sums = group_sums(&self.groups, arr);
+                let sums = group_sums(&self.groups, arr, skipna);
                 // Accumulated in f64, rounded to f32 once per group.
                 let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
                 Series::from(name.as_str(), sums)
             }
             DataType::Float64 => {
                 let arr = agg_col.downcast::<PrimitiveArray<Float64Type>>()?;
-                Series::from(name.as_str(), group_sums(&self.groups, arr))
+                Series::from(name.as_str(), group_sums(&self.groups, arr, skipna))
             }
             other => {
                 return Err(RusticFramesError::OperationNotSupported(format!(
@@ -574,7 +618,13 @@ impl GroupedDataFrame {
 
     // Computes a numeric aggregation over each group and assembles the
     // result DataFrame with the typed key column.
-    fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
+    // `skipna` applies to `Sum` and `Mean`; `Min` and `Max` always skip NaN.
+    fn agg_series(
+        &self,
+        column_name: &str,
+        kind: AggKind,
+        skipna: bool,
+    ) -> Result<DataFrame, RusticFramesError> {
         use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
         macro_rules! apply {
@@ -583,42 +633,52 @@ impl GroupedDataFrame {
                     DataType::Int8 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Int8Type>>()?,
+                        skipna,
                     ),
                     DataType::Int16 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Int16Type>>()?,
+                        skipna,
                     ),
                     DataType::Int32 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Int32Type>>()?,
+                        skipna,
                     ),
                     DataType::Int64 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Int64Type>>()?,
+                        skipna,
                     ),
                     DataType::UInt8 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<UInt8Type>>()?,
+                        skipna,
                     ),
                     DataType::UInt16 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<UInt16Type>>()?,
+                        skipna,
                     ),
                     DataType::UInt32 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<UInt32Type>>()?,
+                        skipna,
                     ),
                     DataType::UInt64 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<UInt64Type>>()?,
+                        skipna,
                     ),
                     DataType::Float32 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Float32Type>>()?,
+                        skipna,
                     ),
                     DataType::Float64 => $f(
                         &self.groups,
                         agg_col.downcast::<PrimitiveArray<Float64Type>>()?,
+                        skipna,
                     ),
                     _ => {
                         return Err(RusticFramesError::OperationNotSupported(format!(
@@ -631,7 +691,7 @@ impl GroupedDataFrame {
             };
         }
         let out = match kind {
-            AggKind::Sum => return self.agg_sum(column_name),
+            AggKind::Sum => return self.agg_sum(column_name, skipna),
             AggKind::Mean => apply!(group_means),
             AggKind::Min | AggKind::Max => {
                 return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
@@ -667,8 +727,9 @@ impl GroupedDataFrame {
     /// Supports every integer width, `Float32` and `Float64` columns. The
     /// result column is `Int64` for signed integers and `UInt64` for unsigned
     /// ones, summed exactly (no rounding through `f64`), `Float32` for
-    /// `Float32` and `Float64` for `Float64`. Groups with no valid value sum
-    /// to 0.
+    /// `Float32` and `Float64` for `Float64`. NaN values are skipped like
+    /// nulls, as in pandas, so a group with only nulls and NaN sums to 0;
+    /// [`GroupedDataFrame::sum_with`] lets NaN propagate instead.
     ///
     /// # Errors
     ///
@@ -690,27 +751,49 @@ impl GroupedDataFrame {
     /// assert_eq!(result.select("val_sum").unwrap().dtype(), &arrow::datatypes::DataType::Int64);
     /// ```
     pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Sum)
+        self.sum_with(column_name, AggOptions::new())
     }
 
-    /// Like [`GroupedDataFrame::sum`], with [`AggOptions`]: with `skipna:
-    /// false`, NaN propagates, as in Arrow.
+    /// Like [`GroupedDataFrame::sum`], with [`AggOptions`].
+    ///
+    /// `sum(c)` is `sum_with(c, AggOptions::default())`. With `skipna:
+    /// false` NaN propagates, as in Arrow: a group holding a NaN (outside
+    /// the nulls) of a float column sums to NaN. Integer columns have no
+    /// NaN, so the option changes nothing for them.
     ///
     /// # Errors
     ///
     /// As [`GroupedDataFrame::sum`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![1.5, f64::NAN, 2.0]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// // pandas: NaN is skipped.
+    /// assert_eq!(grouped.sum("val").unwrap().row(0).unwrap(), ["a", "1.5"]);
+    /// // Arrow: NaN propagates.
+    /// let arrow = grouped.sum_with("val", AggOptions::new().skipna(false)).unwrap();
+    /// assert_eq!(arrow.row(0).unwrap(), ["a", "NaN"]);
+    /// ```
     pub fn sum_with(
         &self,
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        todo!("followups: GroupedDataFrame::sum_with({column_name}, {options:?}) for {self:?}")
+        self.agg_series(column_name, AggKind::Sum, options.skipna)
     }
 
     /// Computes the arithmetic mean of a numeric column for each group.
     ///
     /// Supports every integer width, `Float32` and `Float64` columns.
-    /// The result column is always `Float64`.
+    /// The result column is always `Float64`. NaN values are skipped like
+    /// nulls, as in pandas, so a group with only nulls and NaN has a NaN
+    /// mean; [`GroupedDataFrame::mean_with`] lets NaN propagate instead.
     ///
     /// # Examples
     ///
@@ -726,21 +809,38 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn mean(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Mean)
+        self.mean_with(column_name, AggOptions::new())
     }
 
-    /// Like [`GroupedDataFrame::mean`], with [`AggOptions`]: with `skipna:
-    /// false`, NaN propagates, as in Arrow.
+    /// Like [`GroupedDataFrame::mean`], with [`AggOptions`].
+    ///
+    /// `mean(c)` is `mean_with(c, AggOptions::default())`. With `skipna:
+    /// false` NaN propagates, as in Arrow: the mean of a group holding a NaN
+    /// (outside the nulls) is NaN.
     ///
     /// # Errors
     ///
     /// As [`GroupedDataFrame::mean`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "a"]);
+    /// let val = Series::from("val", vec![1.0, f64::NAN, 2.0]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// assert_eq!(grouped.mean("val").unwrap().row(0).unwrap(), ["a", "1.5"]);
+    /// let arrow = grouped.mean_with("val", AggOptions::new().skipna(false)).unwrap();
+    /// assert_eq!(arrow.row(0).unwrap(), ["a", "NaN"]);
+    /// ```
     pub fn mean_with(
         &self,
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        todo!("followups: GroupedDataFrame::mean_with({column_name}, {options:?}) for {self:?}")
+        self.agg_series(column_name, AggKind::Mean, options.skipna)
     }
 
     /// Computes the minimum value of a numeric or date column for each group.
@@ -762,7 +862,7 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn min(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Min)
+        self.agg_series(column_name, AggKind::Min, true)
     }
 
     /// Computes the maximum value of a numeric or date column for each group.
@@ -784,6 +884,6 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Max)
+        self.agg_series(column_name, AggKind::Max, true)
     }
 }

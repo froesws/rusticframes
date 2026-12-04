@@ -105,7 +105,6 @@ fn test_null_values_in_the_aggregated_column() {
 // only NaN sums to 0 and has a NaN mean, and the sum starts from +0.0 (a
 // group of -0.0 values sums to 0.0, not -0.0).
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_nan_values_are_skipped_in_sum_and_mean() {
     use arrow::array::Float64Array;
     // pandas: sum [1.0, 0.0, 0.0, 0.0], mean [1.0, nan, 0.0, 0.0]
@@ -157,7 +156,6 @@ fn test_nan_values_are_skipped_in_sum_and_mean() {
 // Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates into the
 // sum and mean of its group; nulls are still skipped.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_nan_values_propagate_into_sum_and_mean_without_skipna() {
     use crate::AggOptions;
     let arrow = AggOptions::new().skipna(false);
@@ -199,7 +197,6 @@ fn test_nan_values_propagate_into_sum_and_mean_without_skipna() {
 // Skipping NaN gives, bit for bit, the sums and means of the same column
 // with every NaN made null, and leaves a column without NaN untouched.
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_group_sum_mean_skipna_match_nan_as_null_bitwise() {
     use crate::AggOptions;
     use arrow::array::Float64Array;
@@ -1189,7 +1186,6 @@ fn test_groupby_int_sum_overflow_is_an_error_not_a_wrap() {
 }
 
 #[test]
-#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_groupby_float_sums_keep_their_float_type() {
     use arrow::array::{Float32Array, Float64Array};
     // pandas: float32 groupby sums stay float32 ([2**24, 1, 1] -> 16777218).
