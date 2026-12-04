@@ -2,6 +2,10 @@
 //!
 //! With the `rayon` feature enabled, sorting key sets longer than
 //! `PAR_MIN_LEN` (65 536 elements) uses a parallel sort.
+//!
+//! By default missing values (null, and NaN in float columns) sort last in
+//! both directions, like pandas; [`SortOptions`] moves them first and can
+//! sort NaN as a number above `+inf` instead.
 
 use crate::Series;
 use crate::{DataFrame, RusticFramesError};
@@ -11,13 +15,14 @@ use std::cmp::Ordering;
 
 // A value that can be a sort key. Integers, dates, strings and booleans
 // compare with `Ord`; floats compare numerically, so `-0.0` equals `0.0`
-// (they tie and keep row order). NaN is a missing value, like null (see
-// `key_at`).
+// (they tie and keep row order) and NaN is above `+inf`. With
+// `SortOptions::nan_is_null` NaN is a missing value, like null, and never
+// reaches `cmp_key` (see `key_at`).
 trait SortKey: Copy + Send + Sync {
     fn cmp_key(&self, other: &Self) -> Ordering;
-    // Missing values are sorted like nulls: last, in both directions.
+    // NaN, for floats.
     #[inline]
-    fn is_missing(&self) -> bool {
+    fn is_nan_key(&self) -> bool {
         false
     }
 }
@@ -39,16 +44,15 @@ macro_rules! float_sort_key {
         $(impl SortKey for $t {
             #[inline]
             fn cmp_key(&self, other: &Self) -> Ordering {
-                // `==` makes the two zeros equal; `total_cmp` orders the
-                // rest (NaN never gets here: it is missing).
-                if self == other {
-                    Ordering::Equal
-                } else {
-                    self.total_cmp(other)
+                // Numeric order (so `-0.0 == 0.0`), with every NaN equal to
+                // the others and above `+inf`.
+                match (self.is_nan(), other.is_nan()) {
+                    (false, false) => self.partial_cmp(other).unwrap_or(Ordering::Equal),
+                    (a, b) => a.cmp(&b),
                 }
             }
             #[inline]
-            fn is_missing(&self) -> bool {
+            fn is_nan_key(&self) -> bool {
                 self.is_nan()
             }
         })*
@@ -56,33 +60,40 @@ macro_rules! float_sort_key {
 }
 float_sort_key!(f32, f64);
 
-// Missing values sort last in both directions (pandas `na_position="last"`);
-// `cmp` orders the present values.
+// Missing values sort last (or first) in both directions, whatever the
+// direction of `cmp`, which orders the present values.
 #[inline]
-fn nulls_last<K>(a: &Option<K>, b: &Option<K>, cmp: impl Fn(&K, &K) -> Ordering) -> Ordering {
+fn missing_cmp<K>(
+    a: &Option<K>,
+    b: &Option<K>,
+    nulls_last: bool,
+    cmp: impl Fn(&K, &K) -> Ordering,
+) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) if nulls_last => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) if nulls_last => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
         (Some(x), Some(y)) => cmp(x, y),
     }
 }
 
-// Descending order of present values (missing ones stay last via
-// `nulls_last`).
+// Descending order of present values (missing ones stay put via
+// `missing_cmp`).
 #[inline]
 fn cmp_desc<K: SortKey>(a: &K, b: &K) -> Ordering {
     b.cmp_key(a)
 }
 
 #[inline]
-fn key_at<A: ArrayAccessor>(arr: A, i: usize) -> Option<A::Item>
+fn key_at<A: ArrayAccessor>(arr: A, i: usize, nan_is_null: bool) -> Option<A::Item>
 where
     A::Item: SortKey,
 {
     arr.is_valid(i)
         .then(|| arr.value(i))
-        .filter(|v| !v.is_missing())
+        .filter(|v| !(nan_is_null && v.is_nan_key()))
 }
 
 // Something done with a typed sortable array. `with_sort_keys` downcasts a
@@ -143,8 +154,8 @@ fn par_sort_by<T: Send>(items: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync
 
 // The result of sorting one column: the row order, and optionally a rank per
 // row (`ranks[row]`). Ranks count the distinct present keys below the row's
-// key, starting at 1, so equal keys share a rank; missing values get the
-// rank above all of them. Ranks compare exactly like the keys in the
+// key, starting at 1, so equal keys share a rank; missing values get rank 0
+// (first) or the rank above all of them (last). Ranks compare exactly like the keys in the
 // requested direction.
 struct Sorted {
     order: Vec<usize>,
@@ -159,6 +170,7 @@ fn sort_keyed_by<K: Send + Sync>(
     mut keyed: Vec<(Option<K>, usize)>,
     cmp: impl Fn(&Option<K>, &Option<K>) -> Ordering + Sync,
     want_ranks: bool,
+    nulls_last: bool,
 ) -> Sorted {
     par_sort_by(&mut keyed, |a, b| cmp(&a.0, &b.0).then(a.1.cmp(&b.1)));
     let mut ranks = Vec::new();
@@ -173,12 +185,14 @@ fn sort_keyed_by<K: Send + Sync>(
                 ranks[*row] = rank;
             }
         }
-        // Missing values are last: one rank above every present key. There
-        // are at most `n - 1` present ranks when any value is missing, so
-        // this still fits the bits `order_by_ranks` reserves.
-        for (key, row) in &keyed {
-            if key.is_none() {
-                ranks[*row] = rank + 1;
+        // Missing values rank 0 (first), or one above every present key
+        // (last). There are at most `n - 1` present ranks when any value is
+        // missing, so this still fits the bits `order_by_ranks` reserves.
+        if nulls_last {
+            for (key, row) in &keyed {
+                if key.is_none() {
+                    ranks[*row] = rank + 1;
+                }
             }
         }
     }
@@ -188,10 +202,11 @@ fn sort_keyed_by<K: Send + Sync>(
     }
 }
 
-// Sorts one column, missing values last, with row order breaking ties.
+// Sorts one column, with row order breaking ties.
 struct SortColumn {
     ascending: bool,
     ranks: bool,
+    options: SortOptions,
 }
 
 impl SortKeyVisitor<'_> for SortColumn {
@@ -201,17 +216,40 @@ impl SortKeyVisitor<'_> for SortColumn {
         A: ArrayAccessor + Copy,
         A::Item: SortKey,
     {
-        let keyed: Vec<_> = (0..arr.len()).map(|i| (key_at(arr, i), i)).collect();
+        let SortOptions {
+            nulls_last,
+            nan_is_null,
+        } = self.options;
+        let keyed: Vec<_> = (0..arr.len())
+            .map(|i| (key_at(arr, i, nan_is_null), i))
+            .collect();
         if self.ascending {
-            sort_keyed_by(keyed, |a, b| nulls_last(a, b, A::Item::cmp_key), self.ranks)
+            let cmp = |a: &Option<A::Item>, b: &Option<A::Item>| {
+                missing_cmp(a, b, nulls_last, A::Item::cmp_key)
+            };
+            sort_keyed_by(keyed, cmp, self.ranks, nulls_last)
         } else {
-            sort_keyed_by(keyed, |a, b| nulls_last(a, b, cmp_desc), self.ranks)
+            let cmp =
+                |a: &Option<A::Item>, b: &Option<A::Item>| missing_cmp(a, b, nulls_last, cmp_desc);
+            sort_keyed_by(keyed, cmp, self.ranks, nulls_last)
         }
     }
 }
 
-fn sort_column(col: &Series, ascending: bool, ranks: bool) -> Result<Sorted, RusticFramesError> {
-    with_sort_keys(col, SortColumn { ascending, ranks })
+fn sort_column(
+    col: &Series,
+    ascending: bool,
+    ranks: bool,
+    options: SortOptions,
+) -> Result<Sorted, RusticFramesError> {
+    with_sort_keys(
+        col,
+        SortColumn {
+            ascending,
+            ranks,
+            options,
+        },
+    )
 }
 
 // Compares two rows of one column in the `sort_by` order, without
@@ -221,6 +259,7 @@ type RowCmp<'a> = Box<dyn Fn(usize, usize) -> Ordering + Sync + 'a>;
 
 struct RowCmpVisitor {
     ascending: bool,
+    options: SortOptions,
 }
 
 impl<'a> SortKeyVisitor<'a> for RowCmpVisitor {
@@ -230,16 +269,30 @@ impl<'a> SortKeyVisitor<'a> for RowCmpVisitor {
         A: ArrayAccessor + Copy + 'a,
         A::Item: SortKey,
     {
+        let SortOptions {
+            nulls_last,
+            nan_is_null,
+        } = self.options;
         if self.ascending {
-            Box::new(move |a, b| nulls_last(&key_at(arr, a), &key_at(arr, b), A::Item::cmp_key))
+            Box::new(move |a, b| {
+                let (a, b) = (key_at(arr, a, nan_is_null), key_at(arr, b, nan_is_null));
+                missing_cmp(&a, &b, nulls_last, A::Item::cmp_key)
+            })
         } else {
-            Box::new(move |a, b| nulls_last(&key_at(arr, a), &key_at(arr, b), cmp_desc))
+            Box::new(move |a, b| {
+                let (a, b) = (key_at(arr, a, nan_is_null), key_at(arr, b, nan_is_null));
+                missing_cmp(&a, &b, nulls_last, cmp_desc)
+            })
         }
     }
 }
 
-fn row_cmp(col: &Series, ascending: bool) -> Result<RowCmp<'_>, RusticFramesError> {
-    with_sort_keys(col, RowCmpVisitor { ascending })
+fn row_cmp(
+    col: &Series,
+    ascending: bool,
+    options: SortOptions,
+) -> Result<RowCmp<'_>, RusticFramesError> {
+    with_sort_keys(col, RowCmpVisitor { ascending, options })
 }
 
 // Row order for several rank columns, compared lexicographically with the
@@ -318,24 +371,38 @@ impl Default for SortOptions {
 
 impl DataFrame {
     /// Like [`DataFrame::sort_by_columns`], with [`SortOptions`].
+    ///
+    /// `sort_by_columns(by)` is `sort_by_columns_with(by,
+    /// SortOptions::default())`. `nulls_last: false` puts missing values
+    /// first in both directions; `nan_is_null: false` sorts NaN as a number
+    /// above `+inf` (last ascending, first descending) and leaves only nulls
+    /// to `nulls_last`. `-0.0` equals `0.0` in every mode, and rows equal on
+    /// every key keep their original order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, SortOptions};
+    ///
+    /// let x = Series::from("x", vec![Some(2.0f64), None, Some(f64::NAN), Some(1.0)]);
+    /// let df = DataFrame::new(vec![x]).unwrap();
+    /// // Nulls first, NaN as the largest number.
+    /// let options = SortOptions { nulls_last: false, nan_is_null: false };
+    /// let sorted = df.sort_by_columns_with(&[("x", true)], options).unwrap();
+    /// let shown: Vec<_> = (0..4).map(|i| sorted.row(i).unwrap()[0].clone()).collect();
+    /// assert_eq!(shown, ["null", "1", "2", "NaN"]);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The same as [`DataFrame::sort_by_columns`].
     pub fn sort_by_columns_with(
         &self,
         by: &[(&str, bool)],
         options: SortOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (by, options);
-        todo!("parity: sort options")
-    }
-
-    /// Like [`DataFrame::top_k`], with [`SortOptions`].
-    pub fn top_k_with(
-        &self,
-        by: &[(&str, bool)],
-        k: usize,
-        options: SortOptions,
-    ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (by, k, options);
-        todo!("parity: sort options")
+        let indices = self.sorted_order(by, options)?;
+        self.take_sorted(&indices)
     }
 
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
@@ -411,6 +478,8 @@ impl DataFrame {
     /// original order.
     ///
     /// `sort_by(c, asc)` is equivalent to `sort_by_columns(&[(c, asc)])`.
+    /// See [`DataFrame::sort_by_columns_with`] for other missing-value
+    /// placements.
     ///
     /// # Examples
     ///
@@ -432,22 +501,25 @@ impl DataFrame {
     /// does not exist ([`RusticFramesError::ColumnNotFound`]), or names a
     /// column of a type `sort_by` does not support.
     pub fn sort_by_columns(&self, by: &[(&str, bool)]) -> Result<DataFrame, RusticFramesError> {
-        let indices = self.sorted_order(by)?;
-        self.take_sorted(&indices)
+        self.sort_by_columns_with(by, SortOptions::default())
     }
 
     // Row order of the stable lexicographic sort by `by`.
-    fn sorted_order(&self, by: &[(&str, bool)]) -> Result<Vec<usize>, RusticFramesError> {
+    fn sorted_order(
+        &self,
+        by: &[(&str, bool)],
+        options: SortOptions,
+    ) -> Result<Vec<usize>, RusticFramesError> {
         let cols = self.sort_columns(by, "sort_by_columns")?;
         let n = self.shape().0;
 
         if let [col] = cols[..] {
-            return Ok(sort_column(col, by[0].1, false)?.order);
+            return Ok(sort_column(col, by[0].1, false, options)?.order);
         }
         let ranks = cols
             .iter()
             .zip(by)
-            .map(|(col, (_, ascending))| Ok(sort_column(col, *ascending, true)?.ranks))
+            .map(|(col, (_, ascending))| Ok(sort_column(col, *ascending, true, options)?.ranks))
             .collect::<Result<Vec<_>, RusticFramesError>>()?;
         Ok(order_by_ranks(&ranks, n))
     }
@@ -509,6 +581,37 @@ impl DataFrame {
     ///
     /// Returns the same errors as `sort_by_columns`.
     pub fn top_k(&self, by: &[(&str, bool)], k: usize) -> Result<DataFrame, RusticFramesError> {
+        self.top_k_with(by, k, SortOptions::default())
+    }
+
+    /// Like [`DataFrame::top_k`], with [`SortOptions`].
+    ///
+    /// The result equals the first `k` rows of
+    /// [`DataFrame::sort_by_columns_with`] with the same options, for every
+    /// combination of options.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, SortOptions};
+    ///
+    /// let v = Series::from("v", vec![Some(5i32), None, Some(3), Some(9)]);
+    /// let df = DataFrame::new(vec![v]).unwrap();
+    /// let options = SortOptions { nulls_last: false, ..SortOptions::default() };
+    /// let top = df.top_k_with(&[("v", true)], 2, options).unwrap();
+    /// assert_eq!(top.row(0).unwrap(), vec!["null"]);
+    /// assert_eq!(top.row(1).unwrap(), vec!["3"]);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The same as [`DataFrame::top_k`].
+    pub fn top_k_with(
+        &self,
+        by: &[(&str, bool)],
+        k: usize,
+        options: SortOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
         let cols = self.sort_columns(by, "top_k")?;
         let n = self.shape().0;
         // For large k the full sort is faster than selecting through boxed
@@ -516,14 +619,14 @@ impl DataFrame {
         // same order (the selection below uses a total order that agrees
         // with the stable sort).
         if k >= n / TOP_K_FULL_SORT_DIVISOR {
-            let mut indices = self.sorted_order(by)?;
+            let mut indices = self.sorted_order(by, options)?;
             indices.truncate(k);
             return self.take_sorted(&indices);
         }
         let cmps: Vec<RowCmp<'_>> = cols
             .iter()
             .zip(by)
-            .map(|(col, (_, ascending))| row_cmp(col, *ascending))
+            .map(|(col, (_, ascending))| row_cmp(col, *ascending, options))
             .collect::<Result<_, _>>()?;
 
         // Total order: the keys, then the row number. Because it is total,

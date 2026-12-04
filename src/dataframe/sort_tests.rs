@@ -823,7 +823,6 @@ fn option_frame() -> DataFrame {
 }
 
 #[test]
-#[ignore = "parity: sort options not implemented yet"]
 fn test_default_options_are_pandas_and_match_the_plain_methods() {
     let o = SortOptions::default();
     assert!(o.nulls_last && o.nan_is_null);
@@ -842,7 +841,6 @@ fn test_default_options_are_pandas_and_match_the_plain_methods() {
 }
 
 #[test]
-#[ignore = "parity: sort options not implemented yet"]
 fn test_sort_options_order_nulls_and_nan_in_every_combination() {
     let df = option_frame();
     // Present numbers ascending: -inf(3), -1(9), 0.0(4) and -0.0(5) tied in
@@ -926,7 +924,6 @@ fn naive_order_with(n: usize, keys: &[(Vec<Option<f64>>, bool)], o: SortOptions)
 }
 
 #[test]
-#[ignore = "parity: sort options not implemented yet"]
 fn test_sort_options_match_a_naive_reference_on_random_floats() {
     let n = 250;
     let mut rng = Lcg(31337);
@@ -977,7 +974,6 @@ fn test_sort_options_match_a_naive_reference_on_random_floats() {
 }
 
 #[test]
-#[ignore = "parity: sort options not implemented yet"]
 fn test_nulls_last_false_applies_to_every_dtype_and_direction() {
     let df = DataFrame::new(vec![
         Series::from("i", vec![Some(2i32), None, Some(1), None]),
@@ -1013,7 +1009,6 @@ fn test_nulls_last_false_applies_to_every_dtype_and_direction() {
 }
 
 #[test]
-#[ignore = "parity: sort options not implemented yet"]
 fn test_sort_options_errors_match_sort_by_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),
