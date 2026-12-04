@@ -38,7 +38,7 @@
 
 use super::keys::{Groups, combine_ids, dense_ids};
 use crate::dtype::{unsupported, with_primitive_type};
-use crate::utils::ToF64;
+use crate::kernels::agg::Elem;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
@@ -56,7 +56,7 @@ use std::sync::Arc;
 fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>, skipna: bool) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
-    T::Native: ToF64 + Copy,
+    T::Native: Elem,
 {
     let values = arr.values();
     let mut sums = vec![0.0f64; groups.len()];
@@ -80,7 +80,7 @@ fn has_nan(sums: &[f64]) -> bool {
 fn group_sums_skipnan<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> (Vec<f64>, Vec<usize>)
 where
     T: ArrowPrimitiveType,
-    T::Native: ToF64 + Copy,
+    T::Native: Elem,
 {
     let values = arr.values();
     let mut sums = vec![0.0f64; groups.len()];
@@ -136,7 +136,7 @@ where
 fn group_means<T>(groups: &Groups, arr: &PrimitiveArray<T>, skipna: bool) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
-    T::Native: ToF64 + Copy,
+    T::Native: Elem,
 {
     let values = arr.values();
     let mut sums = vec![0.0f64; groups.len()];
