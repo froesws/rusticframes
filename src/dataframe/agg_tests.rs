@@ -144,7 +144,6 @@ fn last_column(df: &DataFrame) -> DataFrame {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_each_agg_expr_matches_its_single_method() {
     let df = fixture();
     for options in all_group_by_options() {
@@ -165,7 +164,6 @@ fn test_each_agg_expr_matches_its_single_method() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_many_aggregates_are_the_single_columns_side_by_side() {
     let df = fixture();
     for options in all_group_by_options() {
@@ -202,7 +200,6 @@ fn test_many_aggregates_are_the_single_columns_side_by_side() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_layout_is_keys_then_aggregates_in_order() {
     let df = fixture();
     let g = df.group_by_columns(&["k", "kf"]).unwrap();
@@ -223,7 +220,6 @@ fn test_layout_is_keys_then_aggregates_in_order() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_default_names_get_agg_suffix_on_a_key_clash() {
     let df = DataFrame::new(vec![
         Series::from("count", vec![1i32, 1, 2]),
@@ -241,7 +237,6 @@ fn test_default_names_get_agg_suffix_on_a_key_clash() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_alias_names_the_column() {
     let df = fixture();
     let g = df.group_by("k").unwrap();
@@ -263,7 +258,6 @@ fn test_alias_names_the_column() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_two_outputs_with_one_name_are_an_error() {
     let df = fixture();
     let g = df.group_by("k").unwrap();
@@ -291,7 +285,6 @@ fn test_two_outputs_with_one_name_are_an_error() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_no_aggregates_is_an_error() {
     let df = fixture();
     let g = df.group_by("k").unwrap();
@@ -302,7 +295,6 @@ fn test_no_aggregates_is_an_error() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_errors_are_those_of_the_single_methods() {
     let df = fixture();
     let g = df.group_by("k").unwrap();
@@ -341,7 +333,6 @@ fn test_errors_are_those_of_the_single_methods() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_empty_frame() {
     let df = fixture().head(0);
     let g = df.group_by_columns(&["k", "kf"]).unwrap();
@@ -362,7 +353,6 @@ fn test_empty_frame() {
 // TPC-H Q1: eight aggregates by (returnflag, linestatus) in one call give
 // the eight single-aggregate frames' columns.
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_tpch_q1_shape_matches_eight_single_calls() {
     let mut r = Lcg(7);
     let n = 500;
@@ -432,7 +422,6 @@ fn test_tpch_q1_shape_matches_eight_single_calls() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_display() {
     assert_eq!(AggExpr::count().to_string(), "count()");
     assert_eq!(AggExpr::count().alias("n").to_string(), "count() AS n");
@@ -457,7 +446,6 @@ fn test_display() {
 }
 
 #[test]
-#[ignore = "M2: multi-aggregate group-by not implemented yet"]
 fn test_agg_expr_equality() {
     assert_eq!(AggExpr::sum("v"), AggExpr::sum_with("v", AggOptions::new()));
     assert_ne!(AggExpr::sum("v"), AggExpr::mean("v"));

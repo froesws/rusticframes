@@ -41,6 +41,8 @@ use crate::utils::ToF64;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
+use std::fmt;
+use std::sync::Arc;
 
 // Per-group sums of the valid values of a float column, accumulated in f64 in
 // row order. With `skipna`, NaN values are skipped like nulls; otherwise they
@@ -195,7 +197,6 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
     use arrow::array::{Array, AsArray};
     use arrow::buffer::{BooleanBuffer, NullBuffer};
     use arrow::datatypes::{Float32Type, Float64Type};
-    use std::sync::Arc;
     fn convert<T: ArrowPrimitiveType>(
         a: &PrimitiveArray<T>,
         is_nan: fn(T::Native) -> bool,
@@ -420,66 +421,11 @@ impl DataFrame {
     }
 }
 
-/// One aggregate of a group-by, for [`GroupedDataFrame::agg`].
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct AggExpr {
-    _todo: (),
-}
-
-impl AggExpr {
-    /// Rows per group, as [`GroupedDataFrame::count`].
-    pub fn count() -> AggExpr {
-        todo!("M2: AggExpr::count")
-    }
-
-    /// The sum of `column` per group, as [`GroupedDataFrame::sum`].
-    pub fn sum(column: &str) -> AggExpr {
-        todo!("M2: AggExpr::sum {column:?}")
-    }
-
-    /// The sum of `column` per group, as [`GroupedDataFrame::sum_with`].
-    pub fn sum_with(column: &str, options: AggOptions) -> AggExpr {
-        todo!("M2: AggExpr::sum_with {column:?} {options:?}")
-    }
-
-    /// The mean of `column` per group, as [`GroupedDataFrame::mean`].
-    pub fn mean(column: &str) -> AggExpr {
-        todo!("M2: AggExpr::mean {column:?}")
-    }
-
-    /// The mean of `column` per group, as [`GroupedDataFrame::mean_with`].
-    pub fn mean_with(column: &str, options: AggOptions) -> AggExpr {
-        todo!("M2: AggExpr::mean_with {column:?} {options:?}")
-    }
-
-    /// The minimum of `column` per group, as [`GroupedDataFrame::min`].
-    pub fn min(column: &str) -> AggExpr {
-        todo!("M2: AggExpr::min {column:?}")
-    }
-
-    /// The maximum of `column` per group, as [`GroupedDataFrame::max`].
-    pub fn max(column: &str) -> AggExpr {
-        todo!("M2: AggExpr::max {column:?}")
-    }
-
-    /// Names the result column `name` instead of the default name.
-    #[must_use]
-    pub fn alias(self, name: &str) -> AggExpr {
-        todo!("M2: AggExpr::alias {self:?} {name:?}")
-    }
-}
-
-impl std::fmt::Display for AggExpr {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("M2: Display for AggExpr {self:?}")
-    }
-}
-
 /// A grouped `DataFrame` produced by [`DataFrame::group_by`].
 ///
 /// Supports `count()`, `sum()`, `mean()`, `min()`, and `max()`
-/// aggregation per group.
+/// aggregation per group, one per call, or several at once with
+/// [`GroupedDataFrame::agg`].
 ///
 /// # Examples
 ///
@@ -505,9 +451,10 @@ pub struct GroupedDataFrame {
     nan_is_null: bool,
 }
 
-// Aggregation kind for the shared group aggregation implementation.
-#[derive(Clone, Copy)]
+// What an `AggExpr` computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AggKind {
+    Count,
     Sum,
     Mean,
     Min,
@@ -517,20 +464,122 @@ enum AggKind {
 impl AggKind {
     fn name(self) -> &'static str {
         match self {
+            AggKind::Count => "count",
             AggKind::Sum => "sum",
             AggKind::Mean => "mean",
             AggKind::Min => "min",
             AggKind::Max => "max",
         }
     }
+}
 
-    fn suffix(self) -> &'static str {
-        match self {
-            AggKind::Sum => "_sum",
-            AggKind::Mean => "_mean",
-            AggKind::Min => "_min",
-            AggKind::Max => "_max",
+/// One aggregate of a group-by, for [`GroupedDataFrame::agg`].
+///
+/// Each constructor matches the [`GroupedDataFrame`] method of the same
+/// name: the column `agg` computes for it is the one that method returns
+/// after the keys, bit for bit, with the same default name (`v_sum`,
+/// `count`, with `_agg` appended when it equals a key name).
+/// [`AggExpr::alias`] names it instead, like pandas named aggregation.
+///
+/// It prints as `count()`, `sum(v)`, `sum(v, skipna=false)` (options only
+/// when they differ from the default) and `mean(q) AS avg_qty`.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{AggExpr, AggOptions};
+///
+/// assert_eq!(AggExpr::sum("v").to_string(), "sum(v)");
+/// let arrow = AggExpr::sum_with("v", AggOptions::new().skipna(false));
+/// assert_eq!(arrow.to_string(), "sum(v, skipna=false)");
+/// assert_eq!(AggExpr::mean("q").alias("avg_qty").to_string(), "mean(q) AS avg_qty");
+/// assert_eq!(AggExpr::count().to_string(), "count()");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AggExpr {
+    kind: AggKind,
+    column: Option<Arc<str>>,
+    options: AggOptions,
+    alias: Option<Arc<str>>,
+}
+
+impl AggExpr {
+    fn new(kind: AggKind, column: Option<&str>, options: AggOptions) -> AggExpr {
+        AggExpr {
+            kind,
+            column: column.map(Arc::from),
+            options,
+            alias: None,
         }
+    }
+
+    /// Rows per group, as [`GroupedDataFrame::count`]: an `Int64` column
+    /// named `count`.
+    pub fn count() -> AggExpr {
+        AggExpr::new(AggKind::Count, None, AggOptions::new())
+    }
+
+    /// The sum of `column` per group, as [`GroupedDataFrame::sum`].
+    pub fn sum(column: &str) -> AggExpr {
+        AggExpr::sum_with(column, AggOptions::new())
+    }
+
+    /// The sum of `column` per group, as [`GroupedDataFrame::sum_with`].
+    pub fn sum_with(column: &str, options: AggOptions) -> AggExpr {
+        AggExpr::new(AggKind::Sum, Some(column), options)
+    }
+
+    /// The mean of `column` per group, as [`GroupedDataFrame::mean`].
+    pub fn mean(column: &str) -> AggExpr {
+        AggExpr::mean_with(column, AggOptions::new())
+    }
+
+    /// The mean of `column` per group, as [`GroupedDataFrame::mean_with`].
+    pub fn mean_with(column: &str, options: AggOptions) -> AggExpr {
+        AggExpr::new(AggKind::Mean, Some(column), options)
+    }
+
+    /// The minimum of `column` per group, as [`GroupedDataFrame::min`].
+    pub fn min(column: &str) -> AggExpr {
+        AggExpr::new(AggKind::Min, Some(column), AggOptions::new())
+    }
+
+    /// The maximum of `column` per group, as [`GroupedDataFrame::max`].
+    pub fn max(column: &str) -> AggExpr {
+        AggExpr::new(AggKind::Max, Some(column), AggOptions::new())
+    }
+
+    /// Names the result column `name` instead of the default name.
+    #[must_use]
+    pub fn alias(mut self, name: &str) -> AggExpr {
+        self.alias = Some(Arc::from(name));
+        self
+    }
+
+    // The default name, before the `_agg` suffix for a clash with a key.
+    fn base_name(&self) -> String {
+        match &self.column {
+            Some(column) => format!("{column}_{}", self.kind.name()),
+            None => self.kind.name().to_string(),
+        }
+    }
+}
+
+impl fmt::Display for AggExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}(", self.kind.name())?;
+        if let Some(column) = &self.column {
+            f.write_str(column)?;
+        }
+        if self.options.skipna != AggOptions::new().skipna {
+            write!(f, ", skipna={}", self.options.skipna)?;
+        }
+        f.write_str(")")?;
+        if let Some(alias) = &self.alias {
+            write!(f, " AS {alias}")?;
+        }
+        Ok(())
     }
 }
 
@@ -568,18 +617,38 @@ impl GroupedDataFrame {
         }
     }
 
-    // Key columns followed by the aggregate column.
-    fn with_keys(&self, agg: Series) -> Result<DataFrame, RusticFramesError> {
+    // Key columns followed by the aggregate columns.
+    fn with_keys(&self, aggs: Vec<Series>) -> Result<DataFrame, RusticFramesError> {
         let mut columns = self.key_series()?;
-        columns.push(agg);
+        columns.extend(aggs);
         DataFrame::new(columns)
+    }
+
+    // The column of one aggregate, named `name`.
+    fn aggregate(&self, agg: &AggExpr, name: &str) -> Result<Series, RusticFramesError> {
+        let column = agg.column.as_deref().unwrap_or_default();
+        match agg.kind {
+            AggKind::Count => {
+                let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
+                Ok(Series::from(name, counts))
+            }
+            AggKind::Sum => self.agg_sum(column, agg.options.skipna, name),
+            AggKind::Mean => self.agg_mean(column, agg.options.skipna, name),
+            AggKind::Min => self.agg_extreme(column, false, name),
+            AggKind::Max => self.agg_extreme(column, true, name),
+        }
     }
 
     // Typed min/max: picks the winning row of each group by exact native
     // comparison, then gathers those rows with `take`, so the result keeps
     // the column's dtype (no `i64` precision loss, dates stay dates) and
     // groups without a valid value become null.
-    fn agg_extreme(&self, column_name: &str, is_max: bool) -> Result<DataFrame, RusticFramesError> {
+    fn agg_extreme(
+        &self,
+        column_name: &str,
+        is_max: bool,
+        name: &str,
+    ) -> Result<Series, RusticFramesError> {
         use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
         macro_rules! pick {
@@ -615,19 +684,21 @@ impl GroupedDataFrame {
         };
         let idx = crate::utils::opt_indices_to_u32(&winners)?;
         let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
-        let kind = if is_max { AggKind::Max } else { AggKind::Min };
-        let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
-        self.with_keys(agg_col.derived(&name, values))
+        Ok(agg_col.derived(name, values))
     }
 
     // Per-group sums that keep the column's family: exact `Int64` for signed
     // integers and exact `UInt64` for unsigned ones (an error when a group
     // total does not fit), `Float32` for `Float32` and `Float64` for
     // `Float64`. Groups without a valid value sum to zero.
-    fn agg_sum(&self, column_name: &str, skipna: bool) -> Result<DataFrame, RusticFramesError> {
+    fn agg_sum(
+        &self,
+        column_name: &str,
+        skipna: bool,
+        name: &str,
+    ) -> Result<Series, RusticFramesError> {
         use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
-        let name = self.agg_name(&format!("{}{}", column_name, AggKind::Sum.suffix()));
         macro_rules! exact {
             ($t:ty, $wide:ty) => {{
                 let arr = agg_col.downcast::<PrimitiveArray<$t>>()?;
@@ -639,7 +710,7 @@ impl GroupedDataFrame {
                         stringify!($wide)
                     ))
                 })?;
-                Series::from(name.as_str(), sums)
+                Series::from(name, sums)
             }};
         }
         let out = match agg_col.dtype() {
@@ -656,11 +727,11 @@ impl GroupedDataFrame {
                 let sums = group_sums(&self.groups, arr, skipna);
                 // Accumulated in f64, rounded to f32 once per group.
                 let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
-                Series::from(name.as_str(), sums)
+                Series::from(name, sums)
             }
             DataType::Float64 => {
                 let arr = agg_col.downcast::<PrimitiveArray<Float64Type>>()?;
-                Series::from(name.as_str(), group_sums(&self.groups, arr, skipna))
+                Series::from(name, group_sums(&self.groups, arr, skipna))
             }
             other => {
                 return Err(RusticFramesError::OperationNotSupported(format!(
@@ -669,18 +740,16 @@ impl GroupedDataFrame {
                 )));
             }
         };
-        self.with_keys(out)
+        Ok(out)
     }
 
-    // Computes a numeric aggregation over each group and assembles the
-    // result DataFrame with the typed key column.
-    // `skipna` applies to `Sum` and `Mean`; `Min` and `Max` always skip NaN.
-    fn agg_series(
+    // Per-group means as a `Float64` column.
+    fn agg_mean(
         &self,
         column_name: &str,
-        kind: AggKind,
         skipna: bool,
-    ) -> Result<DataFrame, RusticFramesError> {
+        name: &str,
+    ) -> Result<Series, RusticFramesError> {
         use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
         macro_rules! apply {
@@ -738,29 +807,86 @@ impl GroupedDataFrame {
                     ),
                     _ => {
                         return Err(RusticFramesError::OperationNotSupported(format!(
-                            "{}() not supported for {:?}",
-                            kind.name(),
+                            "mean() not supported for {:?}",
                             agg_col.dtype()
                         )));
                     }
                 }
             };
         }
-        let out = match kind {
-            AggKind::Sum => return self.agg_sum(column_name, skipna),
-            AggKind::Mean => apply!(group_means),
-            AggKind::Min | AggKind::Max => {
-                return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
-            }
-        };
-        let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
-        self.with_keys(Series::from(name.as_str(), out))
+        Ok(Series::from(name, apply!(group_means)))
     }
 
     /// Several aggregates at once: the key columns, then one column per
-    /// aggregate, in the given order.
+    /// aggregate, in the given order (pandas named aggregation,
+    /// `df.groupby(k).agg(total=("v", "sum"), ...)`).
+    ///
+    /// Each aggregate column is the one its single method returns after
+    /// the keys, bit for bit and with the same default name
+    /// ([`AggExpr::sum_with`]`(c, o)` gives the column of
+    /// [`GroupedDataFrame::sum_with`]`(c, o)`); [`AggExpr::alias`] renames
+    /// it. The keys are computed once.
+    ///
+    /// # Errors
+    ///
+    /// [`RusticFramesError::OperationNotSupported`] when `aggs` is empty (as
+    /// pandas' `agg([])` raises) and [`RusticFramesError::DuplicateColumnName`]
+    /// when two output columns would share a name (an alias equal to a key
+    /// name included); both are checked before any aggregate is computed.
+    /// Otherwise the first failing aggregate's error, the one its single
+    /// method returns (unknown column, unsupported dtype, sum overflow).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggExpr, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "b", "a"]);
+    /// let qty = Series::from("qty", vec![1i32, 2, 3]);
+    /// let df = DataFrame::new(vec![cat, qty]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let out = grouped
+    ///     .agg(&[
+    ///         AggExpr::sum("qty"),
+    ///         AggExpr::mean("qty").alias("avg_qty"),
+    ///         AggExpr::count(),
+    ///     ])
+    ///     .unwrap();
+    /// assert_eq!(out.column_names(), ["cat", "qty_sum", "avg_qty", "count"]);
+    /// assert_eq!(out.row(0).unwrap(), ["a", "4", "2", "2"]);
+    /// // The same column as the single method.
+    /// assert_eq!(out.select("qty_sum").unwrap(), grouped.sum("qty").unwrap().select("qty_sum").unwrap());
+    /// ```
     pub fn agg(&self, aggs: &[AggExpr]) -> Result<DataFrame, RusticFramesError> {
-        todo!("M2: GroupedDataFrame::agg {aggs:?}")
+        if aggs.is_empty() {
+            return Err(RusticFramesError::OperationNotSupported(
+                "agg needs at least one aggregate".to_string(),
+            ));
+        }
+        let names: Vec<String> = aggs
+            .iter()
+            .map(|a| match &a.alias {
+                Some(alias) => alias.to_string(),
+                None => self.agg_name(&a.base_name()),
+            })
+            .collect();
+        for (i, name) in names.iter().enumerate() {
+            if self.group_columns.contains(name) || names[..i].contains(name) {
+                return Err(RusticFramesError::DuplicateColumnName(name.clone()));
+            }
+        }
+        let columns = aggs
+            .iter()
+            .zip(&names)
+            .map(|(agg, name)| self.aggregate(agg, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.with_keys(columns)
+    }
+
+    // One aggregate with its default name, after the keys.
+    fn agg_one(&self, agg: AggExpr) -> Result<DataFrame, RusticFramesError> {
+        let name = self.agg_name(&agg.base_name());
+        self.with_keys(vec![self.aggregate(&agg, &name)?])
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
@@ -779,9 +905,7 @@ impl GroupedDataFrame {
     /// assert_eq!(counts.shape(), (2, 2));
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
-        let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
-        let count_name = self.agg_name("count");
-        self.with_keys(Series::from(count_name.as_str(), counts))
+        self.agg_one(AggExpr::count())
     }
 
     /// Computes the sum of a numeric column for each group.
@@ -847,7 +971,7 @@ impl GroupedDataFrame {
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Sum, options.skipna)
+        self.agg_one(AggExpr::sum_with(column_name, options))
     }
 
     /// Computes the arithmetic mean of a numeric column for each group.
@@ -902,7 +1026,7 @@ impl GroupedDataFrame {
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Mean, options.skipna)
+        self.agg_one(AggExpr::mean_with(column_name, options))
     }
 
     /// Computes the minimum value of a numeric or date column for each group.
@@ -924,7 +1048,7 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn min(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Min, true)
+        self.agg_one(AggExpr::min(column_name))
     }
 
     /// Computes the maximum value of a numeric or date column for each group.
@@ -946,6 +1070,6 @@ impl GroupedDataFrame {
     /// assert_eq!(result.shape().0, 2);
     /// ```
     pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        self.agg_series(column_name, AggKind::Max, true)
+        self.agg_one(AggExpr::max(column_name))
     }
 }
