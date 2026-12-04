@@ -444,7 +444,7 @@ Expressions and aggregates print the same way on their own: `Expr` and
 `AggExpr` implement `Display`.
 
 From a file, the footer is read when the plan is built and the rows on
-each `collect()`:
+each `collect()`, which decodes only the columns the query needs:
 
 ```rust
 use rusticframes::{col, scan_parquet};
@@ -458,27 +458,164 @@ let top = scan_parquet("lineitem.parquet")
     .unwrap();
 ```
 
-**Lazy results equal eager results, bit for bit.** Each plan node runs the
-eager method of the same name with the same arguments, so `collect()`
-returns exactly what the eager chain returns: same values, names, dtypes,
-pandas defaults and options, and the same independence from SIMD level,
-`rayon` and thread count.
+### The optimizer
+
+`collect()` does not run the plan exactly as built: it first rewrites it
+into one that computes the same result with less work.
+
+- **Projection pushdown**: each step receives only the columns the steps
+  after it need. In-memory sources are narrowed (their arrays are shared,
+  not copied), `scan_parquet` decodes only the needed columns, and a
+  `select_exprs` that only repeats its input's columns is removed.
+- **Unused expressions are dropped**: a `select_exprs` or `with_columns`
+  expression whose column nobody reads is not computed (a `with_columns`
+  left with none is removed), unless it can fail on values (integer `+`,
+  `-`, `*`, `%`) or, in `with_columns`, replaces an existing column.
+- **Predicate pushdown**: a filter moves toward the sources, below the
+  steps that cannot change which rows it keeps: sorts, other filters, and
+  `select_exprs`/`with_columns` when it reads none of the columns they
+  compute (a renamed column is read under its old name). Into one side of
+  an inner join when it reads only that side (a `_right` column under the
+  right side's name); below a left join only when it reads the left side;
+  never below an outer join, where filtering first would change which rows
+  get nulls. Into every input of a `concat`, and below a group-by when it
+  reads only group keys that are not floats (it then keeps or removes
+  whole groups). It stops at `head` and `top_k`, and at filters,
+  `select_exprs`/`with_columns` and group-bys that can fail on values
+  (integer arithmetic, integer `sum`): those always see the rows they see
+  in the plan as built. A filter on `a & b` moves as one predicate.
+- **Filter merge**: adjacent filters become one whose predicate is the `&`
+  of theirs, in the order they apply, unless one of them can fail on
+  values.
+- **Top-k**: `head(n)` right after a sort becomes `top_k(n)` with the same
+  keys and options, which sorts only the rows it keeps; a `head` after a
+  `head` or a `top_k` folds into it with the smaller count.
+
+`explain()` shows the plan as built, `explain_optimized()` the plan that
+runs. A query shaped like TPC-H Q3, written with its filters after the
+joins:
+
+```rust
+use rusticframes::{AggExpr, DataFrame, Series, col, lit, lit_date};
+
+let customer = DataFrame::new(vec![
+    Series::from("c_custkey", vec![1i32, 2, 3]),
+    Series::from("c_name", vec!["Ann", "Bob", "Cy"]),
+    Series::from("c_mktsegment", vec!["BUILDING", "MACHINERY", "BUILDING"]),
+])
+.unwrap();
+let orders = DataFrame::new(vec![
+    Series::from("o_orderkey", vec![10i32, 11, 12, 13]),
+    Series::from("o_custkey", vec![1i32, 2, 3, 3]),
+    Series::from_date32("o_orderdate", vec![9200, 9100, 9150, 9250]),
+    Series::from("o_shippriority", vec![0i32, 0, 0, 0]),
+    Series::from("o_comment", vec!["a", "b", "c", "d"]),
+])
+.unwrap();
+let lineitem = DataFrame::new(vec![
+    Series::from("l_orderkey", vec![10i32, 10, 11, 12, 13]),
+    Series::from("l_extendedprice", vec![100.0, 200.0, 50.0, 80.0, 40.0]),
+    Series::from("l_discount", vec![0.1, 0.0, 0.05, 0.2, 0.0]),
+    Series::from_date32("l_shipdate", vec![9210, 9220, 9120, 9160, 9260]),
+    Series::from("l_quantity", vec![1i32, 2, 3, 4, 5]),
+])
+.unwrap();
+
+let cutoff = lit_date(1995, 3, 15);
+let revenue = (col("l_extendedprice") * (lit(1.0) - col("l_discount"))).alias("revenue");
+let query = customer
+    .lazy()
+    .join_inner(&orders.lazy(), "c_custkey", "o_custkey")
+    .join_inner(&lineitem.lazy(), "o_orderkey", "l_orderkey")
+    .filter(col("c_mktsegment").eq(lit("BUILDING")))
+    .filter(col("o_orderdate").lt(cutoff.clone()))
+    .filter(col("l_shipdate").gt(cutoff))
+    .with_columns([revenue])
+    .group_by_columns(&["o_orderkey", "o_orderdate", "o_shippriority"])
+    .agg(&[AggExpr::sum("revenue").alias("revenue")])
+    .sort_by_columns(&[("revenue", false), ("o_orderdate", true)])
+    .head(10);
+
+print!("{}", query.explain_optimized().unwrap());
+let result = query.collect().unwrap(); // order 10, 1995-03-11, 0, revenue 290
+```
+
+prints
+
+```text
+TOP_K 10 BY [revenue DESC, o_orderdate ASC]
+  AGGREGATE BY [o_orderkey, o_orderdate, o_shippriority] [sum(revenue) AS revenue]
+    WITH_COLUMNS [l_extendedprice * (1.0 - l_discount) AS revenue]
+      JOIN INNER ON [o_orderkey = l_orderkey]
+        JOIN INNER ON [c_custkey = o_custkey]
+          FILTER c_mktsegment == 'BUILDING'
+            DATAFRAME [c_custkey, c_mktsegment] (3 rows)
+          FILTER o_orderdate < 1995-03-15
+            DATAFRAME [o_orderkey, o_custkey, o_orderdate, o_shippriority] (4 rows)
+        FILTER l_shipdate > 1995-03-15
+          DATAFRAME [l_orderkey, l_extendedprice, l_discount, l_shipdate] (5 rows)
+```
+
+Each filter now runs on its own table before the joins, `c_name`,
+`o_comment` and `l_quantity` are never carried, and the sort and head are
+one `TOP_K`. Over `scan_parquet` sources the scans show the columns they
+read, e.g. `SCAN PARQUET "lineitem.parquet" [l_orderkey, l_extendedprice,
+l_discount, l_shipdate]`.
+
+Each rewrite can be turned off with `OptimizeOptions`, passed to
+`collect_with()` and `explain_optimized_with()`. `OptimizeOptions::new()`
+(same as `default()`) turns every rewrite on, `OptimizeOptions::none()`
+turns them all off (the plan runs as built), and one `const` builder per
+rewrite changes a single one: `predicate_pushdown`, `filter_merge`,
+`top_k`, `projection_pushdown`. Since no rewrite changes a result, turning
+one off only makes a query slower; it is there for comparing plans and
+timings.
+
+```rust
+use rusticframes::{DataFrame, OptimizeOptions, Series};
+
+const NO_TOP_K: OptimizeOptions = OptimizeOptions::new().top_k(false);
+
+let df = DataFrame::new(vec![Series::from("x", vec![3i32, 1, 2])]).unwrap();
+let lf = df.lazy().sort_by_asc("x").head(2);
+assert_eq!(lf.explain_optimized_with(NO_TOP_K).unwrap(), lf.explain());
+assert_eq!(lf.collect_with(NO_TOP_K).unwrap(), lf.collect().unwrap());
+assert_eq!(lf.collect_with(OptimizeOptions::none()).unwrap(), lf.collect().unwrap());
+```
+
+### Guarantees
+
+**Lazy results equal eager results, bit for bit, optimized or not.** Every
+plan node, as built or rewritten, runs the eager operation of its name, and
+the rewrites only remove, move or fuse calls whose composition is provably the
+same. So `collect()`, `collect_with()` with any options, and the eager
+chain return the same values, names, dtypes, pandas defaults and options,
+with the same independence from SIMD level, `rayon` and thread count.
+
+**Errors are not changed by the optimizer.** An error that depends on the
+values (integer overflow, division by zero) is never added, removed or
+reordered, even where running a later filter first would avoid it: a step
+that can fail on values always sees the rows it sees in the plan as built.
+The one accepted difference: a Parquet column the query does not need is
+not read, so a corrupt chunk in it no longer fails the query (a file whose
+schema changed since `scan_parquet` still gives the same `SchemaMismatch`).
 
 **Plans are checked before they run.** `collect()` first validates the
-whole plan (unknown columns, type errors, duplicate names) on zero-row
-copies of its sources, so a typo in the last step of a long query fails
-before any data is processed, with the error the eager chain would give.
-Only value-dependent errors (integer overflow, division by zero) appear
-while it runs. Plan errors therefore come first: if a plan has an overflow
-in an early step and an unknown column in a later one, `collect()` reports
-the unknown column, while the eager chain stops at the overflow.
+whole plan as built (unknown columns, type errors, duplicate names) on
+zero-row copies of its sources, before optimizing it, so a typo in the
+last step of a long query fails before any data is processed, with the
+error the eager chain would give. Only value-dependent errors appear while
+it runs. Plan errors therefore come first: if a plan has an overflow in an
+early step and an unknown column in a later one, `collect()` reports the
+unknown column, while the eager chain stops at the overflow.
 
 Not yet in this release:
 
-- **No optimizer**: the plan runs as built, with nothing reordered,
-  merged or pushed into the scan (planned for M3).
 - **No streaming**: each step materializes its whole result, as the
   eager API does (planned for M4).
+- **No filtering inside the Parquet reader**: pushed filters stop right
+  above `SCAN PARQUET`, which reads every row of the needed columns.
+  Evaluating them while decoding was measured on TPC-H and deferred.
 - **No `scan_csv`**: use `read_csv(path)?.lazy()`.
 
 ## Complete Example
