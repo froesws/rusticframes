@@ -243,15 +243,15 @@ fn format_ms(ms: i64, date_format: Option<&str>) -> String {
     format_date(civil_from_days(days), ms_of_day, fmt)
 }
 
-// Appends `f(value)` for each of `indices` to `out`, or "null" for nulls.
+// Passes `f(value)` for each of `indices` to `sink`, or "null" for nulls.
 fn push_each<A: ArrayAccessor>(
     arr: A,
     indices: &[usize],
-    out: &mut Vec<String>,
+    sink: &mut impl FnMut(String),
     f: impl Fn(A::Item) -> String,
 ) {
     for &i in indices {
-        out.push(if arr.is_null(i) {
+        sink(if arr.is_null(i) {
             "null".to_string()
         } else {
             f(arr.value(i))
@@ -626,7 +626,9 @@ impl Series {
 
     // The string form of the value at `index`.
     pub(crate) fn value_to_string(&self, index: usize) -> String {
-        self.format_values(&[index]).remove(0)
+        let mut value = String::new();
+        self.format_each(&[index], &mut |s| value = s);
+        value
     }
 
     // The data as `A`; callers match on the dtype first, so this cannot fail.
@@ -638,6 +640,14 @@ impl Series {
     /// Formats the values at `indices` into strings, nulls as "null". The
     /// dtype is dispatched once per call, not once per cell.
     pub(crate) fn format_values(&self, indices: &[usize]) -> Vec<String> {
+        let mut out = Vec::with_capacity(indices.len());
+        self.format_each(indices, &mut |s| out.push(s));
+        out
+    }
+
+    // Formats the values at `indices` one by one into `sink`; the shared
+    // per-dtype logic behind `format_values` and `value_to_string`.
+    fn format_each(&self, indices: &[usize], sink: &mut impl FnMut(String)) {
         use arrow::array::{
             BooleanArray, Date32Array, Date64Array, Float32Array, Float64Array, Int8Array,
             Int16Array, Int32Array, Int64Array, StringArray, TimestampMicrosecondArray,
@@ -645,82 +655,80 @@ impl Series {
             UInt16Array, UInt32Array, UInt64Array,
         };
         use arrow::datatypes::TimeUnit;
-        let mut out = Vec::with_capacity(indices.len());
         let fmt = self.date_format.as_deref();
         match self.dtype() {
-            DataType::Int8 => push_each(self.typed::<Int8Array>(), indices, &mut out, |v| {
+            DataType::Int8 => {
+                push_each(self.typed::<Int8Array>(), indices, sink, |v| v.to_string())
+            }
+            DataType::Int16 => {
+                push_each(self.typed::<Int16Array>(), indices, sink, |v| v.to_string())
+            }
+            DataType::Int32 => {
+                push_each(self.typed::<Int32Array>(), indices, sink, |v| v.to_string())
+            }
+            DataType::Int64 => {
+                push_each(self.typed::<Int64Array>(), indices, sink, |v| v.to_string())
+            }
+            DataType::UInt8 => {
+                push_each(self.typed::<UInt8Array>(), indices, sink, |v| v.to_string())
+            }
+            DataType::UInt16 => push_each(self.typed::<UInt16Array>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::Int16 => push_each(self.typed::<Int16Array>(), indices, &mut out, |v| {
+            DataType::UInt32 => push_each(self.typed::<UInt32Array>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::Int32 => push_each(self.typed::<Int32Array>(), indices, &mut out, |v| {
+            DataType::UInt64 => push_each(self.typed::<UInt64Array>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::Int64 => push_each(self.typed::<Int64Array>(), indices, &mut out, |v| {
+            DataType::Float32 => push_each(self.typed::<Float32Array>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::UInt8 => push_each(self.typed::<UInt8Array>(), indices, &mut out, |v| {
+            DataType::Float64 => push_each(self.typed::<Float64Array>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::UInt16 => push_each(self.typed::<UInt16Array>(), indices, &mut out, |v| {
+            DataType::Boolean => push_each(self.typed::<BooleanArray>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::UInt32 => push_each(self.typed::<UInt32Array>(), indices, &mut out, |v| {
+            DataType::Utf8 => push_each(self.typed::<StringArray>(), indices, sink, |v| {
                 v.to_string()
             }),
-            DataType::UInt64 => push_each(self.typed::<UInt64Array>(), indices, &mut out, |v| {
-                v.to_string()
-            }),
-            DataType::Float32 => push_each(self.typed::<Float32Array>(), indices, &mut out, |v| {
-                v.to_string()
-            }),
-            DataType::Float64 => push_each(self.typed::<Float64Array>(), indices, &mut out, |v| {
-                v.to_string()
-            }),
-            DataType::Boolean => push_each(self.typed::<BooleanArray>(), indices, &mut out, |v| {
-                v.to_string()
-            }),
-            DataType::Utf8 => push_each(self.typed::<StringArray>(), indices, &mut out, |v| {
-                v.to_string()
-            }),
-            DataType::Date32 => push_each(self.typed::<Date32Array>(), indices, &mut out, |days| {
+            DataType::Date32 => push_each(self.typed::<Date32Array>(), indices, sink, |days| {
                 format_date(
                     civil_from_days(i64::from(days)),
                     0,
                     fmt.unwrap_or("YYYY-MM-DD"),
                 )
             }),
-            DataType::Date64 => push_each(self.typed::<Date64Array>(), indices, &mut out, |ms| {
+            DataType::Date64 => push_each(self.typed::<Date64Array>(), indices, sink, |ms| {
                 format_ms(ms, fmt)
             }),
-            DataType::Timestamp(TimeUnit::Second, _) => push_each(
-                self.typed::<TimestampSecondArray>(),
-                indices,
-                &mut out,
-                |v| format_ms(v.saturating_mul(1000), fmt),
-            ),
+            DataType::Timestamp(TimeUnit::Second, _) => {
+                push_each(self.typed::<TimestampSecondArray>(), indices, sink, |v| {
+                    format_ms(v.saturating_mul(1000), fmt)
+                })
+            }
             DataType::Timestamp(TimeUnit::Millisecond, _) => push_each(
                 self.typed::<TimestampMillisecondArray>(),
                 indices,
-                &mut out,
+                sink,
                 |v| format_ms(v, fmt),
             ),
             DataType::Timestamp(TimeUnit::Microsecond, _) => push_each(
                 self.typed::<TimestampMicrosecondArray>(),
                 indices,
-                &mut out,
+                sink,
                 |v| format_ms(v.div_euclid(1000), fmt),
             ),
             DataType::Timestamp(TimeUnit::Nanosecond, _) => push_each(
                 self.typed::<TimestampNanosecondArray>(),
                 indices,
-                &mut out,
+                sink,
                 |v| format_ms(v.div_euclid(1_000_000), fmt),
             ),
             other => {
                 for &i in indices {
-                    out.push(if self.data.is_null(i) {
+                    sink(if self.data.is_null(i) {
                         "null".to_string()
                     } else {
                         format!("Unsupported type: {:?}", other)
@@ -728,7 +736,6 @@ impl Series {
                 }
             }
         }
-        out
     }
 }
 
