@@ -223,6 +223,19 @@ pub(super) fn check_optimized(lf: &LazyFrame, eager: Result<DataFrame, RusticFra
             lf.explain()
         ),
     }
+    assert_optimized_like_as_built(lf, &as_built);
+}
+
+/// The optimizer half of [`check_optimized`]: `collect()` and every one of
+/// [`optimize_options`] give `as_built` (`lf`'s result with
+/// [`OptimizeOptions::none`]) exactly, frame or error; for a valid plan,
+/// the optimized plans keep the schema, are what `explain_optimized_with`
+/// prints, and do not change when optimized again.
+#[track_caller]
+pub(super) fn assert_optimized_like_as_built(
+    lf: &LazyFrame,
+    as_built: &Result<DataFrame, RusticFramesError>,
+) {
     let runs = std::iter::once((None, lf.collect())).chain(
         optimize_options()
             .into_iter()
@@ -234,7 +247,7 @@ pub(super) fn check_optimized(lf: &LazyFrame, eager: Result<DataFrame, RusticFra
             lf.explain_optimized_with(o)
                 .unwrap_or_else(|e| format!("explain_optimized_with failed: {e:?}\n"))
         };
-        match (&result, &as_built) {
+        match (&result, as_built) {
             (Ok(got), Ok(want)) => {
                 let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     assert_bit_identical(got, want)

@@ -1,19 +1,29 @@
-//! Lazy against eager on random plans.
+//! Lazy against eager, and optimized against as built, on random plans.
 //!
-//! Seeded random chains of one to six operations over random frames (every
-//! dtype the operations support, with nulls, NaN, -0.0, repeated values,
-//! zero and one row), each built lazily and replayed eagerly step by step.
-//! Each operation is generated from the eager result so far, so most chains
-//! are valid; a chain stops at its first eager error, and the lazy plan
-//! must then fail with the same error. Valid chains must collect to the
-//! eager result bit for bit, with `schema()` describing it.
+//! Seeded random chains of one to eight operations over random frames
+//! (every dtype the operations support, with nulls, NaN, -0.0, repeated
+//! values, integers at their limits, zero and one row), in memory or read
+//! from a Parquet file, each built lazily and replayed eagerly step by
+//! step. Each operation is generated from the eager result so far, so most
+//! chains are valid; a chain stops at its first eager error, and the lazy
+//! plan must then fail with the same error. Valid chains must collect to
+//! the eager result bit for bit, with `schema()` describing it.
+//!
+//! The plan as built (`OptimizeOptions::none()`) is what is compared with
+//! the eager chain; `collect()` and each rule alone must then give exactly
+//! the plan as built's frame or error, value errors included. Many chains
+//! end with the shapes the rules rewrite (a filter after a join, sort,
+//! `with_columns`, concat or group-by; a head after a sort), and integer
+//! arithmetic, remainders and sums overflow or divide by zero often
+//! enough that a rule which moves a failing step is caught.
 
-use super::assert_schema_matches;
-use crate::lazy::LazyFrame;
+use super::{assert_optimized_like_as_built, assert_schema_matches};
+use crate::io::test_util::TempFile;
+use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
 use crate::{
     AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError, Series,
-    SortOptions, col, lit, lit_date,
+    SortOptions, col, lit, lit_date, read_parquet, write_parquet,
 };
 use arrow::array::Date32Array;
 use arrow::datatypes::DataType;
@@ -22,7 +32,7 @@ use rand::{RngExt, SeedableRng};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-const PLANS: usize = 500;
+const PLANS: usize = 1_000;
 const SEED: u64 = 0x4D32_1A2F;
 
 #[derive(Clone, Copy, Debug)]
@@ -194,18 +204,28 @@ fn maybe<T>(rng: &mut StdRng, value: impl FnOnce(&mut StdRng) -> T) -> Option<T>
     }
 }
 
+// Mostly -3..=3, sometimes a limit of the type, so that arithmetic and
+// sums overflow now and then.
+fn small_or_extreme<T: From<i8> + Copy>(rng: &mut StdRng, min: T, max: T) -> T {
+    match rng.random_range(0..16) {
+        0 => min,
+        1 => max,
+        _ => T::from(rng.random_range(-3..=3i8)),
+    }
+}
+
 fn random_column(rng: &mut StdRng, name: &str, dtype: &DataType, rows: usize) -> Series {
     match dtype {
         DataType::Int32 => Series::from(
             name,
             (0..rows)
-                .map(|_| maybe(rng, |r| r.random_range(-3..=3i32)))
+                .map(|_| maybe(rng, |r| small_or_extreme(r, i32::MIN, i32::MAX)))
                 .collect::<Vec<_>>(),
         ),
         DataType::Int64 => Series::from(
             name,
             (0..rows)
-                .map(|_| maybe(rng, |r| r.random_range(-3..=3i64)))
+                .map(|_| maybe(rng, |r| small_or_extreme(r, i64::MIN, i64::MAX)))
                 .collect::<Vec<_>>(),
         ),
         DataType::Float64 => Series::from(
@@ -315,11 +335,13 @@ fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, bool)> {
             col(pick_name(rng, &same))
         }
     };
-    Some(match rng.random_range(0..4) {
+    // `%` is for integers only.
+    Some(match rng.random_range(0..if float { 4 } else { 5 }) {
         0 => (left + right, float),
         1 => (left - right, float),
         2 => (left * right, float),
-        _ => (left / right, true),
+        3 => (left / right, true),
+        _ => (left % right, false),
     })
 }
 
@@ -511,86 +533,121 @@ fn right_frame(rng: &mut StdRng, df: &DataFrame, left_on: &[String]) -> (DataFra
 }
 
 fn random_op(rng: &mut StdRng, df: &DataFrame, step: usize) -> Op {
-    let rows = df.shape().0;
     loop {
-        return match rng.random_range(0..10) {
-            0 | 1 => Op::Filter(predicate(rng, df)),
-            2 => {
-                let mut exprs: Vec<Expr> =
-                    some_columns(rng, df, 4).iter().map(|n| col(n)).collect();
-                if rng.random_bool(0.3) {
-                    exprs.push(derived(rng, df, &format!("s{step}")));
-                }
-                if rng.random_bool(0.03) {
-                    exprs.push(exprs[0].clone());
-                }
-                Op::Select(exprs)
-            }
-            3 => {
-                let exprs = (0..rng.random_range(1..=2))
-                    .map(|i| {
-                        // A new column, or one replaced in place.
-                        let name = if rng.random_bool(0.3) {
-                            pick(rng, &df.column_names()).to_string()
-                        } else {
-                            format!("w{step}_{i}")
-                        };
-                        derived(rng, df, &name)
-                    })
-                    .collect();
-                Op::WithColumns(exprs)
-            }
-            4 => {
-                // Group-by keys may not repeat.
-                let keys = some_columns(rng, df, 2);
-                let aggs = (0..rng.random_range(1..=3))
-                    .map(|i| random_agg(rng, df, i))
-                    .collect();
-                let options = GroupByOptions::new()
-                    .dropna(rng.random_bool(0.3))
-                    .nan_is_null(rng.random_bool(0.7));
-                Op::Aggregate {
-                    keys,
-                    options,
-                    aggs,
-                }
-            }
-            5 => Op::Sort {
-                by: sort_keys(rng, df),
-                options: sort_options(rng),
-            },
-            6 => Op::TopK {
-                by: sort_keys(rng, df),
-                k: rng.random_range(0..=rows + 2),
-                options: sort_options(rng),
-            },
-            7 => Op::Head(rng.random_range(0..=rows + 1)),
-            // Joins and concats grow the frame: keep it small.
-            8 if rows <= 40 => {
-                let left_on = some_columns(rng, df, 2);
-                let how = *pick(rng, &[How::Inner, How::Left, How::Outer]);
-                let options = JoinOptions::new()
-                    .nulls_equal(rng.random_bool(0.7))
-                    .nan_is_null(rng.random_bool(0.7));
-                let (right, right_on) = if rng.random_bool(0.25) {
-                    (None, left_on.clone())
-                } else {
-                    let (r, right_on) = right_frame(rng, df, &left_on);
-                    let filter = rng.random_bool(0.3).then(|| predicate(rng, &r));
-                    (Some((r, filter)), right_on)
-                };
-                Op::Join {
-                    how,
-                    right,
-                    left_on,
-                    right_on,
-                    options,
-                }
-            }
-            9 if rows <= 100 => Op::ConcatSelf(predicate(rng, df)),
-            _ => continue,
-        };
+        let kind = rng.random_range(0..10);
+        if let Some(op) = op_of_kind(rng, df, step, kind) {
+            return op;
+        }
     }
+}
+
+// Some of the operations `op_of_kind` generates, by its `kind` argument
+// (the arms of its `match`).
+const FILTER: usize = 0;
+const WITH_COLUMNS: usize = 3;
+const AGGREGATE: usize = 4;
+const SORT: usize = 5;
+const HEAD: usize = 7;
+const JOIN: usize = 8;
+const CONCAT: usize = 9;
+
+// An operation of the given kind (0..10, filters twice as likely), or
+// `None` when that kind would grow a large frame.
+fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Option<Op> {
+    let rows = df.shape().0;
+    Some(match kind {
+        0 | 1 => Op::Filter(predicate(rng, df)),
+        2 => {
+            let mut exprs: Vec<Expr> = some_columns(rng, df, 4).iter().map(|n| col(n)).collect();
+            if rng.random_bool(0.3) {
+                exprs.push(derived(rng, df, &format!("s{step}")));
+            }
+            if rng.random_bool(0.03) {
+                exprs.push(exprs[0].clone());
+            }
+            Op::Select(exprs)
+        }
+        3 => {
+            let exprs = (0..rng.random_range(1..=2))
+                .map(|i| {
+                    // A new column, or one replaced in place.
+                    let name = if rng.random_bool(0.3) {
+                        pick(rng, &df.column_names()).to_string()
+                    } else {
+                        format!("w{step}_{i}")
+                    };
+                    derived(rng, df, &name)
+                })
+                .collect();
+            Op::WithColumns(exprs)
+        }
+        4 => {
+            // Group-by keys may not repeat.
+            let keys = some_columns(rng, df, 2);
+            let aggs = (0..rng.random_range(1..=3))
+                .map(|i| random_agg(rng, df, i))
+                .collect();
+            let options = GroupByOptions::new()
+                .dropna(rng.random_bool(0.3))
+                .nan_is_null(rng.random_bool(0.7));
+            Op::Aggregate {
+                keys,
+                options,
+                aggs,
+            }
+        }
+        5 => Op::Sort {
+            by: sort_keys(rng, df),
+            options: sort_options(rng),
+        },
+        6 => Op::TopK {
+            by: sort_keys(rng, df),
+            k: rng.random_range(0..=rows + 2),
+            options: sort_options(rng),
+        },
+        7 => Op::Head(rng.random_range(0..=rows + 1)),
+        // Joins and concats grow the frame: keep it small.
+        JOIN if rows <= 40 => {
+            let left_on = some_columns(rng, df, 2);
+            let how = *pick(rng, &[How::Inner, How::Left, How::Outer]);
+            let options = JoinOptions::new()
+                .nulls_equal(rng.random_bool(0.7))
+                .nan_is_null(rng.random_bool(0.7));
+            let (right, right_on) = if rng.random_bool(0.25) {
+                (None, left_on.clone())
+            } else {
+                let (r, right_on) = right_frame(rng, df, &left_on);
+                let filter = rng.random_bool(0.3).then(|| predicate(rng, &r));
+                (Some((r, filter)), right_on)
+            };
+            Op::Join {
+                how,
+                right,
+                left_on,
+                right_on,
+                options,
+            }
+        }
+        CONCAT if rows <= 100 => Op::ConcatSelf(predicate(rng, df)),
+        _ => return None,
+    })
+}
+
+// The kinds of the last two steps of a chain that ends like the plans the
+// optimizer rewrites: a filter right after a join, sort, `with_columns`,
+// concat or group-by, or a head right after a sort.
+fn random_tail(rng: &mut StdRng) -> [usize; 2] {
+    *pick(
+        rng,
+        &[
+            [JOIN, FILTER],
+            [SORT, FILTER],
+            [WITH_COLUMNS, FILTER],
+            [CONCAT, FILTER],
+            [AGGREGATE, FILTER],
+            [SORT, HEAD],
+        ],
+    )
 }
 
 // ---- the comparison ----
@@ -606,13 +663,19 @@ fn fail(case: usize, lf: &LazyFrame, what: String) -> ! {
     panic!("plan {case} (seed {SEED:#x}): {what}\n{}", lf.explain())
 }
 
-// Lazy against eager for one chain; returns whether the chain was valid.
-fn compare(case: usize, lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) -> bool {
-    match (lf.collect(), eager) {
+// The plan as built against eager for one chain, then the optimized plans
+// against the plan as built; returns the plan as built's result.
+fn compare(
+    case: usize,
+    lf: &LazyFrame,
+    eager: Result<DataFrame, RusticFramesError>,
+) -> Result<DataFrame, RusticFramesError> {
+    let as_built = lf.collect_with(OptimizeOptions::none());
+    match (&as_built, eager) {
         (Ok(lazy), Ok(eager)) => {
             let checked = catch_unwind(AssertUnwindSafe(|| {
-                assert_bit_identical(&lazy, &eager);
-                assert_schema_matches(lf, &lazy);
+                assert_bit_identical(lazy, &eager);
+                assert_schema_matches(lf, lazy);
             }));
             if checked.is_err() {
                 fail(
@@ -621,7 +684,6 @@ fn compare(case: usize, lf: &LazyFrame, eager: Result<DataFrame, RusticFramesErr
                     "lazy and eager results differ (see the panic above)".to_string(),
                 );
             }
-            true
         }
         (Err(lazy), Err(eager)) => {
             let schema = lf.schema();
@@ -641,16 +703,42 @@ fn compare(case: usize, lf: &LazyFrame, eager: Result<DataFrame, RusticFramesErr
             }
             match schema {
                 Err(e) if format!("{e:?}") == format!("{lazy:?}") => {}
-                Ok(_) if data_dependent(&lazy) => {}
+                Ok(_) if data_dependent(lazy) => {}
                 other => fail(
                     case,
                     lf,
                     format!("collect error {lazy:?}, schema() {other:?}"),
                 ),
             }
-            false
         }
         (lazy, eager) => fail(case, lf, format!("lazy {lazy:?}, eager {eager:?}")),
+    }
+    let optimized = catch_unwind(AssertUnwindSafe(|| {
+        assert_optimized_like_as_built(lf, &as_built);
+    }));
+    if optimized.is_err() {
+        fail(
+            case,
+            lf,
+            "an optimized plan differs from the plan as built (see the panic above)".to_string(),
+        );
+    }
+    as_built
+}
+
+// A source for a chain: `df` itself, or, one time in five, `df` written to
+// a Parquet file and scanned, with its eager twin read back from the file
+// (the file is removed when the returned guard drops).
+fn random_source(rng: &mut StdRng, df: DataFrame) -> (LazyFrame, DataFrame, Option<TempFile>) {
+    if rng.random_bool(0.2) {
+        let file = TempFile::new("random_plan", "parquet");
+        let path = file.path.to_str().unwrap();
+        write_parquet(&df, path).unwrap();
+        let lf = scan_parquet(path).unwrap();
+        let eager = read_parquet(path).unwrap();
+        (lf, eager, Some(file))
+    } else {
+        (df.lazy(), df, None)
     }
 }
 
@@ -659,27 +747,46 @@ fn test_random_plans_match_eager() {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut valid = 0;
     let mut valid_ops = [0usize; KINDS];
+    let (mut tails, mut scans, mut value_errors) = (0, 0, 0);
     for case in 0..PLANS {
-        let source = random_frame(&mut rng);
-        let mut lf = source.lazy();
+        let frame = random_frame(&mut rng);
+        let (mut lf, source, _file) = random_source(&mut rng, frame);
+        let scanned = _file.is_some();
         let mut eager = Ok(source);
         let mut kinds = Vec::new();
-        for step in 0..rng.random_range(1..=6) {
+        let steps = rng.random_range(1..=6);
+        let tail = rng.random_bool(0.4).then(|| random_tail(&mut rng));
+        for step in 0..steps + if tail.is_some() { 2 } else { 0 } {
             let Ok(df) = &eager else { break };
-            let op = random_op(&mut rng, df, step);
+            let op = match tail {
+                Some(pair) if step >= steps => {
+                    let kind = pair[step - steps];
+                    match op_of_kind(&mut rng, df, step, kind) {
+                        Some(op) => op,
+                        None => random_op(&mut rng, df, step),
+                    }
+                }
+                _ => random_op(&mut rng, df, step),
+            };
             kinds.push(op.kind());
             lf = lazy_step(&lf, &op);
             eager = eager_step(df, &op);
         }
-        if compare(case, &lf, eager) {
-            valid += 1;
-            for k in kinds {
-                valid_ops[k] += 1;
+        match compare(case, &lf, eager) {
+            Err(e) => value_errors += usize::from(data_dependent(&e)),
+            Ok(_) => {
+                valid += 1;
+                tails += usize::from(tail.is_some());
+                scans += usize::from(scanned);
+                for k in kinds {
+                    valid_ops[k] += 1;
+                }
             }
         }
     }
-    // The generator must mostly build valid plans, using every operation,
-    // or the test would compare little but errors.
+    // The generator must mostly build valid plans, using every operation
+    // and both kinds of source, or the test would compare little but
+    // errors.
     assert!(
         valid >= PLANS * 3 / 5,
         "only {valid} of {PLANS} plans are valid"
@@ -687,4 +794,15 @@ fn test_random_plans_match_eager() {
     for (kind, n) in valid_ops.iter().enumerate() {
         assert!(*n >= 20, "operation {kind} is in only {n} valid plans");
     }
+    assert!(
+        tails >= PLANS / 5,
+        "only {tails} valid plans end in a rewritable shape"
+    );
+    assert!(scans >= PLANS / 10, "only {scans} valid plans scan Parquet");
+    // And enough plans must overflow or divide by zero for the optimized
+    // plans' value errors to be compared.
+    assert!(
+        value_errors >= PLANS / 40,
+        "only {value_errors} plans fail on values"
+    );
 }
