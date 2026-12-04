@@ -615,3 +615,85 @@ fn test_the_arithmetic_classifier_agrees_with_evaluation() {
     );
     assert!(flagged > overflowed, "{flagged} flagged");
 }
+
+// One expression of every kind, each reading columns through its
+// sub-expressions, with repeated and nested references.
+fn one_expr_of_each_kind() -> Vec<Expr> {
+    vec![
+        col("a"),
+        lit(1),
+        col("a").alias("x"),
+        col("a").alias("x").alias("y"),
+        col("b") + col("a") * col("b"),
+        (col("a") + lit(1)).gt(col("c").alias("z")),
+        !col("m"),
+        !(col("m") & col("n").is_null()),
+        col("s").is_in(["p", "q"]),
+        (col("a") - col("b")).is_in([1, 2]),
+        col("a").is_null(),
+        col("a").alias("x").is_not_null(),
+        col("s").starts_with("PRO'MO"),
+        col("t").alias("s").starts_with("x") | col("s").eq(lit("t")),
+    ]
+}
+
+// The columns an expression reads: each once, in the order of the first
+// reference, left operand before right, through every kind of expression.
+#[test]
+fn test_column_refs_of_every_kind_of_expression() {
+    use crate::lazy::optimize::analysis::column_refs;
+    let refs: Vec<Vec<String>> = one_expr_of_each_kind()
+        .iter()
+        .map(|e| column_refs(e).iter().map(|c| c.to_string()).collect())
+        .collect();
+    let want: Vec<Vec<&str>> = vec![
+        vec!["a"],
+        vec![],
+        vec!["a"],
+        vec!["a"],
+        vec!["b", "a"],
+        vec!["a", "c"],
+        vec!["m"],
+        vec!["m", "n"],
+        vec!["s"],
+        vec!["a", "b"],
+        vec!["a"],
+        vec!["a"],
+        vec!["s"],
+        vec!["t", "s"],
+    ];
+    assert_eq!(refs, want);
+}
+
+// Renaming the columns an expression reads changes only those names:
+// aliases, literals, operators, `is_in` values and prefixes are kept.
+#[test]
+fn test_rename_columns_of_every_kind_of_expression() {
+    use crate::lazy::optimize::analysis::rename_columns;
+    let upper = |c: &Arc<str>| Arc::from(c.to_uppercase().as_str());
+    let renamed: Vec<String> = one_expr_of_each_kind()
+        .iter()
+        .map(|e| rename_columns(e, &upper).to_string())
+        .collect();
+    let want = [
+        "A",
+        "1",
+        "A AS x",
+        "A AS x AS y",
+        "B + (A * B)",
+        "(A + 1) > (C AS z)",
+        "!M",
+        "!(M & N is null)",
+        "S in ('p', 'q')",
+        "(A - B) in (1, 2)",
+        "A is null",
+        "(A AS x) is not null",
+        "S starts with 'PRO''MO'",
+        "(T AS s) starts with 'x' | (S == 't')",
+    ];
+    assert_eq!(renamed, want);
+    // The identity keeps every expression as it was.
+    for e in one_expr_of_each_kind() {
+        assert_eq!(rename_columns(&e, &|c| Arc::clone(c)), e);
+    }
+}
