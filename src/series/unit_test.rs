@@ -3146,3 +3146,72 @@ nan_semantics_tests!(
     f32,
     Numeric::float32
 );
+
+// sum/mean on every integer width: exact (no wrapping), `f64` results.
+macro_rules! int_sum_mean_tests {
+    ($($(#[$meta:meta])* $name:ident: $ty:ty),* $(,)?) => {$(
+        #[test]
+        $(#[$meta])*
+        fn $name() {
+            // pandas: Series([1, 2, 3, None, 4]).sum() == 10, .mean() == 2.5
+            let s = Series::from("x", vec![Some(1 as $ty), Some(2), Some(3), None, Some(4)]);
+            assert_eq!(s.sum().unwrap(), 10.0);
+            assert_eq!(s.mean().unwrap(), 2.5);
+
+            // No values: sum is 0, mean is NaN.
+            let nulls = Series::from("x", vec![None::<$ty>, None]);
+            assert_eq!(nulls.sum().unwrap(), 0.0);
+            assert!(nulls.mean().unwrap().is_nan());
+            let empty = Series::from("x", Vec::<$ty>::new());
+            assert_eq!(empty.sum().unwrap(), 0.0);
+            assert!(empty.mean().unwrap().is_nan());
+
+            // Exact at the extremes: nothing wraps in the element type.
+            let ends = vec![<$ty>::MAX, <$ty>::MAX, <$ty>::MIN, 1];
+            let exact: i128 = ends.iter().map(|&v| v as i128).sum();
+            let s = Series::from("x", ends);
+            assert_eq!(s.sum().unwrap(), exact as f64);
+            assert_eq!(s.mean().unwrap(), exact as f64 / 4.0);
+
+            // Long enough for the parallel path, with nulls.
+            let vals: Vec<Option<$ty>> = (0..200_000usize)
+                .map(|i| (i % 7 != 3).then(|| (i % 100) as $ty))
+                .collect();
+            let exact: i128 = vals.iter().flatten().map(|&v| v as i128).sum();
+            let count = vals.iter().flatten().count();
+            let s = Series::from("x", vals);
+            assert_eq!(s.sum().unwrap(), exact as f64);
+            assert_eq!(s.mean().unwrap(), exact as f64 / count as f64);
+        }
+    )*};
+}
+
+int_sum_mean_tests!(
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_int8: i8,
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_int16: i16,
+    test_sum_mean_int32_exact: i32,
+    test_sum_mean_int64_exact: i64,
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_uint8: u8,
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_uint16: u16,
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_uint32: u32,
+    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+    test_sum_mean_uint64: u64,
+);
+
+#[test]
+#[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+fn test_sum_uint64_does_not_wrap() {
+    // pandas wraps a uint64 sum past 2^64 - 1 (four times 2^63 gives 0);
+    // the sum here is exact and only rounded to f64 at the end.
+    let s = Series::from("x", vec![1u64 << 63; 4]);
+    assert_eq!(s.sum().unwrap(), 2f64.powi(65));
+    // pandas: Series([2**64 - 6, 3], dtype="uint64").sum() == 2**64 - 3
+    let s = Series::from("x", vec![u64::MAX - 5, 3]);
+    assert_eq!(s.sum().unwrap(), 18446744073709551613u64 as f64);
+    assert_eq!(s.mean().unwrap(), 9.223372036854776e18);
+}

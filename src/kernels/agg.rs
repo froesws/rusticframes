@@ -276,7 +276,7 @@ pub(crate) trait FloatSum: Kernels {
 }
 
 /// Exact integer sum kernels.
-pub(crate) trait IntSum: Kernels {
+pub(crate) trait IntSum: Copy + Send + Sync + 'static {
     fn sum(level: SimdLevel, v: &[Self]) -> i128;
     fn sum_masked(level: SimdLevel, v: &[Self], valid: &[u64]) -> i128;
 }
@@ -354,6 +354,20 @@ impl IntSum for i64 {
         k(level, v, valid)
     }
 }
+
+macro_rules! int_sum_stub {
+    ($($t:ty),*) => {$(
+        impl IntSum for $t {
+            fn sum(_: SimdLevel, _: &[$t]) -> i128 {
+                todo!("parity: Series sum and mean for every integer type")
+            }
+            fn sum_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> i128 {
+                todo!("parity: Series sum and mean for every integer type")
+            }
+        }
+    )*};
+}
+int_sum_stub!(i8, i16, u8, u16, u32, u64);
 
 // ------------------------------------------------------------- drivers --
 
@@ -479,7 +493,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Float32Array, Float64Array, Int32Array, Int64Array};
+    use arrow::array::{
+        Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, UInt8Array,
+        UInt16Array, UInt32Array, UInt64Array,
+    };
 
     // Lengths around lane, word and block boundaries.
     const LENS: [usize; 9] = [0, 1, 15, 17, 63, 65, 1000, 16_384, 40_000];
@@ -610,4 +627,51 @@ mod tests {
         let none = Int32Array::from(vec![None, None]);
         assert_eq!(min_max(level, &none, true), None);
     }
+
+    // Every integer width, at every SIMD level: exact and bit-identical.
+    macro_rules! int_width_sum_tests {
+        ($($name:ident: $arr:ident, $ty:ty),* $(,)?) => {$(
+            #[test]
+            #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
+            fn $name() {
+                for len in LENS {
+                    for nulls in [false, true] {
+                        let a: $arr = (0..len)
+                            .map(|i| {
+                                (!nulls || i % 5 != 1).then(|| {
+                                    let x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                                    if i % 3 == 0 { x as $ty } else { (x >> 40) as $ty }
+                                })
+                            })
+                            .collect();
+                        let expected: i128 = a.iter().flatten().map(|v| v as i128).sum();
+                        for level in SimdLevel::available() {
+                            assert_eq!(
+                                sum_int(level, &a),
+                                expected,
+                                "{level} len {len} nulls {nulls}"
+                            );
+                        }
+                    }
+                }
+                let top = vec![<$ty>::MAX; 40_000];
+                let a = $arr::from(top);
+                for level in SimdLevel::available() {
+                    assert_eq!(sum_int(level, &a), <$ty>::MAX as i128 * 40_000);
+                }
+                let bottom = $arr::from(vec![<$ty>::MIN; 40_000]);
+                for level in SimdLevel::available() {
+                    assert_eq!(sum_int(level, &bottom), <$ty>::MIN as i128 * 40_000);
+                }
+            }
+        )*};
+    }
+    int_width_sum_tests!(
+        test_int8_sums_are_exact_at_every_level: Int8Array, i8,
+        test_int16_sums_are_exact_at_every_level: Int16Array, i16,
+        test_uint8_sums_are_exact_at_every_level: UInt8Array, u8,
+        test_uint16_sums_are_exact_at_every_level: UInt16Array, u16,
+        test_uint32_sums_are_exact_at_every_level: UInt32Array, u32,
+        test_uint64_sums_are_exact_at_every_level: UInt64Array, u64,
+    );
 }
