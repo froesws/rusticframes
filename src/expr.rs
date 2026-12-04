@@ -84,6 +84,7 @@ use arrow::datatypes::{
     DataType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type,
     UInt16Type, UInt32Type, UInt64Type,
 };
+use std::fmt;
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 use std::sync::Arc;
 
@@ -534,6 +535,20 @@ impl Not for Expr {
 
     fn not(self) -> Expr {
         Expr::not(self)
+    }
+}
+
+/// The expression as text, as `LazyFrame::explain` prints it: `a > 1`,
+/// `price * (1.0 - disc) AS revenue`, `mode in ('MAIL', 'SHIP')`.
+///
+/// This is not the result name ([`Expr::evaluate`] keeps naming results as
+/// the module docs describe): strings are quoted (a `'` inside is doubled),
+/// aliases show as `AS name` instead of replacing the expression, and an
+/// operand that is itself arithmetic, a comparison, a logical combination
+/// or an alias is wrapped in parentheses.
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!("M2: Display for Expr {self:?} (width {:?})", f.width())
     }
 }
 
@@ -2810,6 +2825,187 @@ mod tests {
             let s = e.evaluate(&empty).unwrap();
             assert_eq!(s.len(), 0);
             assert_eq!(s.dtype(), &DataType::Boolean);
+        }
+    }
+
+    // Checks `Display` against the exact expected text.
+    fn shows(e: Expr, expected: &str) {
+        assert_eq!(e.to_string(), expected, "{e:?}");
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_columns_and_literals() {
+        shows(col("l_shipdate"), "l_shipdate");
+        shows(col("col A"), "col A");
+        shows(lit(7), "7");
+        shows(lit(-3i64), "-3");
+        shows(lit(1.5), "1.5");
+        shows(lit(-0.25), "-0.25");
+        // A whole float keeps its decimal point, so `2.0` and `2` differ.
+        shows(lit(2.0), "2.0");
+        shows(lit(-0.0), "-0.0");
+        shows(lit(f64::NAN), "NaN");
+        shows(lit(f64::INFINITY), "inf");
+        shows(lit(true), "true");
+        shows(lit(false), "false");
+        shows(lit_date(1995, 3, 15), "1995-03-15");
+        shows(lit_date(1969, 12, 31), "1969-12-31");
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_quotes_strings_and_doubles_quotes() {
+        shows(lit("BUILDING"), "'BUILDING'");
+        shows(lit("O'Brien"), "'O''Brien'");
+        shows(lit("''"), "''''''");
+        shows(lit(""), "''");
+        shows(
+            col("c_mktsegment").eq(lit("BUILDING")),
+            "c_mktsegment == 'BUILDING'",
+        );
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_binary_operators() {
+        shows(col("a") + col("b"), "a + b");
+        shows(col("a") - lit(1), "a - 1");
+        shows(col("a") * lit(2.0), "a * 2.0");
+        shows(col("a") / col("b"), "a / b");
+        shows(col("a") % lit(3), "a % 3");
+        shows(col("a").eq(lit(1)), "a == 1");
+        shows(col("a").neq(lit(1)), "a != 1");
+        shows(col("a").lt(lit(1)), "a < 1");
+        shows(col("a").lt_eq(lit(1)), "a <= 1");
+        shows(col("a").gt(lit(1)), "a > 1");
+        shows(col("a").gt_eq(lit(1)), "a >= 1");
+        shows(col("p") & col("q"), "p & q");
+        shows(col("p") | col("q"), "p | q");
+        shows(
+            col("l_shipdate").gt(lit_date(1995, 3, 15)),
+            "l_shipdate > 1995-03-15",
+        );
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_wraps_nested_operands_in_parentheses() {
+        // The top level has no parentheses; a binary operand always has them.
+        shows(
+            col("l_extendedprice") * (lit(1.0) - col("l_discount")),
+            "l_extendedprice * (1.0 - l_discount)",
+        );
+        shows((col("a") + col("b")) * col("c"), "(a + b) * c");
+        shows(col("a") + col("b") + col("c"), "(a + b) + c");
+        shows(
+            (col("a") - col("b")) / (col("c") - col("d")),
+            "(a - b) / (c - d)",
+        );
+        shows(col("x").between(lit(1), lit(5)), "(x >= 1) & (x <= 5)");
+        shows(
+            col("mode").is_in(["MAIL", "SHIP"]) & col("disc").between(lit(0.05), lit(0.07)),
+            "mode in ('MAIL', 'SHIP') & ((disc >= 0.05) & (disc <= 0.07))",
+        );
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_aliases() {
+        // At the top level the aliased expression is not wrapped.
+        shows(
+            (col("l_extendedprice") * (lit(1.0) - col("l_discount"))).alias("revenue"),
+            "l_extendedprice * (1.0 - l_discount) AS revenue",
+        );
+        shows(col("a").alias("b"), "a AS b");
+        shows(lit("x").alias("tag"), "'x' AS tag");
+        shows(col("a").alias("x").alias("y"), "a AS x AS y");
+        // As an operand it is wrapped.
+        shows(col("a").alias("x") + lit(1), "(a AS x) + 1");
+        shows(lit(1).alias("one") + col("i"), "(1 AS one) + i");
+        shows(
+            (col("a") + col("b")).alias("s").gt(lit(0)),
+            "(a + b AS s) > 0",
+        );
+        shows(col("a").alias("x").is_null(), "(a AS x) is null");
+        shows(!col("p").alias("q"), "!(p AS q)");
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_not() {
+        shows(!col("flag"), "!flag");
+        shows(!lit(true), "!true");
+        shows(!!col("flag"), "!!flag");
+        shows(!col("a").gt(lit(1)), "!(a > 1)");
+        shows(!(col("p") & col("q")), "!(p & q)");
+        // The postfix forms are wrapped too, so `!` never reads as binding
+        // only to their operand.
+        shows(!col("x").is_null(), "!(x is null)");
+        shows(!col("x").is_in([1, 2]), "!(x in (1, 2))");
+        shows(!col("t").starts_with("A"), "!(t starts with 'A')");
+        // And a negation under a postfix form stays unwrapped.
+        shows((!col("flag")).is_null(), "!flag is null");
+        shows(!col("p") & col("q"), "!p & q");
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_membership_nulls_and_prefixes() {
+        shows(col("x").is_in([1, 2]), "x in (1, 2)");
+        shows(col("x").is_in([1.0, 2.5]), "x in (1.0, 2.5)");
+        shows(
+            col("x").is_in(["MAIL", "O'Brien"]),
+            "x in ('MAIL', 'O''Brien')",
+        );
+        shows(col("x").is_in([true]), "x in (true)");
+        shows(col("x").is_in(Vec::<i64>::new()), "x in ()");
+        shows(
+            Expr::IsIn {
+                expr: Box::new(col("d")),
+                values: vec![Literal::Date32(0), Literal::Date32(1)],
+            },
+            "d in (1970-01-01, 1970-01-02)",
+        );
+        shows((col("a") + lit(1)).is_in([2]), "(a + 1) in (2)");
+        shows(col("x").is_null(), "x is null");
+        shows(col("x").is_not_null(), "x is not null");
+        shows((col("a") + col("b")).is_not_null(), "(a + b) is not null");
+        shows(
+            col("p_type").starts_with("PROMO"),
+            "p_type starts with 'PROMO'",
+        );
+        shows(col("t").starts_with("it's"), "t starts with 'it''s'");
+        shows(col("t").starts_with(""), "t starts with ''");
+        shows(
+            col("x").is_null() | col("y").is_not_null(),
+            "x is null | y is not null",
+        );
+    }
+
+    #[test]
+    #[ignore = "M2: Display for expressions not implemented yet"]
+    fn test_display_is_not_the_result_name() {
+        // `Display` is a separate printer: result names stay as they were.
+        let df = DataFrame::new(vec![
+            Series::from("s", vec!["O'Brien", "x"]),
+            Series::from("a", vec![1i64, 2]),
+        ])
+        .unwrap();
+        let cases = [
+            (
+                col("s").eq(lit("O'Brien")),
+                "s == O'Brien",
+                "s == 'O''Brien'",
+            ),
+            (col("a").alias("x") + lit(1), "x + 1", "(a AS x) + 1"),
+            (col("a").alias("x"), "x", "a AS x"),
+            (col("s").is_in(["x"]), "s in ('x')", "s in ('x')"),
+            (lit("x"), "literal", "'x'"),
+        ];
+        for (e, name, text) in cases {
+            assert_eq!(e.evaluate(&df).unwrap().name(), name);
+            assert_eq!(e.to_string(), text);
         }
     }
 }
