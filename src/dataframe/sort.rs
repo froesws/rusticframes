@@ -4,7 +4,6 @@
 //! `PAR_MIN_LEN` (65 536 elements) uses a parallel sort.
 
 use crate::Series;
-use crate::expected_array;
 use crate::{DataFrame, RusticFramesError};
 use arrow::array::Array;
 use arrow::datatypes::{DataType, TimeUnit};
@@ -144,14 +143,11 @@ fn sort_keyed_float_desc<F: TotalCmp + Copy + Send + Sync>(
 // Parameters:
 //   $sort_col:  the `&Series` being sorted
 //   $array_ty:  the concrete Arrow array type (e.g. `Int32Array`)
-//   $label:     human-readable type name for error messages
 //   $ascending: `true` for smallest-first, `false` for largest-first
 //   $ranks:     whether to also compute per-row ranks
 macro_rules! sort_keys_ord {
-    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr, $ranks:expr) => {{
-        let arr = $sort_col
-            .as_primitive::<$array_ty>()
-            .ok_or_else(|| expected_array($label))?;
+    ($sort_col:expr, $array_ty:ty, $ascending:expr, $ranks:expr) => {{
+        let arr = $sort_col.downcast::<$array_ty>()?;
         let keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
@@ -165,10 +161,8 @@ macro_rules! sort_keys_ord {
 
 // Same key-precompute strategy for float columns, comparing with total_cmp.
 macro_rules! sort_keys_float {
-    ($sort_col:expr, $array_ty:ty, $label:expr, $ascending:expr, $ranks:expr) => {{
-        let arr = $sort_col
-            .as_primitive::<$array_ty>()
-            .ok_or_else(|| expected_array($label))?;
+    ($sort_col:expr, $array_ty:ty, $ascending:expr, $ranks:expr) => {{
+        let arr = $sort_col.downcast::<$array_ty>()?;
         let keyed: Vec<(Option<_>, usize)> = (0..arr.len())
             .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
             .collect();
@@ -192,47 +186,19 @@ fn sort_column(
 ) -> Result<Sorted, RusticFramesError> {
     Ok(match sort_col.dtype() {
         DataType::Int32 => {
-            sort_keys_ord!(
-                sort_col,
-                arrow::array::Int32Array,
-                "Int32Array",
-                ascending,
-                ranks
-            )
+            sort_keys_ord!(sort_col, arrow::array::Int32Array, ascending, ranks)
         }
         DataType::Int64 => {
-            sort_keys_ord!(
-                sort_col,
-                arrow::array::Int64Array,
-                "Int64Array",
-                ascending,
-                ranks
-            )
+            sort_keys_ord!(sort_col, arrow::array::Int64Array, ascending, ranks)
         }
         DataType::Float32 => {
-            sort_keys_float!(
-                sort_col,
-                arrow::array::Float32Array,
-                "Float32Array",
-                ascending,
-                ranks
-            )
+            sort_keys_float!(sort_col, arrow::array::Float32Array, ascending, ranks)
         }
         DataType::Float64 => {
-            sort_keys_float!(
-                sort_col,
-                arrow::array::Float64Array,
-                "Float64Array",
-                ascending,
-                ranks
-            )
+            sort_keys_float!(sort_col, arrow::array::Float64Array, ascending, ranks)
         }
         DataType::Utf8 => {
-            let arr = sort_col
-                .data()
-                .as_any()
-                .downcast_ref::<arrow::array::StringArray>()
-                .ok_or_else(|| expected_array("StringArray"))?;
+            let arr = sort_col.downcast::<arrow::array::StringArray>()?;
 
             let keyed: Vec<(Option<&str>, usize)> = (0..arr.len())
                 .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
@@ -244,57 +210,39 @@ fn sort_column(
             }
         }
         DataType::Date32 => {
-            sort_keys_ord!(
-                sort_col,
-                arrow::array::Date32Array,
-                "Date32Array",
-                ascending,
-                ranks
-            )
+            sort_keys_ord!(sort_col, arrow::array::Date32Array, ascending, ranks)
         }
         DataType::Date64 => {
-            sort_keys_ord!(
-                sort_col,
-                arrow::array::Date64Array,
-                "Date64Array",
-                ascending,
-                ranks
-            )
+            sort_keys_ord!(sort_col, arrow::array::Date64Array, ascending, ranks)
         }
         DataType::Timestamp(unit, _) => match unit {
             TimeUnit::Second => sort_keys_ord!(
                 sort_col,
                 arrow::array::TimestampSecondArray,
-                "TimestampSecondArray",
                 ascending,
                 ranks
             ),
             TimeUnit::Millisecond => sort_keys_ord!(
                 sort_col,
                 arrow::array::TimestampMillisecondArray,
-                "TimestampMillisecondArray",
                 ascending,
                 ranks
             ),
             TimeUnit::Microsecond => sort_keys_ord!(
                 sort_col,
                 arrow::array::TimestampMicrosecondArray,
-                "TimestampMicrosecondArray",
                 ascending,
                 ranks
             ),
             TimeUnit::Nanosecond => sort_keys_ord!(
                 sort_col,
                 arrow::array::TimestampNanosecondArray,
-                "TimestampNanosecondArray",
                 ascending,
                 ranks
             ),
         },
         DataType::Boolean => {
-            let arr = sort_col
-                .as_primitive::<arrow::array::BooleanArray>()
-                .ok_or_else(|| expected_array("BooleanArray"))?;
+            let arr = sort_col.downcast::<arrow::array::BooleanArray>()?;
             let keyed: Vec<(Option<bool>, usize)> = (0..arr.len())
                 .map(|i| (arr.is_valid(i).then(|| arr.value(i)), i))
                 .collect();
@@ -331,10 +279,8 @@ fn cmp_row_values(
 // Builds a `RowCmp` over a primitive array; `$cmp` compares two values
 // (`Ord::cmp`, or `total_cmp` for floats).
 macro_rules! row_cmp_primitive {
-    ($col:expr, $array_ty:ty, $label:expr, $ascending:expr, $cmp:path) => {{
-        let arr = $col
-            .as_primitive::<$array_ty>()
-            .ok_or_else(|| expected_array($label))?;
+    ($col:expr, $array_ty:ty, $ascending:expr, $cmp:path) => {{
+        let arr = $col.downcast::<$array_ty>()?;
         let ascending = $ascending;
         Box::new(move |a: usize, b: usize| {
             cmp_row_values(arr.is_valid(a), arr.is_valid(b), ascending, || {
@@ -347,20 +293,16 @@ macro_rules! row_cmp_primitive {
 fn row_cmp(col: &Series, ascending: bool) -> Result<RowCmp<'_>, RusticFramesError> {
     use arrow::array::*;
     Ok(match col.dtype() {
-        DataType::Int32 => row_cmp_primitive!(col, Int32Array, "Int32Array", ascending, Ord::cmp),
-        DataType::Int64 => row_cmp_primitive!(col, Int64Array, "Int64Array", ascending, Ord::cmp),
+        DataType::Int32 => row_cmp_primitive!(col, Int32Array, ascending, Ord::cmp),
+        DataType::Int64 => row_cmp_primitive!(col, Int64Array, ascending, Ord::cmp),
         DataType::Float32 => {
-            row_cmp_primitive!(col, Float32Array, "Float32Array", ascending, f32::total_cmp)
+            row_cmp_primitive!(col, Float32Array, ascending, f32::total_cmp)
         }
         DataType::Float64 => {
-            row_cmp_primitive!(col, Float64Array, "Float64Array", ascending, f64::total_cmp)
+            row_cmp_primitive!(col, Float64Array, ascending, f64::total_cmp)
         }
         DataType::Utf8 => {
-            let arr = col
-                .data()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| expected_array("StringArray"))?;
+            let arr = col.downcast::<StringArray>()?;
             Box::new(move |a: usize, b: usize| {
                 cmp_row_values(arr.is_valid(a), arr.is_valid(b), ascending, || {
                     arr.value(a).cmp(arr.value(b))
@@ -368,43 +310,25 @@ fn row_cmp(col: &Series, ascending: bool) -> Result<RowCmp<'_>, RusticFramesErro
             })
         }
         DataType::Date32 => {
-            row_cmp_primitive!(col, Date32Array, "Date32Array", ascending, Ord::cmp)
+            row_cmp_primitive!(col, Date32Array, ascending, Ord::cmp)
         }
         DataType::Date64 => {
-            row_cmp_primitive!(col, Date64Array, "Date64Array", ascending, Ord::cmp)
+            row_cmp_primitive!(col, Date64Array, ascending, Ord::cmp)
         }
         DataType::Timestamp(unit, _) => match unit {
-            TimeUnit::Second => row_cmp_primitive!(
-                col,
-                TimestampSecondArray,
-                "TimestampSecondArray",
-                ascending,
-                Ord::cmp
-            ),
-            TimeUnit::Millisecond => row_cmp_primitive!(
-                col,
-                TimestampMillisecondArray,
-                "TimestampMillisecondArray",
-                ascending,
-                Ord::cmp
-            ),
-            TimeUnit::Microsecond => row_cmp_primitive!(
-                col,
-                TimestampMicrosecondArray,
-                "TimestampMicrosecondArray",
-                ascending,
-                Ord::cmp
-            ),
-            TimeUnit::Nanosecond => row_cmp_primitive!(
-                col,
-                TimestampNanosecondArray,
-                "TimestampNanosecondArray",
-                ascending,
-                Ord::cmp
-            ),
+            TimeUnit::Second => row_cmp_primitive!(col, TimestampSecondArray, ascending, Ord::cmp),
+            TimeUnit::Millisecond => {
+                row_cmp_primitive!(col, TimestampMillisecondArray, ascending, Ord::cmp)
+            }
+            TimeUnit::Microsecond => {
+                row_cmp_primitive!(col, TimestampMicrosecondArray, ascending, Ord::cmp)
+            }
+            TimeUnit::Nanosecond => {
+                row_cmp_primitive!(col, TimestampNanosecondArray, ascending, Ord::cmp)
+            }
         },
         DataType::Boolean => {
-            row_cmp_primitive!(col, BooleanArray, "BooleanArray", ascending, Ord::cmp)
+            row_cmp_primitive!(col, BooleanArray, ascending, Ord::cmp)
         }
         other => return Err(unsupported(other)),
     })

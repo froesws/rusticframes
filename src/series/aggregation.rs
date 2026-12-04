@@ -10,7 +10,6 @@
 //! bit for bit, whichever path runs.
 
 use crate::error::RusticFramesError;
-use crate::expected_array;
 use crate::kernels::agg::{self, Elem};
 use crate::kernels::simd_level;
 use crate::series::Series;
@@ -251,7 +250,6 @@ impl Series {
 
     // Downcasts to a primitive array of type `T`.
     fn primitive<T: ArrowPrimitiveType>(&self) -> Result<&PrimitiveArray<T>, RusticFramesError> {
-        self.as_primitive::<PrimitiveArray<T>>()
-            .ok_or_else(|| expected_array(std::any::type_name::<T>()))
+        self.downcast::<PrimitiveArray<T>>()
     }
 }

@@ -11,7 +11,6 @@
 //! reports a possible error, to find the first offending row.
 
 use crate::error::RusticFramesError;
-use crate::expected_array;
 use crate::kernels::arith::{self, ArithElem, Op};
 use crate::kernels::simd_level;
 use crate::series::Series;
@@ -195,12 +194,8 @@ where
     T: ArrowPrimitiveType,
     T::Native: ArithElem + std::fmt::Display,
 {
-    let a = s1
-        .as_primitive::<PrimitiveArray<T>>()
-        .ok_or_else(|| expected_array(type_label))?;
-    let b = s2
-        .as_primitive::<PrimitiveArray<T>>()
-        .ok_or_else(|| expected_array(type_label))?;
+    let a = s1.downcast::<PrimitiveArray<T>>()?;
+    let b = s2.downcast::<PrimitiveArray<T>>()?;
     let level = simd_level();
     let (result, mut flags) = arith::binary(level, op.kernel_op(), a, b).ok_or_else(|| {
         RusticFramesError::TypeMismatch(format!("{} not supported for {}", op.symbol(), type_label))

@@ -183,9 +183,7 @@ where
     T::Native: Copy + Send,
 {
     use arrow::array::PrimitiveArray;
-    let arr = col
-        .as_primitive::<PrimitiveArray<T>>()
-        .ok_or_else(|| expected_array("primitive array"))?;
+    let arr = col.downcast::<PrimitiveArray<T>>()?;
     #[cfg(feature = "rayon")]
     {
         if keys.len() >= crate::utils::PAR_MIN_LEN {
@@ -300,9 +298,7 @@ pub(crate) fn numeric_keys(
         DataType::Float32 => fill_keys::<Float32Type>(col, &mut keys, |v| f64_key(v.into()))?,
         DataType::Boolean => {
             // BooleanArray is not a PrimitiveArray, so it is handled inline.
-            let arr = col
-                .as_primitive::<arrow::array::BooleanArray>()
-                .ok_or_else(|| expected_array("BooleanArray"))?;
+            let arr = col.downcast::<arrow::array::BooleanArray>()?;
             for (i, slot) in keys.iter_mut().enumerate() {
                 *slot = arr.is_valid(i).then(|| int_key(i128::from(arr.value(i))));
             }
@@ -336,10 +332,7 @@ impl<'a> KeyColumn<'a> {
         col: &'a crate::Series,
     ) -> Result<Self, crate::error::RusticFramesError> {
         if col.dtype() == &arrow::datatypes::DataType::Utf8 {
-            let arr = col
-                .as_primitive::<arrow::array::StringArray>()
-                .ok_or_else(|| expected_array("StringArray"))?;
-            Ok(KeyColumn::Str(arr))
+            Ok(KeyColumn::Str(col.downcast::<arrow::array::StringArray>()?))
         } else {
             Ok(KeyColumn::Num(numeric_keys(col)?))
         }

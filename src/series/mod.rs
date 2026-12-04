@@ -481,6 +481,15 @@ impl Series {
         self.data.as_any().downcast_ref::<T>()
     }
 
+    /// The data as the concrete array type `A`, or a `TypeMismatch` naming
+    /// `A` when the series holds another type.
+    pub(crate) fn downcast<A: Array + 'static>(&self) -> Result<&A, RusticFramesError> {
+        self.data
+            .as_any()
+            .downcast_ref::<A>()
+            .ok_or_else(|| crate::expected_array(std::any::type_name::<A>()))
+    }
+
     /// Sets a custom date format for display. Returns a new `Series`.
     ///
     /// Tokens: `YYYY` (year), `YY` (2-digit year), `MM` (month), `DD` (day),

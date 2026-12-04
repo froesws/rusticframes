@@ -19,8 +19,8 @@
 
 use super::keys::{Groups, combine_ids, dense_ids};
 use crate::utils::ToF64;
-use crate::{DataFrame, RusticFramesError, Series, expected_array};
-use arrow::array::{Array, PrimitiveArray};
+use crate::{DataFrame, RusticFramesError, Series};
+use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 // Per-group sums of the valid values, accumulated in f64 in row order.
@@ -90,14 +90,6 @@ where
         }
     });
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
-}
-
-// The column's array as the concrete type `A`.
-fn typed<A: Array + 'static>(col: &Series) -> Result<&A, RusticFramesError> {
-    col.data()
-        .as_any()
-        .downcast_ref::<A>()
-        .ok_or_else(|| expected_array(std::any::type_name::<A>()))
 }
 
 impl DataFrame {
@@ -278,9 +270,7 @@ impl GroupedDataFrame {
         let agg_col = self.dataframe.select(column_name)?;
         macro_rules! pick {
             ($t:ty) => {{
-                let arr = agg_col
-                    .as_primitive::<PrimitiveArray<$t>>()
-                    .ok_or_else(|| expected_array(stringify!($t)))?;
+                let arr = agg_col.downcast::<PrimitiveArray<$t>>()?;
                 group_arg_extremes(&self.groups, arr, is_max)
             }};
         }
@@ -324,10 +314,10 @@ impl GroupedDataFrame {
         macro_rules! apply {
             ($f:ident) => {
                 match agg_col.dtype() {
-                    DataType::Int32 => $f(&self.groups, typed::<Int32Array>(agg_col)?),
-                    DataType::Int64 => $f(&self.groups, typed::<Int64Array>(agg_col)?),
-                    DataType::Float32 => $f(&self.groups, typed::<Float32Array>(agg_col)?),
-                    DataType::Float64 => $f(&self.groups, typed::<Float64Array>(agg_col)?),
+                    DataType::Int32 => $f(&self.groups, agg_col.downcast::<Int32Array>()?),
+                    DataType::Int64 => $f(&self.groups, agg_col.downcast::<Int64Array>()?),
+                    DataType::Float32 => $f(&self.groups, agg_col.downcast::<Float32Array>()?),
+                    DataType::Float64 => $f(&self.groups, agg_col.downcast::<Float64Array>()?),
                     _ => {
                         return Err(RusticFramesError::OperationNotSupported(format!(
                             "{}() not supported for {:?}",
