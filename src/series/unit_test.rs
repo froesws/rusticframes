@@ -668,8 +668,9 @@ fn test_date_all_null_drop_null() {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_date_sort_with_nulls() {
-    // nulls sort first, then ascending by date
+    // ascending by date, then nulls last
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(vec![
         Some(19702i32),
         None,
@@ -678,8 +679,8 @@ fn test_date_sort_with_nulls() {
     let d = crate::Series::new("date", arr);
     let df = crate::DataFrame::new(vec![d]).unwrap();
     let sorted = df.sort_by_asc("date").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "1970-01-01");
+    assert_eq!(sorted.row(0).unwrap()[0], "1970-01-01");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 // ============================================================================

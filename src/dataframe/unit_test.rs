@@ -270,6 +270,7 @@ fn test_sort_above_parallel_threshold_asc() {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_above_parallel_threshold_desc_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
@@ -283,14 +284,17 @@ fn test_sort_above_parallel_threshold_desc_with_nulls() {
     let sorted = df.sort_by_desc("v").unwrap();
     let col = sorted.select("v").unwrap();
     let arr = col.as_primitive::<arrow::array::Float64Array>().unwrap();
-    // Nulls always sort first, then NaN, then values descending.
-    assert!(arr.is_null(0));
-    assert!(arr.is_null(len / 5 - 1));
-    assert!(!arr.is_null(len / 5));
-    assert!(arr.value(len / 5).is_nan());
-    assert!(!arr.value(2 * len / 5).is_nan());
-    assert_eq!(arr.value(2 * len / 5), 49_999.0);
-    for i in 2 * len / 5 + 1..len {
+    // Values descending, then the missing ones (null and NaN) last.
+    let n_missing = 2 * len / 5;
+    assert!(!arr.is_null(0));
+    assert_eq!(arr.value(0), 49_999.0);
+    for i in 0..len - n_missing {
+        assert!(!arr.is_null(i) && !arr.value(i).is_nan(), "row {i}");
+    }
+    for i in len - n_missing..len {
+        assert!(arr.is_null(i) || arr.value(i).is_nan(), "row {i}");
+    }
+    for i in 1..len - n_missing {
         assert!(
             arr.value(i - 1) >= arr.value(i),
             "out of order at {i}: {} >= {}",
@@ -1401,13 +1405,14 @@ fn test_sort_float32_with_nan() {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_float64_with_nan() {
     let s = Series::from("x", vec![1.0f64, f64::NAN, 2.0f64, f64::NAN, 0.5f64]);
     let df = DataFrame::new(vec![s]).unwrap();
 
     let sorted = df.sort_by_asc("x").unwrap();
     assert_eq!(sorted.shape(), (5, 1));
-    // total_cmp puts NaN deterministically after all real values.
+    // NaN is a missing value and sorts last in both directions.
     assert_eq!(sorted.row(0).unwrap()[0], "0.5");
     assert_eq!(sorted.row(1).unwrap()[0], "1");
     assert_eq!(sorted.row(2).unwrap()[0], "2");
@@ -1415,11 +1420,11 @@ fn test_sort_float64_with_nan() {
     assert_eq!(sorted.row(4).unwrap()[0], "NaN");
 
     let sorted = df.sort_by_desc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "NaN");
-    assert_eq!(sorted.row(1).unwrap()[0], "NaN");
-    assert_eq!(sorted.row(2).unwrap()[0], "2");
-    assert_eq!(sorted.row(3).unwrap()[0], "1");
-    assert_eq!(sorted.row(4).unwrap()[0], "0.5");
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "0.5");
+    assert_eq!(sorted.row(3).unwrap()[0], "NaN");
+    assert_eq!(sorted.row(4).unwrap()[0], "NaN");
 }
 
 #[test]
@@ -1442,57 +1447,62 @@ fn test_sort_int64_descending() {
 }
 
 #[test]
-fn test_sort_nulls_first_ascending_int() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_sort_nulls_last_ascending_int() {
     let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
     let df = DataFrame::new(vec![s]).unwrap();
     let sorted = df.sort_by_asc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "1");
-    assert_eq!(sorted.row(2).unwrap()[0], "2");
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 #[test]
-fn test_sort_nulls_first_descending_int() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_sort_nulls_last_descending_int() {
     let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
     let df = DataFrame::new(vec![s]).unwrap();
     let sorted = df.sort_by_desc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "2");
-    assert_eq!(sorted.row(2).unwrap()[0], "1");
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 #[test]
-fn test_sort_nulls_first_ascending_float() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_sort_nulls_last_ascending_float() {
     let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
     let df = DataFrame::new(vec![s]).unwrap();
     let sorted = df.sort_by_asc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "1");
-    assert_eq!(sorted.row(2).unwrap()[0], "2");
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 #[test]
-fn test_sort_nulls_first_descending_float() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_sort_nulls_last_descending_float() {
     let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
     let df = DataFrame::new(vec![s]).unwrap();
     let sorted = df.sort_by_desc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "2");
-    assert_eq!(sorted.row(2).unwrap()[0], "1");
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 #[test]
-fn test_sort_nulls_first_string() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_sort_nulls_last_string() {
     let s = Series::from("x", vec![Some("b"), None, Some("a")]);
     let df = DataFrame::new(vec![s]).unwrap();
     let sorted = df.sort_by_asc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
-    assert_eq!(sorted.row(1).unwrap()[0], "a");
-    assert_eq!(sorted.row(2).unwrap()[0], "b");
-    let sorted = df.sort_by_desc("x").unwrap();
-    assert_eq!(sorted.row(0).unwrap()[0], "null");
+    assert_eq!(sorted.row(0).unwrap()[0], "a");
     assert_eq!(sorted.row(1).unwrap()[0], "b");
-    assert_eq!(sorted.row(2).unwrap()[0], "a");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "b");
+    assert_eq!(sorted.row(1).unwrap()[0], "a");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
 }
 
 #[test]

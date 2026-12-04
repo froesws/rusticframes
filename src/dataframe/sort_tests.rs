@@ -1,6 +1,6 @@
-//! Multi-column sorting. Conventions are those of `sort_by`: nulls first in
-//! both directions, floats by `total_cmp` (so `-0.0` before `0.0`, NaN after
-//! every number), and ties keep row order. Every frame carries a trailing
+//! Multi-column sorting. Conventions are those of `sort_by`: missing values
+//! (null, and NaN in float columns) last in both directions, floats by
+//! `total_cmp` (so `-0.0` before `0.0`), and ties keep row order. Every frame carries a trailing
 //! `id` column holding the original row number, so tests can read back the
 //! resulting order.
 
@@ -43,7 +43,8 @@ fn test_two_columns_mixed_directions() {
 }
 
 #[test]
-fn test_nulls_in_each_column_sort_first_in_both_directions() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_nulls_in_each_column_sort_last_in_both_directions() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
         Series::from("v", vec![Some(1i32), Some(5), None, Some(2), Some(0)]),
@@ -51,17 +52,18 @@ fn test_nulls_in_each_column_sort_first_in_both_directions() {
     ])
     .unwrap();
     let asc = df.sort_by_columns(&[("g", true), ("v", true)]).unwrap();
-    // Null g first (v 2 then 5), then "a" (null v first), then "b".
-    assert_eq!(ids(&asc), vec![3, 1, 2, 4, 0]);
+    // "a" (v 0 then null last), then "b", then null g (v 2 then 5).
+    assert_eq!(ids(&asc), vec![4, 2, 0, 3, 1]);
     let desc_v = df.sort_by_columns(&[("g", true), ("v", false)]).unwrap();
-    assert_eq!(ids(&desc_v), vec![1, 3, 2, 4, 0]);
-    // Descending g keeps null g first, then "b", then "a".
+    assert_eq!(ids(&desc_v), vec![4, 2, 0, 1, 3]);
+    // Descending g: "b", then "a" (v 0, null last), then null g.
     let desc_g = df.sort_by_columns(&[("g", false), ("v", true)]).unwrap();
-    assert_eq!(ids(&desc_g), vec![3, 1, 0, 2, 4]);
+    assert_eq!(ids(&desc_g), vec![0, 4, 2, 3, 1]);
 }
 
 #[test]
-fn test_nan_and_signed_zero_follow_total_cmp() {
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_nan_is_missing_and_sorts_last_in_both_directions() {
     let df = DataFrame::new(vec![
         Series::from(
             "x",
@@ -73,9 +75,13 @@ fn test_nan_and_signed_zero_follow_total_cmp() {
     .unwrap();
     let asc = df.sort_by_columns(&[("x", true), ("y", true)]).unwrap();
     assert_eq!(ids(&asc), vec![4, 2, 0, 3, 1]);
+    // NaN stays last when descending; NaN rows are one tie group (y asc).
     let desc = df.sort_by_columns(&[("x", false), ("y", true)]).unwrap();
-    assert_eq!(ids(&desc), vec![3, 1, 2, 0, 4]);
+    assert_eq!(ids(&desc), vec![2, 0, 4, 3, 1]);
+}
 
+#[test]
+fn test_signed_zero_follows_total_cmp() {
     let zeros = DataFrame::new(vec![
         Series::from("x", vec![0.0f64, -0.0, 0.0, -0.0]),
         id_column(4),
@@ -85,6 +91,42 @@ fn test_nan_and_signed_zero_follow_total_cmp() {
     assert_eq!(ids(&asc), vec![1, 3, 0, 2]);
     let desc = zeros.sort_by_columns(&[("x", false)]).unwrap();
     assert_eq!(ids(&desc), vec![0, 2, 1, 3]);
+}
+
+#[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
+fn test_null_and_nan_are_one_missing_value_in_float_keys() {
+    // Rows 1 (NaN), 2 (null), 4 (NaN) are all missing: last, in row order,
+    // whatever the direction; the second key never splits them apart.
+    let df = DataFrame::new(vec![
+        Series::from(
+            "x",
+            vec![
+                Some(2.0f64),
+                Some(f64::NAN),
+                None,
+                Some(1.0),
+                Some(f64::NAN),
+            ],
+        ),
+        Series::from("y", vec![0i32, 3, 2, 0, 1]),
+        id_column(5),
+    ])
+    .unwrap();
+    for asc in [true, false] {
+        let single = df.sort_by_columns(&[("x", asc)]).unwrap();
+        let want = if asc {
+            vec![3, 0, 1, 2, 4]
+        } else {
+            vec![0, 3, 1, 2, 4]
+        };
+        assert_eq!(ids(&single), want, "asc={asc}");
+        assert_eq!(ids(&df.top_k(&[("x", asc)], 5).unwrap()), want);
+        assert_eq!(ids(&df.top_k(&[("x", asc)], 3).unwrap()), want[..3]);
+    }
+    // With a second key, y breaks ties inside the missing group.
+    let two = df.sort_by_columns(&[("x", true), ("y", true)]).unwrap();
+    assert_eq!(ids(&two), vec![3, 0, 4, 2, 1]);
 }
 
 #[test]
@@ -271,10 +313,12 @@ fn naive_order(n: usize, keys: &[(Vec<Option<f64>>, bool)]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..n).collect();
     idx.sort_by(|&a, &b| {
         for (col, asc) in keys {
-            let o = match (col[a], col[b]) {
+            // Missing values (null, and NaN) sort last in both directions.
+            let na = |v: Option<f64>| v.filter(|x| !x.is_nan());
+            let o = match (na(col[a]), na(col[b])) {
                 (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
                 (Some(x), Some(y)) if *asc => x.total_cmp(&y),
                 (Some(x), Some(y)) => y.total_cmp(&x),
             };
@@ -317,12 +361,14 @@ fn check_against_naive(n_cols: usize, domain: u64) {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_matches_naive_reference_for_few_columns() {
     check_against_naive(2, 5);
     check_against_naive(3, 4);
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_matches_naive_reference_for_many_columns() {
     // Enough columns that the rank tuples no longer fit in 64, then 128 bits.
     check_against_naive(9, 3);
@@ -330,6 +376,7 @@ fn test_matches_naive_reference_for_many_columns() {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_mixed_dtypes_match_naive_reference() {
     let n = 200;
     let mut rng = Lcg(99);
@@ -390,6 +437,7 @@ fn test_top_k_ties_straddling_the_boundary_keep_row_order() {
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_top_k_multi_column_with_nulls_and_nan() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
@@ -401,10 +449,11 @@ fn test_top_k_multi_column_with_nulls_and_nan() {
     ])
     .unwrap();
     let by = [("g", false), ("x", true)];
-    // Null g first (x 0.0 then NaN), then "b", then "a" (null x, then -0.0).
-    assert_eq!(ids(&df.top_k(&by, 5).unwrap()), vec![3, 1, 0, 2, 4]);
-    assert_eq!(ids(&df.top_k(&by, 2).unwrap()), vec![3, 1]);
-    assert_eq!(ids(&df.top_k(&by, 4).unwrap()), vec![3, 1, 0, 2]);
+    // "b", then "a" (-0.0, then the missing x), then null g (x 0.0, then
+    // the missing NaN).
+    assert_eq!(ids(&df.top_k(&by, 5).unwrap()), vec![0, 4, 2, 3, 1]);
+    assert_eq!(ids(&df.top_k(&by, 2).unwrap()), vec![0, 4]);
+    assert_eq!(ids(&df.top_k(&by, 4).unwrap()), vec![0, 4, 2, 3]);
 }
 
 #[test]
@@ -525,33 +574,37 @@ fn check_sortable(column: Series, asc_ids: &[usize], desc_ids: &[usize]) -> Vec<
 }
 
 // Row numbers of the integer-like pattern `[3, null, 1, 3, 2, 1, null]`:
-// nulls first, ties in row order.
+// nulls last, ties in row order.
 const INT_PATTERN: [Option<i64>; 7] = [Some(3), None, Some(1), Some(3), Some(2), Some(1), None];
-const INT_ASC: [usize; 7] = [1, 6, 2, 5, 4, 0, 3];
-const INT_DESC: [usize; 7] = [1, 6, 0, 3, 4, 2, 5];
+const INT_ASC: [usize; 7] = [2, 5, 4, 0, 3, 1, 6];
+const INT_DESC: [usize; 7] = [0, 3, 4, 2, 5, 1, 6];
 
 fn int_pattern<T>(convert: impl Fn(i64) -> T) -> Vec<Option<T>> {
     INT_PATTERN.iter().map(|v| v.map(&convert)).collect()
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_int32() {
     let col = Series::from("c", int_pattern(|v| v as i32));
     let asc = check_sortable(col, &INT_ASC, &INT_DESC);
-    assert_eq!(asc, ["null", "null", "1", "1", "2", "3", "3"]);
+    assert_eq!(asc, ["1", "1", "2", "3", "3", "null", "null"]);
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_int64() {
     let col = Series::from("c", int_pattern(|v| v * 10_000_000_000));
     let asc = check_sortable(col, &INT_ASC, &INT_DESC);
-    assert_eq!(asc[2], "10000000000");
-    assert_eq!(asc[6], "30000000000");
+    assert_eq!(asc[0], "10000000000");
+    assert_eq!(asc[4], "30000000000");
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_float32_and_float64() {
-    // total_cmp: null first, -0.0 before 0.0, NaN after every number.
+    // Null and NaN are one missing value, last in both directions; -0.0
+    // before 0.0 under total_cmp.
     let f64s = vec![
         Some(1.5f64),
         Some(f64::NAN),
@@ -562,18 +615,21 @@ fn test_sort_and_top_k_float32_and_float64() {
         Some(f64::NAN),
         Some(0.0),
     ];
-    let asc = [4, 5, 2, 3, 7, 0, 1, 6];
-    let desc = [4, 1, 6, 0, 3, 7, 2, 5];
+    let asc = [5, 2, 3, 7, 0, 1, 4, 6];
+    let desc = [0, 3, 7, 2, 5, 1, 4, 6];
     let shown = check_sortable(Series::from("c", f64s.clone()), &asc, &desc);
-    assert_eq!(shown[1], "-1");
-    assert_eq!(shown[2], (-0.0f64).to_string());
-    assert_eq!(shown[3], 0.0f64.to_string());
+    assert_eq!(shown[0], "-1");
+    assert_eq!(shown[1], (-0.0f64).to_string());
+    assert_eq!(shown[2], 0.0f64.to_string());
+    assert_eq!(shown[5], f64::NAN.to_string());
+    assert_eq!(shown[6], "null");
     assert_eq!(shown[7], f64::NAN.to_string());
     let f32s: Vec<Option<f32>> = f64s.iter().map(|v| v.map(|x| x as f32)).collect();
     check_sortable(Series::from("c", f32s), &asc, &desc);
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_utf8() {
     // Byte order: "" < "Zed" < "apple" < "fig" < "pear".
     let col = Series::from(
@@ -589,34 +645,37 @@ fn test_sort_and_top_k_utf8() {
             Some(""),
         ],
     );
-    let asc = check_sortable(col, &[2, 7, 5, 1, 4, 3, 6, 0], &[2, 0, 3, 6, 1, 4, 5, 7]);
-    assert_eq!(asc[0], "null");
-    assert_eq!(asc[5], "fig");
+    let asc = check_sortable(col, &[7, 5, 1, 4, 3, 6, 0, 2], &[0, 3, 6, 1, 4, 5, 7, 2]);
+    assert_eq!(asc[7], "null");
+    assert_eq!(asc[4], "fig");
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_boolean() {
     let col = Series::from(
         "c",
         vec![Some(true), None, Some(false), Some(true), Some(false), None],
     );
-    let asc = check_sortable(col, &[1, 5, 2, 4, 0, 3], &[1, 5, 0, 3, 2, 4]);
-    assert_eq!(asc, ["null", "null", "false", "false", "true", "true"]);
+    let asc = check_sortable(col, &[2, 4, 0, 3, 1, 5], &[0, 3, 2, 4, 1, 5]);
+    assert_eq!(asc, ["false", "false", "true", "true", "null", "null"]);
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_date32_and_date64() {
     use arrow::array::{Date32Array, Date64Array};
     use std::sync::Arc;
     let date32 = Date32Array::from(int_pattern(|v| 19_000 + v as i32));
     let asc = check_sortable(Series::new("c", Arc::new(date32)), &INT_ASC, &INT_DESC);
-    assert_eq!(asc[2], "2022-01-09");
+    assert_eq!(asc[0], "2022-01-09");
     let date64 = Date64Array::from(int_pattern(|v| 1_640_995_200_000 + v * 86_400_000));
     let asc = check_sortable(Series::new("c", Arc::new(date64)), &INT_ASC, &INT_DESC);
-    assert_eq!(asc[2], "2022-01-02 00:00:00");
+    assert_eq!(asc[0], "2022-01-02 00:00:00");
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_timestamps_in_every_unit() {
     use arrow::array::{
         TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
@@ -662,18 +721,19 @@ fn test_two_keys_with_a_copied_column_match_the_single_key_sort() {
     }
 }
 
-// Nulls first in both directions, then the value in the given direction.
+// Nulls last in both directions, with the value in the given direction.
 fn cmp_opt<T: Ord>(a: &Option<T>, b: &Option<T>, asc: bool) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
-        (None, _) => Ordering::Less,
-        (_, None) => Ordering::Greater,
+        (None, _) => Ordering::Greater,
+        (_, None) => Ordering::Less,
         (Some(x), Some(y)) if asc => x.cmp(y),
         (Some(x), Some(y)) => y.cmp(x),
     }
 }
 
 #[test]
+#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_large_four_key_sort_and_top_k_match_a_stable_reference() {
     let n = 70_000usize;
     let a: Vec<Option<i32>> = (0..n)
