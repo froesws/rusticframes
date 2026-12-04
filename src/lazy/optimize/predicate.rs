@@ -340,6 +340,15 @@ impl Pending {
         }
     }
 
+    // The columns of `slots` end here: removes and returns the predicates
+    // that read one of them (in the current names, from the last applied
+    // to the first), and forgets those columns.
+    fn stop_slots(&mut self, slots: &[usize]) -> Vec<Expr> {
+        let stopped = self.take_some(self.readers_of(slots));
+        self.drop_slots(slots);
+        stopped
+    }
+
     // Removes and returns the predicates that read a column named in
     // `names`.
     fn stop_columns(&mut self, names: &[Arc<str>]) -> Vec<Expr> {
@@ -347,9 +356,7 @@ impl Pending {
             .iter()
             .filter_map(|n| self.slots.get(n).copied())
             .collect();
-        let stopped = self.take_some(self.readers_of(&dead));
-        self.drop_slots(&dead);
-        stopped
+        self.stop_slots(&dead)
     }
 
     // Renames every column `c` the predicates read to `rename(c)`, after
@@ -364,8 +371,7 @@ impl Pending {
                 None => dead.push(*slot),
             }
         }
-        let stopped = self.take_some(self.readers_of(&dead));
-        self.drop_slots(&dead);
+        let stopped = self.stop_slots(&dead);
         self.slots.clear();
         for (slot, new) in live {
             let slot = match self.slots.get(&new) {
@@ -452,21 +458,13 @@ impl Pending {
         let left_set: HashSet<usize> = left.iter().copied().collect();
         if !inner {
             // Left join: only the left-side predicates go down.
-            let mut ids = self.readers_of(&right);
-            ids.extend(self.readers_of(&unknown));
-            let stay = self.take_some(ids);
-            self.drop_slots(&right);
-            self.drop_slots(&unknown);
+            let stay = self.stop_slots(&[right, unknown].concat());
             return (stay, self, Pending::default());
         }
         if weight(&right, &self) <= weight(&left, &self) + self.constants.len() {
             // Move the right-side predicates out; the rest is left's.
             let moved = self.take_only(self.readers_of(&right), &right_set);
-            let mut ids = self.readers_of(&right);
-            ids.extend(self.readers_of(&unknown));
-            let stay = self.take_some(ids);
-            self.drop_slots(&right);
-            self.drop_slots(&unknown);
+            let stay = self.stop_slots(&[right, unknown].concat());
             let mut to_right = Pending::default();
             for p in moved {
                 to_right.push(rename_columns(&p, &|c| to_input(origins, c)));
@@ -477,11 +475,7 @@ impl Pending {
             let mut ids = self.readers_of(&left);
             ids.append(&mut self.constants);
             let moved = self.take_only(ids, &left_set);
-            let mut ids = self.readers_of(&left);
-            ids.extend(self.readers_of(&unknown));
-            let stay = self.take_some(ids);
-            self.drop_slots(&left);
-            self.drop_slots(&unknown);
+            let stay = self.stop_slots(&[left, unknown].concat());
             let mut to_left = Pending::default();
             for p in moved {
                 to_left.push(p);
