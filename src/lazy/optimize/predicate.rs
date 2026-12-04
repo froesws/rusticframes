@@ -414,10 +414,20 @@ impl Pending {
     // `origins`: those that stop there, then those for its left input and
     // for its right input (in that input's names). A predicate that reads
     // only left columns goes left, one that reads only right columns goes
-    // right if `inner` (else it stays), and any other stays. The side with
-    // fewer predicates is moved out of this structure, which the other
-    // side keeps, so that a long chain of joins does not rewrite every
-    // predicate at every join.
+    // right if `inner` (else it stays), and any other stays. For an inner
+    // join, one side is moved out of this structure and the other side
+    // keeps it, so that a long chain of joins does not rewrite every
+    // predicate at every join. The side moved is the lighter one, where a
+    // side weighs the entries in `readers` of its columns (the left side
+    // also counts the constant predicates, which go left): column reads,
+    // not predicates, and including those of predicates that already
+    // stopped, since entries are never pruned. That weight is what moving
+    // the side costs (`readers_of` scans those entries), so moving the
+    // lighter side keeps the pass about linear. Stale entries never
+    // travel: the moved side is rebuilt from its live predicates and the
+    // slots of the dropped columns are emptied, so a stale entry only
+    // stays on a side this structure keeps, which it biases the choice
+    // towards keeping again.
     fn split_join(
         mut self,
         origins: &HashMap<Arc<str>, Side>,
