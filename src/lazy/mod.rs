@@ -336,6 +336,17 @@ impl LazyFrame {
         })
     }
 
+    /// The first `k` rows of the sort by `by`, as [`DataFrame::top_k`].
+    pub fn top_k(&self, by: &[(&str, bool)], k: usize) -> LazyFrame {
+        todo!("M2: LazyFrame::top_k {by:?} {k}")
+    }
+
+    /// The first `k` rows of the sort by `by` with [`SortOptions`], as
+    /// [`DataFrame::top_k_with`].
+    pub fn top_k_with(&self, by: &[(&str, bool)], k: usize, options: SortOptions) -> LazyFrame {
+        todo!("M2: LazyFrame::top_k_with {by:?} {k} {options:?}")
+    }
+
     /// The first `n` rows (all of them when `n` is at least the row count),
     /// as [`DataFrame::head`].
     ///
