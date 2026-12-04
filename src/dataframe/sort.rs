@@ -487,4 +487,21 @@ impl DataFrame {
         }
         DataFrame::new(sorted_columns)
     }
+
+    /// Returns the first `k` rows of [`DataFrame::sort_by_columns`], without
+    /// sorting the whole frame.
+    ///
+    /// The result is identical to sorting by `by` and keeping the first `k`
+    /// rows, ties included (equal keys keep their original order), but only
+    /// the `k` smallest rows are fully sorted, which is much cheaper for
+    /// small `k`. A `k` larger than the frame gives the whole sorted frame;
+    /// `k == 0` gives an empty frame with the same columns. The ordering
+    /// conventions are those of `sort_by_columns`: nulls first in both
+    /// directions (pandas' default is `na_position="last"`; this is a known
+    /// deviation) and floats by `total_cmp`.
+    ///
+    /// Returns the same errors as `sort_by_columns`.
+    pub fn top_k(&self, _by: &[(&str, bool)], _k: usize) -> Result<DataFrame, RusticFramesError> {
+        todo!("M0: top_k")
+    }
 }

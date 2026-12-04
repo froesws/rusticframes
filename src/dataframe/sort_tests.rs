@@ -368,3 +368,130 @@ fn test_mixed_dtypes_match_naive_reference() {
         assert_eq!(ids(&got), want);
     }
 }
+
+// The first `k` rows of the fully sorted frame, as formatted rows.
+fn head_of_full_sort(df: &DataFrame, by: &[(&str, bool)], k: usize) -> Vec<Vec<String>> {
+    let sorted = df.sort_by_columns(by).unwrap();
+    rows(&sorted).into_iter().take(k).collect()
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_ties_straddling_the_boundary_keep_row_order() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 1, 1, 0, 1]),
+        id_column(5),
+    ])
+    .unwrap();
+    assert_eq!(ids(&df.top_k(&[("a", true)], 1).unwrap()), vec![3]);
+    assert_eq!(ids(&df.top_k(&[("a", true)], 2).unwrap()), vec![3, 0]);
+    assert_eq!(ids(&df.top_k(&[("a", true)], 3).unwrap()), vec![3, 0, 1]);
+    // Descending: the three-way tie comes first, in row order.
+    assert_eq!(ids(&df.top_k(&[("a", false)], 2).unwrap()), vec![0, 1]);
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_multi_column_with_nulls_and_nan() {
+    let df = DataFrame::new(vec![
+        Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
+        Series::from(
+            "x",
+            vec![Some(1.0f64), Some(f64::NAN), None, Some(0.0), Some(-0.0)],
+        ),
+        id_column(5),
+    ])
+    .unwrap();
+    let by = [("g", false), ("x", true)];
+    // Null g first (x 0.0 then NaN), then "b", then "a" (null x, then -0.0).
+    assert_eq!(ids(&df.top_k(&by, 5).unwrap()), vec![3, 1, 0, 2, 4]);
+    assert_eq!(ids(&df.top_k(&by, 2).unwrap()), vec![3, 1]);
+    assert_eq!(ids(&df.top_k(&by, 4).unwrap()), vec![3, 1, 0, 2]);
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_zero_gives_empty_frame_with_same_schema() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![3i32, 1, 2]),
+        Series::from("s", vec!["x", "y", "z"]),
+    ])
+    .unwrap();
+    let top = df.top_k(&[("a", true)], 0).unwrap();
+    assert_eq!(top.shape(), (0, 2));
+    let names: Vec<_> = top.columns().iter().map(|c| c.name().to_string()).collect();
+    assert_eq!(names, vec!["a", "s"]);
+    assert_eq!(top.columns()[0].dtype(), df.columns()[0].dtype());
+    assert_eq!(top.columns()[1].dtype(), df.columns()[1].dtype());
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_larger_than_frame_gives_whole_sorted_frame() {
+    let df = DataFrame::new(vec![Series::from("a", vec![3i32, 1, 2, 1]), id_column(4)]).unwrap();
+    for k in [4, 5, 1000, usize::MAX] {
+        let top = df.top_k(&[("a", false)], k).unwrap();
+        assert_eq!(ids(&top), vec![0, 2, 1, 3], "k={k}");
+    }
+    let empty = DataFrame::new(vec![Series::from("a", Vec::<i32>::new())]).unwrap();
+    assert_eq!(empty.top_k(&[("a", true)], 3).unwrap().shape(), (0, 1));
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_matches_full_sort_head() {
+    let n = 200;
+    let mut rng = Lcg(2024);
+    let df = DataFrame::new(vec![
+        // Few distinct values, so ties straddle almost every boundary.
+        Series::from("i", gen_ints(&mut rng, n, 3)),
+        Series::from("f", gen_floats(&mut rng, n)),
+        Series::from("s", gen_strings(&mut rng, n)),
+        Series::from("b", gen_bools(&mut rng, n)),
+        id_column(n),
+    ])
+    .unwrap();
+    let keysets: Vec<Vec<(&str, bool)>> = vec![
+        vec![("i", true)],
+        vec![("i", false)],
+        vec![("f", true)],
+        vec![("f", false)],
+        vec![("s", false)],
+        vec![("b", true)],
+        vec![("i", true), ("f", false)],
+        vec![("s", true), ("b", false), ("f", true)],
+        vec![("b", false), ("i", false), ("s", true), ("f", false)],
+    ];
+    for by in &keysets {
+        for k in [1, 2, 3, 5, 17, 50, 99, 100, 150, 199, 200, 201] {
+            let top = df.top_k(by, k).unwrap();
+            assert_eq!(rows(&top), head_of_full_sort(&df, by, k), "{by:?} k={k}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "M0: top_k not implemented yet"]
+fn test_top_k_errors_match_sort_by_columns() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 2]),
+        Series::from("u", vec![1u32, 2]),
+    ])
+    .unwrap();
+    for k in [0, 1, 5] {
+        assert!(matches!(
+            df.top_k(&[], k),
+            Err(RusticFramesError::OperationNotSupported(_))
+        ));
+        assert!(matches!(
+            df.top_k(&[("nope", true)], k),
+            Err(RusticFramesError::ColumnNotFound(_))
+        ));
+        let expected = format!(
+            "{:?}",
+            df.sort_by_columns(&[("a", true), ("u", true)]).unwrap_err()
+        );
+        let got = df.top_k(&[("a", true), ("u", true)], k).unwrap_err();
+        assert_eq!(format!("{got:?}"), expected);
+    }
+}
