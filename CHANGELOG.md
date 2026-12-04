@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `DataFrame::sort_by_columns_with`, `DataFrame::top_k_with` and `SortOptions { nulls_last, nan_is_null }`: missing values first instead of last, and NaN sorted as a number above `+inf` instead of as null. The defaults are pandas' behaviour.
 - `DataFrame::group_by_with` and `GroupByOptions { dropna, nan_is_null }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default; `nan_is_null: false` makes NaN a key value of its own (after every number, before the null group).
 - `Series::sum` and `Series::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added). Sums are exact and never wrap (pandas wraps `int64`/`uint64` totals past their range) and are rounded to `f64` once at the end; the SIMD kernels stay bit-identical across levels.
-- `Series::min` and `Series::max` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added), compared exactly in the column's type and returned as `f64`.
+- `Series::min` and `Series::max` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added), compared exactly in the column's type.
 - `GroupedDataFrame::sum` and `GroupedDataFrame::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added); the result stays `Float64`.
 - `sort_by*`, `sort_by_columns*` and `top_k*` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added).
 - `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).
@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `Series::min` and `Series::max` return `Result<ScalarValue, _>` instead of `Option<f64>`. The value keeps the column's type (every integer width, `Float32`/`Float64`, `Date32`/`Date64`, `Timestamp` with its unit and timezone), as in pandas, so `Int64`/`UInt64` values above 2^53 are exact; an empty or all-null column gives `ScalarValue::Null`. NaN is still ignored.
 - **Breaking:** `Series::sum` returns `Result<ScalarValue, _>` instead of `f64`. Signed integer columns sum to an exact `Int64` and unsigned ones to an exact `UInt64` (pandas also promotes small integers to int64/uint64), `Float32` to `Float32` and `Float64` to `Float64`; an empty or all-null column sums to zero. A total outside the result type returns `ArithmeticOverflow` (pandas wraps; `Series` arithmetic also errors). `mean`, `std` and `var` still return `f64` and do not change.
 - Sorting (`sort_by*`, `top_k`) puts missing values last in both directions, like pandas' `na_position="last"`; NaN in float columns counts as missing, like null.
 - Sorting treats `-0.0` and `0.0` as equal (ties keep row order), like pandas.

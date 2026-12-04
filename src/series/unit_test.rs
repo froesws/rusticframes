@@ -210,7 +210,6 @@ fn test_series_all_null_mean() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_series_all_null_min() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let series_null = Series::from("null_series", all_null);
@@ -570,7 +569,6 @@ fn test_date32_sort() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date32_min_max() {
     let d = Series::from_date32("date", vec![19702, 19700, 19701]);
     assert_eq!(d.min().unwrap(), ScalarValue::Date32(19700));
@@ -650,7 +648,6 @@ fn test_date32_mar1_after_leap_feb29() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date_all_null_min() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(all_null));
@@ -659,7 +656,6 @@ fn test_date_all_null_min() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date_all_null_max() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(all_null));
@@ -799,7 +795,6 @@ fn test_date64_drop_null() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date64_min_max() {
     let ms_per_day: i64 = 86_400_000;
     let d = Series::from_date64(
@@ -859,7 +854,6 @@ fn test_timestamp_ms_drop_null() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_timestamp_ms_min_max() {
     let ms: i64 = 1700000000000;
     let ts = Series::from_timestamp_ms("ts", vec![ms + 2000, ms, ms + 1000]);
@@ -1423,7 +1417,6 @@ fn test_series_display_between_head_and_tail() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_nan_position_independent() {
     // A leading NaN used to poison min/max because every comparison with
     // NaN is false. NaN is now ignored regardless of position.
@@ -1437,7 +1430,6 @@ fn test_min_max_nan_position_independent() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_all_nan_returns_none() {
     let s = Series::from("x", vec![f64::NAN, f64::NAN]);
     assert_eq!(s.min().unwrap(), ScalarValue::Null);
@@ -1445,7 +1437,6 @@ fn test_min_max_all_nan_returns_none() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_int64_above_2pow53() {
     // Values above 2^53 must be compared natively, not through f64.
     let s = Series::from(
@@ -1540,7 +1531,6 @@ fn test_sum_mean_large_int32() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_large_float64() {
     let vals: Vec<f64> = (0..30).map(|i| (i as f64).sin()).collect();
     let s = Series::from("x", vals);
@@ -2414,7 +2404,6 @@ fn test_modulo_float64_type_mismatch() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float_with_nan_values() {
     let vals: Vec<Option<f64>> = vec![
         Some(1.0),
@@ -2544,7 +2533,6 @@ fn test_sum_float64_nan_propagates() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float64_chunk_boundaries_with_nan() {
     for len in [0usize, 1, 3, 4, 5, 8, 9, 17, 1000] {
         let mut vals: Vec<f64> = (0..len).map(|i| (i as f64) - 500.0).collect();
@@ -2568,7 +2556,6 @@ fn test_min_max_float64_chunk_boundaries_with_nan() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float64_all_nan_chunked() {
     let vals: Vec<f64> = vec![f64::NAN; 9];
     let s = Series::from("x", vals);
@@ -2656,7 +2643,6 @@ fn test_aggregations_all_null_above_parallel_threshold() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
     // Long enough to take the parallel path when the `rayon` feature is
     // enabled; the result must be identical either way.
@@ -2674,7 +2660,6 @@ fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_above_parallel_threshold_all_nan() {
     let vals: Vec<f64> = vec![f64::NAN; 200_000];
     let s = Series::from("x", vals);
@@ -2683,7 +2668,6 @@ fn test_min_max_above_parallel_threshold_all_nan() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_int64_above_parallel_threshold_native_compare() {
     // Values above 2^53 must be compared natively even in the parallel path.
     let len = 200_000usize;
@@ -2702,7 +2686,6 @@ fn test_count_non_null_utf8() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_unsupported_type_error() {
     let s = Series::from("x", vec!["a", "b", "c"]);
     let result = s.min();
@@ -2710,7 +2693,6 @@ fn test_min_unsupported_type_error() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_max_unsupported_type_error() {
     let s = Series::from("x", vec!["a", "b", "c"]);
     let result = s.max();
@@ -2718,7 +2700,6 @@ fn test_max_unsupported_type_error() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_series_min_max_timestamp_all_units_and_tz() {
     use arrow::array::*;
     let arrays: Vec<arrow::array::ArrayRef> = vec![
@@ -3367,7 +3348,6 @@ fn test_sum_small_cases_are_typed() {
 macro_rules! int_min_max_tests {
     ($($name:ident: $ty:ty => $variant:ident),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: min/max keep the column type not implemented yet"]
         fn $name() {
             // pandas: Series([3, 1, None, 4, 2]).min() == 1, .max() == 4
             let s = Series::from("x", vec![Some(3 as $ty), Some(1), None, Some(4), Some(2)]);
@@ -3413,7 +3393,6 @@ int_min_max_tests!(
 );
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_unsigned_above_2_pow_63_is_exact() {
     // pandas: Series([2**64 - 1, 2**63, 5], dtype="uint64").max() == 2**64 - 1
     let s = Series::from("x", vec![u64::MAX, 1 << 63, 5]);
@@ -3424,7 +3403,6 @@ fn test_min_max_unsigned_above_2_pow_63_is_exact() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float_types_keep_their_type() {
     let s = Series::from("x", vec![Some(2.5f32), None, Some(-1.25), Some(f32::NAN)]);
     assert_eq!(s.min().unwrap(), ScalarValue::Float32(-1.25));
@@ -3439,7 +3417,6 @@ fn test_min_max_float_types_keep_their_type() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_temporal_types_keep_their_type() {
     use arrow::array::*;
     use arrow::datatypes::TimeUnit;
@@ -3493,7 +3470,6 @@ fn test_min_max_temporal_types_keep_their_type() {
 }
 
 #[test]
-#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_small_cases_are_typed() {
     let empty = Series::from("x", Vec::<i32>::new());
     assert_eq!(empty.min().unwrap(), ScalarValue::Null);

@@ -10,7 +10,7 @@
 //! bit for bit, whichever path runs.
 
 use crate::error::RusticFramesError;
-use crate::kernels::agg::{self, Elem};
+use crate::kernels::agg;
 use crate::kernels::simd_level;
 use crate::scalar::ScalarValue;
 use crate::series::Series;
@@ -179,16 +179,57 @@ impl Series {
         }
     }
 
-    /// Minimum non-null value, in the column's own type (see the feature
-    /// commit for the full contract).
+    /// Minimum non-null value, in the column's own type.
+    ///
+    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The result
+    /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
+    /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
+    /// its unit and timezone (pandas keeps the dtype too). NaN values are
+    /// ignored; an empty column, or one with only nulls and NaN, gives
+    /// [`ScalarValue::Null`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![3i32, 1, 4, 2]);
+    /// assert_eq!(s.min().unwrap(), ScalarValue::Int32(1));
+    ///
+    /// let bytes = Series::from("b", vec![200u8, 7]);
+    /// assert_eq!(bytes.min().unwrap(), ScalarValue::UInt8(7));
+    ///
+    /// let none = Series::from("n", vec![None::<f64>, None]);
+    /// assert_eq!(none.min().unwrap(), ScalarValue::Null);
+    /// ```
     pub fn min(&self) -> Result<ScalarValue, RusticFramesError> {
-        todo!("parity: typed Series::min")
+        self.min_max(false)
     }
 
-    /// Maximum non-null value, in the column's own type (see the feature
-    /// commit for the full contract).
+    /// Maximum non-null value, in the column's own type.
+    ///
+    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The result
+    /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
+    /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
+    /// its unit and timezone (pandas keeps the dtype too). NaN values are
+    /// ignored; an empty column, or one with only nulls and NaN, gives
+    /// [`ScalarValue::Null`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![3i32, 1, 4, 2]);
+    /// assert_eq!(s.max().unwrap(), ScalarValue::Int32(4));
+    ///
+    /// let big = Series::from("b", vec![u64::MAX, 1]);
+    /// assert_eq!(big.max().unwrap(), ScalarValue::UInt64(u64::MAX));
+    /// ```
     pub fn max(&self) -> Result<ScalarValue, RusticFramesError> {
-        todo!("parity: typed Series::max")
+        self.min_max(true)
     }
 
     /// Total number of elements (including nulls). Same as [`Series::len`].
@@ -290,35 +331,39 @@ impl Series {
         Ok((m2, count))
     }
 
-    // Shared min/max dispatch: compares in the native type, converts the
-    // winner to f64 at the end. Replaced by the typed version in the commit
-    // that implements `min`/`max`.
-    #[allow(dead_code)]
-    fn min_max(&self, is_max: bool) -> Result<Option<f64>, RusticFramesError> {
+    // Shared min/max dispatch: compares in the native type and wraps the
+    // winner in the matching `ScalarValue` (Null when there is none).
+    fn min_max(&self, is_max: bool) -> Result<ScalarValue, RusticFramesError> {
         use arrow::datatypes::TimeUnit;
         let level = simd_level();
         macro_rules! go {
-            ($t:ty) => {
-                Ok(agg::min_max(level, self.primitive::<$t>()?, is_max).map(|v| v.to_f64()))
+            ($t:ty, $wrap:expr) => {
+                Ok(agg::min_max(level, self.primitive::<$t>()?, is_max)
+                    .map_or(ScalarValue::Null, $wrap))
             };
         }
         match self.dtype() {
-            DataType::Int8 => go!(Int8Type),
-            DataType::Int16 => go!(Int16Type),
-            DataType::Int32 => go!(Int32Type),
-            DataType::Int64 => go!(Int64Type),
-            DataType::UInt8 => go!(UInt8Type),
-            DataType::UInt16 => go!(UInt16Type),
-            DataType::UInt32 => go!(UInt32Type),
-            DataType::UInt64 => go!(UInt64Type),
-            DataType::Float32 => go!(Float32Type),
-            DataType::Float64 => go!(Float64Type),
-            DataType::Date32 => go!(Date32Type),
-            DataType::Date64 => go!(Date64Type),
-            DataType::Timestamp(TimeUnit::Second, _) => go!(TimestampSecondType),
-            DataType::Timestamp(TimeUnit::Millisecond, _) => go!(TimestampMillisecondType),
-            DataType::Timestamp(TimeUnit::Microsecond, _) => go!(TimestampMicrosecondType),
-            DataType::Timestamp(TimeUnit::Nanosecond, _) => go!(TimestampNanosecondType),
+            DataType::Int8 => go!(Int8Type, ScalarValue::Int8),
+            DataType::Int16 => go!(Int16Type, ScalarValue::Int16),
+            DataType::Int32 => go!(Int32Type, ScalarValue::Int32),
+            DataType::Int64 => go!(Int64Type, ScalarValue::Int64),
+            DataType::UInt8 => go!(UInt8Type, ScalarValue::UInt8),
+            DataType::UInt16 => go!(UInt16Type, ScalarValue::UInt16),
+            DataType::UInt32 => go!(UInt32Type, ScalarValue::UInt32),
+            DataType::UInt64 => go!(UInt64Type, ScalarValue::UInt64),
+            DataType::Float32 => go!(Float32Type, ScalarValue::Float32),
+            DataType::Float64 => go!(Float64Type, ScalarValue::Float64),
+            DataType::Date32 => go!(Date32Type, ScalarValue::Date32),
+            DataType::Date64 => go!(Date64Type, ScalarValue::Date64),
+            DataType::Timestamp(unit, tz) => {
+                let wrap = |v| ScalarValue::Timestamp(v, *unit, tz.clone());
+                match unit {
+                    TimeUnit::Second => go!(TimestampSecondType, wrap),
+                    TimeUnit::Millisecond => go!(TimestampMillisecondType, wrap),
+                    TimeUnit::Microsecond => go!(TimestampMicrosecondType, wrap),
+                    TimeUnit::Nanosecond => go!(TimestampNanosecondType, wrap),
+                }
+            }
             _ => Err(RusticFramesError::OperationNotSupported(format!(
                 "{}() not supported for {:?}",
                 if is_max { "max" } else { "min" },
