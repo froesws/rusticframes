@@ -3027,3 +3027,124 @@ fn test_rows_and_display_format_every_dtype_alike() {
     let shown = Series::from("f", vec![Some(0.1f32), None]).to_string();
     assert!(shown.contains("0.1") && shown.contains("null"), "{shown}");
 }
+
+// A mask as one word per row: "true", "false" or "null".
+fn mask_words(mask: &Series) -> Vec<String> {
+    (0..mask.len()).map(|i| mask.value_at(i).unwrap()).collect()
+}
+
+// Float columns compare like IEEE and pandas: NaN is never ordered or
+// equal (only `!=` holds), -0.0 equals 0.0, nulls stay null.
+macro_rules! nan_semantics_tests {
+    ($scalar_test:ident, $series_test:ident, $ty:ty, $ctor:path) => {
+        #[test]
+        #[ignore = "parity: Series comparisons follow pandas for NaN and signed zero not implemented yet"]
+        fn $scalar_test() {
+            let s = Series::from(
+                "x",
+                vec![Some(<$ty>::NAN), Some(1.0), Some(-0.0), Some(0.0), None],
+            );
+            let words = |m: Series| mask_words(&m);
+            // pandas: s > 1, s == nan, s != nan, s < 0, s == 0, s >= 0, s != 0
+            assert_eq!(
+                words(s.greater_than($ctor(1.0)).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+            assert_eq!(
+                words(s.equal($ctor(<$ty>::NAN)).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+            assert_eq!(
+                words(s.not_equal($ctor(<$ty>::NAN)).unwrap()),
+                ["true", "true", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.less_than($ctor(0.0)).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+            assert_eq!(
+                words(s.equal($ctor(0.0)).unwrap()),
+                ["false", "false", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.greater_than_or_equal($ctor(0.0)).unwrap()),
+                ["false", "true", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.less_than_or_equal($ctor(0.0)).unwrap()),
+                ["false", "false", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.not_equal($ctor(0.0)).unwrap()),
+                ["true", "true", "false", "false", "null"]
+            );
+            // A NaN scalar: nothing is ordered against it.
+            assert_eq!(
+                words(s.less_than($ctor(<$ty>::NAN)).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+            assert_eq!(
+                words(s.greater_than_or_equal($ctor(<$ty>::NAN)).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+        }
+
+        #[test]
+        #[ignore = "parity: Series comparisons follow pandas for NaN and signed zero not implemented yet"]
+        fn $series_test() {
+            let s = Series::from(
+                "x",
+                vec![Some(<$ty>::NAN), Some(1.0), Some(-0.0), Some(0.0), None],
+            );
+            let t = Series::from(
+                "y",
+                vec![
+                    Some(<$ty>::NAN),
+                    Some(<$ty>::NAN),
+                    Some(0.0),
+                    Some(-0.0),
+                    Some(1.0),
+                ],
+            );
+            let words = |m: Series| mask_words(&m);
+            // pandas: s.gt(t) / lt / ge / le / eq / ne
+            let none = ["false", "false", "false", "false", "null"];
+            assert_eq!(words(s.greater_than(t.data().clone()).unwrap()), none);
+            assert_eq!(words(s.less_than(t.data().clone()).unwrap()), none);
+            assert_eq!(
+                words(s.greater_than_or_equal(t.data().clone()).unwrap()),
+                ["false", "false", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.less_than_or_equal(t.data().clone()).unwrap()),
+                ["false", "false", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.equal(t.data().clone()).unwrap()),
+                ["false", "false", "true", "true", "null"]
+            );
+            assert_eq!(
+                words(s.not_equal(t.data().clone()).unwrap()),
+                ["true", "true", "false", "false", "null"]
+            );
+            // The other way round: NaN on the right only.
+            assert_eq!(
+                words(t.less_than(s.data().clone()).unwrap()),
+                ["false", "false", "false", "false", "null"]
+            );
+        }
+    };
+}
+
+nan_semantics_tests!(
+    test_float64_comparison_scalar_follows_pandas,
+    test_float64_comparison_series_follows_pandas,
+    f64,
+    Numeric::float64
+);
+nan_semantics_tests!(
+    test_float32_comparison_scalar_follows_pandas,
+    test_float32_comparison_series_follows_pandas,
+    f32,
+    Numeric::float32
+);
