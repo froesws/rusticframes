@@ -54,6 +54,12 @@ impl_elem!(f64, f64::NEG_INFINITY, f64::INFINITY, float);
 impl_elem!(f32, f32::NEG_INFINITY, f32::INFINITY, float);
 impl_elem!(i32, i32::MIN, i32::MAX, int);
 impl_elem!(i64, i64::MIN, i64::MAX, int);
+impl_elem!(i8, i8::MIN, i8::MAX, int);
+impl_elem!(i16, i16::MIN, i16::MAX, int);
+impl_elem!(u8, u8::MIN, u8::MAX, int);
+impl_elem!(u16, u16::MIN, u16::MAX, int);
+impl_elem!(u32, u32::MIN, u32::MAX, int);
+impl_elem!(u64, u64::MIN, u64::MAX, int);
 
 // Adds the lanes with a fixed pairwise tree (independent of vector width).
 #[inline(always)]
@@ -344,6 +350,32 @@ kernels_for!(f64);
 kernels_for!(f32);
 kernels_for!(i32);
 kernels_for!(i64);
+
+macro_rules! kernels_stub {
+    ($($t:ty),*) => {$(
+        impl Kernels for $t {
+            fn max(_: SimdLevel, _: &[$t]) -> $t {
+                todo!("parity: Series min and max for every integer type")
+            }
+            fn max_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> $t {
+                todo!("parity: Series min and max for every integer type")
+            }
+            fn min(_: SimdLevel, _: &[$t]) -> $t {
+                todo!("parity: Series min and max for every integer type")
+            }
+            fn min_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> $t {
+                todo!("parity: Series min and max for every integer type")
+            }
+            fn sq_dev(_: SimdLevel, _: &[$t], _: f64) -> f64 {
+                todo!("parity: Series min and max for every integer type")
+            }
+            fn sq_dev_masked(_: SimdLevel, _: &[$t], _: f64, _: &[u64]) -> f64 {
+                todo!("parity: Series min and max for every integer type")
+            }
+        }
+    )*};
+}
+kernels_stub!(i8, i16, u8, u16, u32, u64);
 
 macro_rules! float_sum_for {
     ($t:ty) => {
@@ -690,5 +722,47 @@ mod tests {
         test_uint16_sums_are_exact_at_every_level: UInt16Array, u16,
         test_uint32_sums_are_exact_at_every_level: UInt32Array, u32,
         test_uint64_sums_are_exact_at_every_level: UInt64Array, u64,
+    );
+
+    // min/max of every integer width, at every SIMD level.
+    macro_rules! int_width_min_max_tests {
+        ($($name:ident: $arr:ident, $ty:ty),* $(,)?) => {$(
+            #[test]
+            #[ignore = "parity: Series min and max for every integer type not implemented yet"]
+            fn $name() {
+                for len in LENS {
+                    for nulls in [false, true] {
+                        let a: $arr = (0..len)
+                            .map(|i| {
+                                (!nulls || i % 5 != 1).then(|| {
+                                    let x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                                    if i % 3 == 0 { x as $ty } else { (x >> 40) as $ty }
+                                })
+                            })
+                            .collect();
+                        let lo = a.iter().flatten().min();
+                        let hi = a.iter().flatten().max();
+                        for level in SimdLevel::available() {
+                            let ctx = format!("{level} len {len} nulls {nulls}");
+                            assert_eq!(min_max(level, &a, false), lo, "{ctx}");
+                            assert_eq!(min_max(level, &a, true), hi, "{ctx}");
+                        }
+                    }
+                }
+                let ends = $arr::from(vec![Some(<$ty>::MIN), None, Some(<$ty>::MAX)]);
+                for level in SimdLevel::available() {
+                    assert_eq!(min_max(level, &ends, false), Some(<$ty>::MIN));
+                    assert_eq!(min_max(level, &ends, true), Some(<$ty>::MAX));
+                }
+            }
+        )*};
+    }
+    int_width_min_max_tests!(
+        test_int8_min_max_at_every_level: Int8Array, i8,
+        test_int16_min_max_at_every_level: Int16Array, i16,
+        test_uint8_min_max_at_every_level: UInt8Array, u8,
+        test_uint16_min_max_at_every_level: UInt16Array, u16,
+        test_uint32_min_max_at_every_level: UInt32Array, u32,
+        test_uint64_min_max_at_every_level: UInt64Array, u64,
     );
 }

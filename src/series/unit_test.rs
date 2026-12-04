@@ -3208,3 +3208,51 @@ fn test_sum_uint64_does_not_wrap() {
     assert_eq!(s.sum().unwrap(), 18446744073709551613u64 as f64);
     assert_eq!(s.mean().unwrap(), 9.223372036854776e18);
 }
+
+// min/max on every integer width. Values come back as `f64`, like the
+// other widths (see `Series::min`).
+macro_rules! int_min_max_tests {
+    ($($name:ident: $ty:ty),* $(,)?) => {$(
+        #[test]
+        #[ignore = "parity: Series min and max for every integer type not implemented yet"]
+        fn $name() {
+            // pandas: Series([3, 1, None, 4, 2]).min() == 1, .max() == 4
+            let s = Series::from("x", vec![Some(3 as $ty), Some(1), None, Some(4), Some(2)]);
+            assert_eq!(s.min().unwrap(), Some(1.0));
+            assert_eq!(s.max().unwrap(), Some(4.0));
+
+            let nulls = Series::from("x", vec![None::<$ty>, None]);
+            assert_eq!(nulls.min().unwrap(), None);
+            assert_eq!(nulls.max().unwrap(), None);
+            let empty = Series::from("x", Vec::<$ty>::new());
+            assert_eq!(empty.min().unwrap(), None);
+            assert_eq!(empty.max().unwrap(), None);
+
+            // The extremes of the type are real values, not identities.
+            let ends = Series::from("x", vec![<$ty>::MAX, 5, <$ty>::MIN]);
+            assert_eq!(ends.min().unwrap(), Some(<$ty>::MIN as f64));
+            assert_eq!(ends.max().unwrap(), Some(<$ty>::MAX as f64));
+            let only_max = Series::from("x", vec![Some(<$ty>::MIN), None]);
+            assert_eq!(only_max.max().unwrap(), Some(<$ty>::MIN as f64));
+            let only_min = Series::from("x", vec![Some(<$ty>::MAX), None]);
+            assert_eq!(only_min.min().unwrap(), Some(<$ty>::MAX as f64));
+
+            // Long enough for the parallel path, with nulls.
+            let vals: Vec<Option<$ty>> = (0..200_000usize)
+                .map(|i| (i % 7 != 3).then(|| (i % 100) as $ty))
+                .collect();
+            let s = Series::from("x", vals);
+            assert_eq!(s.min().unwrap(), Some(0.0));
+            assert_eq!(s.max().unwrap(), Some(99.0));
+        }
+    )*};
+}
+
+int_min_max_tests!(
+    test_min_max_int8: i8,
+    test_min_max_int16: i16,
+    test_min_max_uint8: u8,
+    test_min_max_uint16: u16,
+    test_min_max_uint32: u32,
+    test_min_max_uint64: u64,
+);
