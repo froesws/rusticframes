@@ -6,7 +6,6 @@ use crate::test_util::assert_bit_identical;
 use crate::{DataFrame, RusticFramesError, Series, col, lit};
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_concat_matches_eager() {
     // Any combination of the fixture, its first row and zero rows, in order.
     let frames = inputs();
@@ -46,7 +45,6 @@ fn test_concat_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_columns_are_matched_by_name_like_eager() {
     // The second frame's columns in another order: the first frame's order
     // wins.
@@ -64,7 +62,6 @@ fn test_columns_are_matched_by_name_like_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_no_frames() {
     let lf = LazyFrame::concat(&[]);
     assert_same(&lf, DataFrame::concat(&[]));
@@ -74,7 +71,6 @@ fn test_no_frames() {
 }
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_a_plan_used_twice() {
     let lf = fixture().lazy().filter(col("i32").is_not_null());
     let twice = LazyFrame::concat(&[lf.clone(), lf.clone()]);
@@ -87,7 +83,6 @@ fn test_a_plan_used_twice() {
 }
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_errors_match_eager() {
     type Lazy = fn(&DataFrame) -> LazyFrame;
     type Eager = fn(&DataFrame) -> Result<DataFrame, RusticFramesError>;
@@ -131,7 +126,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy concat not implemented yet"]
 fn test_explain() {
     let a = DataFrame::new(vec![Series::from("x", vec![1i32, 2])]).unwrap();
     let b = DataFrame::new(vec![Series::from("y", vec![3i32])]).unwrap();

@@ -96,6 +96,7 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
                 *options,
             )
         }
+        LogicalPlan::Concat { .. } => DataFrame::concat(&inputs),
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }

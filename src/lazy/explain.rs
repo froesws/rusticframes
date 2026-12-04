@@ -64,6 +64,7 @@ fn line(plan: &LogicalPlan) -> String {
             format!("TOP_K {k} BY [{}]{}", sort_keys(by), sort_options(*options))
         }
         LogicalPlan::Head { n, .. } => format!("HEAD {n}"),
+        LogicalPlan::Concat { .. } => "CONCAT".to_string(),
         LogicalPlan::Join {
             left_on,
             right_on,

@@ -63,6 +63,8 @@ pub(crate) enum LogicalPlan {
         how: JoinHow,
         options: JoinOptions,
     },
+    /// [`DataFrame::concat`] of the inputs, in order.
+    Concat { inputs: Vec<Arc<LogicalPlan>> },
 }
 
 /// Which rows a [`LogicalPlan::Join`] keeps, as the eager method it runs.
@@ -90,6 +92,7 @@ impl LogicalPlan {
             | LogicalPlan::TopK { input, .. }
             | LogicalPlan::Head { input, .. } => vec![input],
             LogicalPlan::Join { left, right, .. } => vec![left, right],
+            LogicalPlan::Concat { inputs } => inputs.iter().collect(),
         }
     }
 }

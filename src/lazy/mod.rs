@@ -576,9 +576,29 @@ impl LazyFrame {
         })
     }
 
-    /// The rows of `frames` stacked in order, as [`DataFrame::concat`].
+    /// The rows of `frames` stacked in order, as [`DataFrame::concat`]:
+    /// every frame needs the same column names and dtypes, and the result
+    /// keeps the first frame's column order. No frames give the empty
+    /// frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, LazyFrame, Series};
+    ///
+    /// let a = DataFrame::new(vec![Series::from("x", vec![1i32, 2])]).unwrap();
+    /// let b = DataFrame::new(vec![Series::from("x", vec![3i32])]).unwrap();
+    /// let lf = LazyFrame::concat(&[a.lazy(), b.lazy().head(1)]);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "CONCAT\n  DATAFRAME [x] (2 rows)\n  HEAD 1\n    DATAFRAME [x] (1 row)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), DataFrame::concat(&[a, b]).unwrap());
+    /// ```
     pub fn concat(frames: &[LazyFrame]) -> LazyFrame {
-        todo!("M2: LazyFrame::concat {frames:?}")
+        LazyFrame::new(LogicalPlan::Concat {
+            inputs: frames.iter().map(|f| Arc::clone(&f.plan)).collect(),
+        })
     }
 
     /// The names and dtypes of the result, in order, without running the
