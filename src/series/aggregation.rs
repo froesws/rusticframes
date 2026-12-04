@@ -12,6 +12,7 @@
 use crate::error::RusticFramesError;
 use crate::kernels::agg::{self, Elem};
 use crate::kernels::simd_level;
+use crate::scalar::ScalarValue;
 use crate::series::Series;
 use arrow::array::{Array, PrimitiveArray};
 use arrow::datatypes::{
@@ -21,30 +22,15 @@ use arrow::datatypes::{
 };
 
 impl Series {
-    /// Sum of all non-null values. Returns `0.0` if all values are null.
-    ///
-    /// Supports every integer width (`Int8` to `Int64`, `UInt8` to `UInt64`),
-    /// `Float32` and `Float64` columns. Always returns `f64`.
-    ///
-    /// Integer sums are exact and never wrap or overflow (pandas wraps an
-    /// `int64`/`uint64` sum past its range); the exact total is rounded to
-    /// `f64` once, at the end, so totals above 2^53 may be rounded.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use rusticframes::Series;
-    ///
-    /// let s = Series::from("x", vec![1i32, 2, 3, 4]);
-    /// assert_eq!(s.sum().unwrap(), 10.0);
-    ///
-    /// let s2 = Series::from("y", vec![1i64, 2, 3]);
-    /// assert_eq!(s2.sum().unwrap(), 6.0);
-    ///
-    /// let s3 = Series::from("z", vec![200u8, 100]);
-    /// assert_eq!(s3.sum().unwrap(), 300.0);
-    /// ```
-    pub fn sum(&self) -> Result<f64, RusticFramesError> {
+    /// Sum of all non-null values, exact and typed (see the feature commit
+    /// for the full contract).
+    pub fn sum(&self) -> Result<ScalarValue, RusticFramesError> {
+        todo!("parity: exact typed Series::sum")
+    }
+
+    // The sum as an `f64`: the exact integer total rounded once, or the
+    // float accumulator. Used by `mean`, `std` and `var`.
+    fn sum_f64(&self) -> Result<f64, RusticFramesError> {
         let level = simd_level();
         match self.dtype() {
             DataType::Int8 => Ok(agg::sum_int(level, self.primitive::<Int8Type>()?) as f64),
@@ -90,7 +76,7 @@ impl Series {
             | DataType::UInt64
             | DataType::Float32
             | DataType::Float64 => {
-                let sum = self.sum()?;
+                let sum = self.sum_f64()?;
                 let count = self.count_non_null();
                 if count == 0 {
                     Ok(f64::NAN)
@@ -232,7 +218,7 @@ impl Series {
         }
         // Two passes, like pandas: the mean first, then the sum of squared
         // deviations from it. Each pass is a vectorized, blocked reduction.
-        let mean = self.sum()? / count as f64;
+        let mean = self.sum_f64()? / count as f64;
         let level = simd_level();
         let m2 = match self.dtype() {
             DataType::Int32 => agg::sum_sq_dev(level, self.primitive::<Int32Type>()?, mean),

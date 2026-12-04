@@ -20,9 +20,17 @@
 //! Project: [rusticframes]
 //! Developed at: [Uergs -- Universidade Estadual do Rio Grande do Sul]
 use crate::series::Series;
-use crate::{Numeric, RusticFramesError};
+use crate::{Numeric, RusticFramesError, ScalarValue};
 use arrow::array::{Float64Array, Int32Array};
 use arrow::datatypes::DataType;
+
+// The `Float64` payload of a sum; panics on any other result.
+fn sum_f64_value(s: &Series) -> f64 {
+    match s.sum().unwrap() {
+        ScalarValue::Float64(v) => v,
+        other => panic!("expected a Float64 sum, got {other:?}"),
+    }
+}
 
 #[test]
 fn test_series_new() {
@@ -180,13 +188,14 @@ fn test_series_all_null_arithmetic_multiply() {
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_series_all_null_sum() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let series_null = Series::from("null_series", all_null);
 
     let sum = series_null.sum();
     assert!(sum.is_ok());
-    assert_eq!(sum.unwrap(), 0.0);
+    assert_eq!(sum.unwrap(), ScalarValue::Int64(0));
 }
 
 #[test]
@@ -324,7 +333,6 @@ fn test_empty_series_operations() {
     assert!(series.is_empty());
 
     // Aggregations on empty series
-    assert_eq!(series.sum().unwrap(), 0.0);
     let mean = series.mean().unwrap();
     assert!(mean.is_nan() || mean == 0.0);
     assert!(series.min().unwrap().is_none());
@@ -401,7 +409,6 @@ fn test_series_float_special_values() {
 fn test_single_element_series() {
     let series = Series::from("single", vec![42]);
     assert_eq!(series.len(), 1);
-    assert_eq!(series.sum().unwrap(), 42.0);
     assert_eq!(series.mean().unwrap(), 42.0);
 }
 
@@ -1499,7 +1506,6 @@ fn test_fill_null_mismatched_types() {
 #[test]
 fn test_aggregation_int64() {
     let s = Series::from("x", vec![1i64, 2, 3, 4, 5]);
-    assert_eq!(s.sum().unwrap(), 15.0);
     assert_eq!(s.mean().unwrap(), 3.0);
     assert_eq!(s.min().unwrap(), Some(1.0));
     assert_eq!(s.max().unwrap(), Some(5.0));
@@ -1510,7 +1516,6 @@ fn test_aggregation_int64() {
 #[test]
 fn test_aggregation_float32() {
     let s = Series::from("x", vec![1.0f32, 2.0, 3.0, 4.0, 5.0]);
-    assert_eq!(s.sum().unwrap(), 15.0);
     assert_eq!(s.mean().unwrap(), 3.0);
     assert_eq!(s.min().unwrap(), Some(1.0));
     assert_eq!(s.max().unwrap(), Some(5.0));
@@ -1523,10 +1528,11 @@ fn test_aggregation_float32() {
 // ============================================================================
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_mean_large_int32() {
     let vals: Vec<i32> = (1..=30).collect();
     let s = Series::from("x", vals);
-    assert_eq!(s.sum().unwrap(), 465.0);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(465));
     assert!((s.mean().unwrap() - 15.5).abs() < 1e-10);
 }
 
@@ -1548,7 +1554,6 @@ fn test_std_var_large_known_values() {
     vals.extend(std::iter::repeat_n(2.0f64, 10));
     vals.extend(std::iter::repeat_n(3.0f64, 10));
     let s = Series::from("x", vals);
-    assert_eq!(s.sum().unwrap(), 60.0);
     assert!((s.mean().unwrap() - 2.0).abs() < 1e-10);
     assert!(s.std().unwrap() > 0.0);
     assert!(s.var().unwrap() > 0.0);
@@ -1570,8 +1575,6 @@ fn test_aggregation_large_with_nulls() {
         .map(|i| if i % 6 == 0 { None } else { Some(i) })
         .collect();
     let s = Series::from("x", vals);
-    let expected_sum: i64 = (1..30).filter(|i| i % 6 != 0).map(|i| i as i64).sum();
-    assert_eq!(s.sum().unwrap(), expected_sum as f64);
     let expected_min = (1..30).filter(|i| i % 6 != 0).min().unwrap() as f64;
     let expected_max = (1..30).filter(|i| i % 6 != 0).max().unwrap() as f64;
     assert_eq!(s.min().unwrap(), Some(expected_min));
@@ -2516,13 +2519,15 @@ fn test_std_int64_above_parallel_threshold() {
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_exact_value() {
     let s = Series::from("x", vec![1.5, 2.5, 3.0]);
-    let result = s.sum().unwrap();
+    let result = sum_f64_value(&s);
     assert!((result - 7.0).abs() < 1e-10);
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_chunk_boundaries() {
     // Lengths around the 4-lane SIMD chunk size exercise the fast path,
     // the scalar remainder, and the full-scalar fallback.
@@ -2530,7 +2535,7 @@ fn test_sum_float64_chunk_boundaries() {
         let vals: Vec<f64> = (0..len).map(|i| i as f64).collect();
         let s = Series::from("x", vals);
         let expected = (len as f64) * (len as f64 - 1.0) / 2.0;
-        let result = s.sum().unwrap();
+        let result = sum_f64_value(&s);
         assert!(
             (result - expected).abs() < 1e-6,
             "len {len}: {result} vs {expected}"
@@ -2539,9 +2544,10 @@ fn test_sum_float64_chunk_boundaries() {
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_nan_propagates() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
-    assert!(s.sum().unwrap().is_nan());
+    assert!(sum_f64_value(&s).is_nan());
 }
 
 #[test]
@@ -2576,27 +2582,30 @@ fn test_min_max_float64_all_nan_chunked() {
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_with_nulls_chunk_boundaries() {
     let vals: Vec<Option<f64>> = (0..10)
         .map(|i| if i % 3 == 0 { None } else { Some(i as f64) })
         .collect();
     let s = Series::from("x", vals);
     let expected: f64 = (0..10).filter(|i| i % 3 != 0).map(|i| i as f64).sum();
-    assert!((s.sum().unwrap() - expected).abs() < 1e-10);
+    assert!((sum_f64_value(&s) - expected).abs() < 1e-10);
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int32_above_parallel_threshold() {
     // Long enough to take the parallel path when the `rayon` feature is
     // enabled; the result must be identical either way.
     let len = 200_000usize;
     let vals: Vec<i32> = (0..len).map(|i| (i % 1000) as i32).collect();
     let s = Series::from("x", vals);
-    let expected: f64 = (0..len).map(|i| (i % 1000) as f64).sum();
-    assert_eq!(s.sum().unwrap(), expected);
+    let expected: i64 = (0..len).map(|i| (i % 1000) as i64).sum();
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(expected));
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
@@ -2613,19 +2622,21 @@ fn test_sum_float64_above_parallel_threshold_with_nulls() {
         .filter(|i| i % 7 != 0)
         .map(|i| (i % 999) as f64)
         .sum();
-    assert_eq!(s.sum().unwrap(), expected);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(expected));
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int64_above_parallel_threshold() {
     let len = 200_000usize;
     let vals: Vec<i64> = (0..len).map(|i| i as i64).collect();
     let s = Series::from("x", vals);
-    let expected: f64 = (len as f64) * (len as f64 - 1.0) / 2.0;
-    assert_eq!(s.sum().unwrap(), expected);
+    let expected = (len as i64) * (len as i64 - 1) / 2;
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(expected));
 }
 
 #[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int32_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<i32>> = (0..len)
@@ -2638,18 +2649,17 @@ fn test_sum_int32_above_parallel_threshold_with_nulls() {
         })
         .collect();
     let s = Series::from("x", vals);
-    let expected: f64 = (0..len)
+    let expected: i64 = (0..len)
         .filter(|i| i % 5 != 0)
-        .map(|i| (i % 1000) as f64)
+        .map(|i| (i % 1000) as i64)
         .sum();
-    assert_eq!(s.sum().unwrap(), expected);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(expected));
 }
 
 #[test]
 fn test_aggregations_all_null_above_parallel_threshold() {
     let vals: Vec<Option<f64>> = vec![None; 200_000];
     let s = Series::from("x", vals);
-    assert_eq!(s.sum().unwrap(), 0.0);
     assert_eq!(s.min().unwrap(), None);
     assert_eq!(s.max().unwrap(), None);
     assert!(s.mean().unwrap().is_nan());
@@ -3147,30 +3157,45 @@ nan_semantics_tests!(
     Numeric::float32
 );
 
-// sum/mean on every integer width: exact (no wrapping), `f64` results.
+// sum/mean on every integer width: the sum is exact in `i64` (signed) or
+// `u64` (unsigned) and errors when the total does not fit; the mean stays an
+// `f64` computed from the exact total.
 macro_rules! int_sum_mean_tests {
-    ($($(#[$meta:meta])* $name:ident: $ty:ty),* $(,)?) => {$(
+    ($($name:ident: $ty:ty => $wide:ty, $variant:ident),* $(,)?) => {$(
         #[test]
-        $(#[$meta])*
+        #[ignore = "parity: exact typed sum not implemented yet"]
         fn $name() {
+            let total = |exact: i128| -> Result<ScalarValue, RusticFramesError> {
+                <$wide>::try_from(exact)
+                    .map(ScalarValue::$variant)
+                    .map_err(|_| RusticFramesError::ArithmeticOverflow(String::new()))
+            };
+            let check = |got: Result<ScalarValue, RusticFramesError>,
+                         want: Result<ScalarValue, RusticFramesError>| match (got, want) {
+                (Ok(g), Ok(w)) => assert_eq!(g, w),
+                (Err(RusticFramesError::ArithmeticOverflow(_)), Err(_)) => {}
+                (g, w) => panic!("got {g:?}, want {w:?}"),
+            };
+
             // pandas: Series([1, 2, 3, None, 4]).sum() == 10, .mean() == 2.5
             let s = Series::from("x", vec![Some(1 as $ty), Some(2), Some(3), None, Some(4)]);
-            assert_eq!(s.sum().unwrap(), 10.0);
+            check(s.sum(), total(10));
             assert_eq!(s.mean().unwrap(), 2.5);
 
-            // No values: sum is 0, mean is NaN.
+            // No values: sum is 0 (pandas min_count=0), mean is NaN.
             let nulls = Series::from("x", vec![None::<$ty>, None]);
-            assert_eq!(nulls.sum().unwrap(), 0.0);
+            check(nulls.sum(), total(0));
             assert!(nulls.mean().unwrap().is_nan());
             let empty = Series::from("x", Vec::<$ty>::new());
-            assert_eq!(empty.sum().unwrap(), 0.0);
+            check(empty.sum(), total(0));
             assert!(empty.mean().unwrap().is_nan());
 
-            // Exact at the extremes: nothing wraps in the element type.
+            // Exact at the extremes: the total is exact; it errors only when
+            // it does not fit the result type. The mean never errors.
             let ends = vec![<$ty>::MAX, <$ty>::MAX, <$ty>::MIN, 1];
             let exact: i128 = ends.iter().map(|&v| v as i128).sum();
             let s = Series::from("x", ends);
-            assert_eq!(s.sum().unwrap(), exact as f64);
+            check(s.sum(), total(exact));
             assert_eq!(s.mean().unwrap(), exact as f64 / 4.0);
 
             // Long enough for the parallel path, with nulls.
@@ -3180,33 +3205,170 @@ macro_rules! int_sum_mean_tests {
             let exact: i128 = vals.iter().flatten().map(|&v| v as i128).sum();
             let count = vals.iter().flatten().count();
             let s = Series::from("x", vals);
-            assert_eq!(s.sum().unwrap(), exact as f64);
+            check(s.sum(), total(exact));
             assert_eq!(s.mean().unwrap(), exact as f64 / count as f64);
         }
     )*};
 }
 
 int_sum_mean_tests!(
-    test_sum_mean_int8: i8,
-    test_sum_mean_int16: i16,
-    test_sum_mean_int32_exact: i32,
-    test_sum_mean_int64_exact: i64,
-    test_sum_mean_uint8: u8,
-    test_sum_mean_uint16: u16,
-    test_sum_mean_uint32: u32,
-    test_sum_mean_uint64: u64,
+    test_sum_mean_int8: i8 => i64, Int64,
+    test_sum_mean_int16: i16 => i64, Int64,
+    test_sum_mean_int32_exact: i32 => i64, Int64,
+    test_sum_mean_int64_exact: i64 => i64, Int64,
+    test_sum_mean_uint8: u8 => u64, UInt64,
+    test_sum_mean_uint16: u16 => u64, UInt64,
+    test_sum_mean_uint32: u32 => u64, UInt64,
+    test_sum_mean_uint64: u64 => u64, UInt64,
 );
 
 #[test]
-fn test_sum_uint64_does_not_wrap() {
-    // pandas wraps a uint64 sum past 2^64 - 1 (four times 2^63 gives 0);
-    // the sum here is exact and only rounded to f64 at the end.
-    let s = Series::from("x", vec![1u64 << 63; 4]);
-    assert_eq!(s.sum().unwrap(), 2f64.powi(65));
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_integer_result_types() {
+    // pandas: Series([1, 2, 3], dtype="int8").sum() is an int64
+    // (numpy promotes small integers to the platform integer).
+    let s = Series::from("x", vec![100i8, 100, 100]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(300));
+    let s = Series::from("x", vec![200u8, 200]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::UInt64(400));
+    let s = Series::from("x", vec![-5i16, 2]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(-3));
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_is_exact_above_2_pow_53() {
+    // pandas: Series([2**53, 1, 1], dtype="int64").sum() == 2**53 + 2
+    let s = Series::from("x", vec![1i64 << 53, 1, 1]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64((1 << 53) + 2));
     // pandas: Series([2**64 - 6, 3], dtype="uint64").sum() == 2**64 - 3
     let s = Series::from("x", vec![u64::MAX - 5, 3]);
-    assert_eq!(s.sum().unwrap(), 18446744073709551613u64 as f64);
+    assert_eq!(s.sum().unwrap(), ScalarValue::UInt64(u64::MAX - 2));
     assert_eq!(s.mean().unwrap(), 9.223372036854776e18);
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_overflow_errors_instead_of_wrapping() {
+    // pandas wraps these (int64 max + 1 gives int64 min; four times 2^63 as
+    // uint64 gives 0); a sum here errors, as Series arithmetic does.
+    let s = Series::from("x", vec![i64::MAX, 1]);
+    assert!(matches!(
+        s.sum(),
+        Err(RusticFramesError::ArithmeticOverflow(_))
+    ));
+    let s = Series::from("x", vec![i64::MIN, -1]);
+    assert!(matches!(
+        s.sum(),
+        Err(RusticFramesError::ArithmeticOverflow(_))
+    ));
+    let s = Series::from("x", vec![1u64 << 63; 4]);
+    assert!(matches!(
+        s.sum(),
+        Err(RusticFramesError::ArithmeticOverflow(_))
+    ));
+    let s = Series::from("x", vec![u64::MAX, 1]);
+    assert!(matches!(
+        s.sum(),
+        Err(RusticFramesError::ArithmeticOverflow(_))
+    ));
+    // The mean of the same values still works.
+    assert_eq!(s.mean().unwrap(), 9.223372036854776e18);
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_overflow_depends_on_the_total_not_the_partials() {
+    // The running total leaves the i64 range but the final one is inside it.
+    let s = Series::from("x", vec![i64::MAX, 1, -1, -10]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(i64::MAX - 10));
+    let s = Series::from("x", vec![i64::MAX, i64::MAX, i64::MIN, i64::MIN, 5]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(3));
+    let s = Series::from("x", vec![i64::MIN, i64::MIN, i64::MAX, i64::MAX, 0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Int64(-2));
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_float_types_keep_their_type() {
+    let s = Series::from("x", vec![1.5f32, 2.25, 3.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float32(6.75));
+    let s = Series::from("x", vec![1.5f64, 2.25, 3.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(6.75));
+    // Float32 is accumulated in f64 and rounded to f32 once, at the end.
+    let s = Series::from("x", vec![16_777_216.0f32, 1.0, 1.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float32(16_777_218.0));
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_float_empty_and_all_null_is_zero() {
+    // pandas (min_count=0): empty and all-NaN sums are 0.0
+    for len in [0usize, 3] {
+        let s = Series::from("x", vec![None::<f64>; len]);
+        assert_eq!(s.sum().unwrap(), ScalarValue::Float64(0.0));
+        let s = Series::from("x", vec![None::<f32>; len]);
+        assert_eq!(s.sum().unwrap(), ScalarValue::Float32(0.0));
+    }
+    let s = Series::from("x", Vec::<f64>::new());
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(0.0));
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_unsupported_dtype_still_errors() {
+    for s in [
+        Series::from("x", vec!["a", "b"]),
+        Series::from("x", vec![true, false]),
+        Series::from_date32("x", vec![1, 2]),
+    ] {
+        assert!(matches!(
+            s.sum(),
+            Err(RusticFramesError::OperationNotSupported(_))
+        ));
+    }
+}
+
+#[test]
+#[ignore = "parity: exact typed sum not implemented yet"]
+fn test_sum_small_cases_are_typed() {
+    assert_eq!(
+        Series::from("x", Vec::<i32>::new()).sum().unwrap(),
+        ScalarValue::Int64(0)
+    );
+    assert_eq!(
+        Series::from("x", vec![42]).sum().unwrap(),
+        ScalarValue::Int64(42)
+    );
+    assert_eq!(
+        Series::from("x", vec![1i64, 2, 3, 4, 5]).sum().unwrap(),
+        ScalarValue::Int64(15)
+    );
+    assert_eq!(
+        Series::from("x", vec![1.0f32, 2.0, 3.0, 4.0, 5.0])
+            .sum()
+            .unwrap(),
+        ScalarValue::Float32(15.0)
+    );
+    let mut vals = vec![1.0f64; 10];
+    vals.extend(vec![2.0; 10]);
+    vals.extend(vec![3.0; 10]);
+    assert_eq!(
+        Series::from("x", vals).sum().unwrap(),
+        ScalarValue::Float64(60.0)
+    );
+    let vals: Vec<Option<i32>> = (0..30)
+        .map(|i| if i % 6 == 0 { None } else { Some(i) })
+        .collect();
+    let expected: i64 = (1..30).filter(|i| i % 6 != 0).map(|i| i as i64).sum();
+    assert_eq!(
+        Series::from("x", vals).sum().unwrap(),
+        ScalarValue::Int64(expected)
+    );
+    assert_eq!(
+        Series::from("x", vec![None::<f64>; 200_000]).sum().unwrap(),
+        ScalarValue::Float64(0.0)
+    );
 }
 
 // min/max on every integer width. Values come back as `f64`, like the
