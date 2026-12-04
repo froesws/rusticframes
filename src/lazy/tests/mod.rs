@@ -8,6 +8,7 @@
 
 mod concat;
 mod core;
+mod filter_merge;
 mod group_by;
 mod join;
 mod optimize;
