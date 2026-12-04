@@ -3,7 +3,7 @@
 //! the [`lazy` module documentation](super#optimization) for the rewrites
 //! and the guarantees.
 
-mod analysis;
+pub(super) mod analysis;
 mod filter_merge;
 mod predicate;
 mod projection;

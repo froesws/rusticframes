@@ -320,3 +320,53 @@ fn test_a_self_join_gets_a_filter_on_each_side() {
         ),
     );
 }
+
+// An outer join puts both key columns in one type; a UInt64 key next to a
+// signed one goes to Int64, and a value above `i64::MAX` fails that cast.
+// So such a join may fail on values, unlike an inner or left join on the
+// same keys, or an outer join on keys of one dtype.
+#[test]
+#[ignore = "M3: node_may_fail says a join never fails on values"]
+fn test_an_outer_join_on_mixed_key_dtypes_may_fail() {
+    use crate::lazy::optimize::analysis::node_may_fail;
+    let left = DataFrame::new(vec![Series::from("k", vec![u64::MAX, 1])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1i64]),
+        Series::from("v", vec![2.5]),
+    ])
+    .unwrap();
+    let same = DataFrame::new(vec![
+        Series::from("k", vec![1u64]),
+        Series::from("v", vec![2.5]),
+    ])
+    .unwrap();
+    assert!(matches!(
+        left.join_outer(&right, "k", "k"),
+        Err(RusticFramesError::Arrow(
+            arrow::error::ArrowError::CastError(_)
+        ))
+    ));
+    assert!(left.join_inner(&right, "k", "k").is_ok());
+    assert!(left.join_left(&right, "k", "k").is_ok());
+    assert!(left.join_outer(&same, "k", "k").is_ok());
+    let cases = [
+        (
+            LazyFrame::join_outer as fn(&LazyFrame, &LazyFrame, &str, &str) -> LazyFrame,
+            &right,
+            true,
+        ),
+        (LazyFrame::join_inner, &right, false),
+        (LazyFrame::join_left, &right, false),
+        (LazyFrame::join_outer, &same, false),
+    ];
+    for (join, other, may_fail) in cases {
+        let plan = join(&left.lazy(), &other.lazy(), "k", "k").plan;
+        let (l, r) = (left.head(0), other.head(0));
+        assert_eq!(
+            node_may_fail(&plan, &[&l, &r]),
+            may_fail,
+            "{}",
+            crate::lazy::explain::explain(&plan)
+        );
+    }
+}
