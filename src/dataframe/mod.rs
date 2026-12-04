@@ -25,6 +25,9 @@ mod unit_test;
 mod groupby_tests;
 
 #[cfg(test)]
+mod agg_tests;
+
+#[cfg(test)]
 mod join_tests;
 
 #[cfg(test)]

@@ -44,10 +44,12 @@ mod kernels;
 pub mod numeric;
 pub mod scalar;
 pub mod series;
+#[cfg(test)]
+mod test_util;
 pub mod utils;
 
 pub use dataframe::DataFrame;
-pub use dataframe::groupby::GroupByOptions;
+pub use dataframe::groupby::{AggExpr, GroupByOptions};
 pub use dataframe::join::JoinOptions;
 pub use dataframe::sort::SortOptions;
 pub use error::RusticFramesError;

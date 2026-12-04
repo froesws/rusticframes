@@ -420,6 +420,62 @@ impl DataFrame {
     }
 }
 
+/// One aggregate of a group-by, for [`GroupedDataFrame::agg`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AggExpr {
+    _todo: (),
+}
+
+impl AggExpr {
+    /// Rows per group, as [`GroupedDataFrame::count`].
+    pub fn count() -> AggExpr {
+        todo!("M2: AggExpr::count")
+    }
+
+    /// The sum of `column` per group, as [`GroupedDataFrame::sum`].
+    pub fn sum(column: &str) -> AggExpr {
+        todo!("M2: AggExpr::sum {column:?}")
+    }
+
+    /// The sum of `column` per group, as [`GroupedDataFrame::sum_with`].
+    pub fn sum_with(column: &str, options: AggOptions) -> AggExpr {
+        todo!("M2: AggExpr::sum_with {column:?} {options:?}")
+    }
+
+    /// The mean of `column` per group, as [`GroupedDataFrame::mean`].
+    pub fn mean(column: &str) -> AggExpr {
+        todo!("M2: AggExpr::mean {column:?}")
+    }
+
+    /// The mean of `column` per group, as [`GroupedDataFrame::mean_with`].
+    pub fn mean_with(column: &str, options: AggOptions) -> AggExpr {
+        todo!("M2: AggExpr::mean_with {column:?} {options:?}")
+    }
+
+    /// The minimum of `column` per group, as [`GroupedDataFrame::min`].
+    pub fn min(column: &str) -> AggExpr {
+        todo!("M2: AggExpr::min {column:?}")
+    }
+
+    /// The maximum of `column` per group, as [`GroupedDataFrame::max`].
+    pub fn max(column: &str) -> AggExpr {
+        todo!("M2: AggExpr::max {column:?}")
+    }
+
+    /// Names the result column `name` instead of the default name.
+    #[must_use]
+    pub fn alias(self, name: &str) -> AggExpr {
+        todo!("M2: AggExpr::alias {self:?} {name:?}")
+    }
+}
+
+impl std::fmt::Display for AggExpr {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        todo!("M2: Display for AggExpr {self:?}")
+    }
+}
+
 /// A grouped `DataFrame` produced by [`DataFrame::group_by`].
 ///
 /// Supports `count()`, `sum()`, `mean()`, `min()`, and `max()`
@@ -699,6 +755,12 @@ impl GroupedDataFrame {
         };
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
         self.with_keys(Series::from(name.as_str(), out))
+    }
+
+    /// Several aggregates at once: the key columns, then one column per
+    /// aggregate, in the given order.
+    pub fn agg(&self, aggs: &[AggExpr]) -> Result<DataFrame, RusticFramesError> {
+        todo!("M2: GroupedDataFrame::agg {aggs:?}")
     }
 
     /// Counts rows in each group. Returns a `DataFrame` with the grouping
