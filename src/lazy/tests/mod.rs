@@ -7,6 +7,7 @@
 //! frame, over the fixture, its first row and its zero-row head.
 
 mod core;
+mod select;
 
 use super::LazyFrame;
 use crate::test_util::assert_bit_identical;

@@ -138,6 +138,24 @@ impl LazyFrame {
         })
     }
 
+    /// A frame of exactly the evaluated expressions, in order, as
+    /// [`DataFrame::select_exprs`].
+    pub fn select_exprs<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
+        todo!(
+            "M2: LazyFrame::select_exprs {:?}",
+            exprs.into_iter().collect::<Vec<_>>()
+        )
+    }
+
+    /// Adds or replaces columns with the evaluated expressions, as
+    /// [`DataFrame::with_columns`].
+    pub fn with_columns<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
+        todo!(
+            "M2: LazyFrame::with_columns {:?}",
+            exprs.into_iter().collect::<Vec<_>>()
+        )
+    }
+
     /// The names and dtypes of the result, in order, without running the
     /// query on any data. Nullability is not tracked: every field is
     /// nullable.
