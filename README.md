@@ -469,7 +469,9 @@ whole plan (unknown columns, type errors, duplicate names) on zero-row
 copies of its sources, so a typo in the last step of a long query fails
 before any data is processed, with the error the eager chain would give.
 Only value-dependent errors (integer overflow, division by zero) appear
-while it runs.
+while it runs. Plan errors therefore come first: if a plan has an overflow
+in an early step and an unknown column in a later one, `collect()` reports
+the unknown column, while the eager chain stops at the overflow.
 
 Not yet in this release:
 

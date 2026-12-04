@@ -3,7 +3,8 @@
 //! A [`LazyFrame`] records operations instead of running them. Start one
 //! from a frame with [`DataFrame::lazy`] or from a file with
 //! [`scan_parquet`], chain the same methods as on [`DataFrame`] (same
-//! names, same arguments), and call [`collect`](LazyFrame::collect) once
+//! names, same arguments, with a [`LazyFrame`] wherever the eager method
+//! takes another frame), and call [`collect`](LazyFrame::collect) once
 //! at the end:
 //!
 //! ```
@@ -43,13 +44,19 @@
 //! # Errors
 //!
 //! Building a plan never fails. [`LazyFrame::schema`] and
-//! [`LazyFrame::collect`] report the errors the eager chain would, with the
-//! same variants and messages. `collect` first checks the whole plan
-//! (unknown columns, type errors, duplicate names) on zero-row copies of
-//! its sources, so such a mistake in the last step of a long query fails
+//! [`LazyFrame::collect`] report the eager chain's errors, with the same
+//! variants and messages. `collect` first checks the whole plan (unknown
+//! columns, type errors, duplicate names) on zero-row copies of its
+//! sources, so such a mistake in the last step of a long query fails
 //! before any data is processed. Only errors that depend on the values
 //! (integer overflow, division by zero) can occur while it runs, at the
 //! step where the eager chain would raise them.
+//!
+//! So plan errors are reported before value errors: when a plan has both,
+//! say an overflow in an early step and an unknown column in a later one,
+//! `collect` reports the unknown column, where the eager chain would stop
+//! at the overflow. A plan with only one kind of error fails exactly as
+//! the eager chain does.
 //!
 //! # Plans and sharing
 //!
@@ -672,7 +679,11 @@ impl LazyFrame {
     /// # Errors
     ///
     /// The eager chain's errors. Mistakes in the plan are found before any
-    /// data is processed (see the [module documentation](self#errors)).
+    /// data is processed, so when a plan has both a plan error (unknown
+    /// column, type error) and a value error (overflow, division by zero),
+    /// the plan error is reported even if the eager chain would have
+    /// stopped at the value error first (see the
+    /// [module documentation](self#errors)).
     ///
     /// # Examples
     ///
