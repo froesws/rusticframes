@@ -1,8 +1,9 @@
 //! What the rules need to know about expressions.
 
 use crate::dataframe::groupby::AggKind;
+use crate::expr::literal_of;
 use crate::lazy::plan::LogicalPlan;
-use crate::{AggExpr, BinaryOp, DataFrame, Expr};
+use crate::{AggExpr, BinaryOp, DataFrame, Expr, Series};
 use std::sync::Arc;
 
 /// The names of the columns `expr` reads, each once, in the order of their
@@ -54,35 +55,165 @@ pub(crate) fn may_fail(expr: &Expr, input: &DataFrame) -> bool {
             | Expr::IsNull(expr)
             | Expr::IsNotNull(expr)
             | Expr::StartsWith { expr, .. } => todo.push(expr),
-            Expr::Binary { op, left, right } => {
-                let own = match op {
-                    BinaryOp::Rem => true,
-                    // Integer arithmetic checks for overflow; float
-                    // arithmetic never fails.
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
-                        e.evaluate(input).map_or(true, |s| !s.dtype().is_floating())
+            Expr::Binary { op, left, right } => match op {
+                BinaryOp::Rem => return true,
+                // Integer arithmetic checks for overflow; float arithmetic
+                // never fails. The whole operation, operands included, is
+                // classified at once.
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                    if arithmetic_may_fail(e, input) {
+                        return true;
                     }
-                    // True division: integers are divided as floats, and
-                    // a zero divisor gives inf or NaN.
-                    BinaryOp::Div
-                    | BinaryOp::Eq
-                    | BinaryOp::NotEq
-                    | BinaryOp::Lt
-                    | BinaryOp::LtEq
-                    | BinaryOp::Gt
-                    | BinaryOp::GtEq
-                    | BinaryOp::And
-                    | BinaryOp::Or => false,
-                };
-                if own {
+                }
+                // True division: integers are divided as floats, and a
+                // zero divisor gives inf or NaN.
+                BinaryOp::Div
+                | BinaryOp::Eq
+                | BinaryOp::NotEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq
+                | BinaryOp::And
+                | BinaryOp::Or => {
+                    todo.push(left);
+                    todo.push(right);
+                }
+            },
+        }
+    }
+    false
+}
+
+// [`may_fail`] for the `+`, `-` or `*` expression `expr`: whether it, or
+// a `+`, `-`, `*` or `%` below it, may fail. One pass from the leaves up:
+// each sub-expression is evaluated once, on zero rows, from the results of
+// its operands, so the cost grows with the size of `expr` (evaluating the
+// whole sub-expression at each `+` would grow with its cube).
+fn arithmetic_may_fail(expr: &Expr, input: &DataFrame) -> bool {
+    enum Step<'a> {
+        Enter(&'a Expr),
+        Exit(&'a Expr),
+    }
+    // Iterative, so a deep expression cannot overflow the stack here.
+    let mut todo = vec![Step::Enter(expr)];
+    // The zero-row results of the operands evaluated so far, `None` for
+    // one that does not evaluate.
+    let mut results: Vec<Option<Series>> = Vec::new();
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Enter(e) => {
+                if matches!(
+                    e,
+                    Expr::Binary {
+                        op: BinaryOp::Rem,
+                        ..
+                    }
+                ) {
                     return true;
                 }
-                todo.push(left);
-                todo.push(right);
+                todo.push(Step::Exit(e));
+                // Reversed, so the left operand is evaluated first.
+                for operand in operands(e).into_iter().rev().flatten() {
+                    todo.push(Step::Enter(operand));
+                }
+            }
+            Step::Exit(e) => {
+                let n = operands(e).iter().flatten().count();
+                let args = results.split_off(results.len() - n);
+                let result = evaluate_over(e, args, input);
+                let arithmetic = matches!(
+                    e,
+                    Expr::Binary {
+                        op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                        ..
+                    }
+                );
+                if arithmetic && result.as_ref().is_none_or(|s| !s.dtype().is_floating()) {
+                    return true;
+                }
+                results.push(result);
             }
         }
     }
     false
+}
+
+// The operands of `e` that `Expr::evaluate` evaluates before combining
+// them, left to right: every direct sub-expression, except an operand of
+// a binary operator that is a literal (looking through aliases), which
+// `evaluate` reads as a literal.
+fn operands(e: &Expr) -> [Option<&Expr>; 2] {
+    match e {
+        Expr::Column(_) | Expr::Literal(_) => [None, None],
+        Expr::Alias { expr, .. }
+        | Expr::Not(expr)
+        | Expr::IsIn { expr, .. }
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::StartsWith { expr, .. } => [Some(expr), None],
+        Expr::Binary { left, right, .. } => {
+            let evaluated = |o: &Expr| literal_of(o).is_none();
+            [
+                Some(&**left).filter(|o| evaluated(o)),
+                Some(&**right).filter(|o| evaluated(o)),
+            ]
+        }
+    }
+}
+
+// `e` evaluated on `input` (zero rows), given the zero-row results `args`
+// of its [`operands`]: `e` with each operand replaced by a column holding
+// its result, evaluated over those columns. `None` if `e` or an operand
+// does not evaluate.
+fn evaluate_over(e: &Expr, args: Vec<Option<Series>>, input: &DataFrame) -> Option<Series> {
+    if args.is_empty() {
+        return e.evaluate(input).ok();
+    }
+    let names = ["\0left", "\0right"];
+    let mut columns = Vec::with_capacity(args.len());
+    for (arg, name) in args.into_iter().zip(names) {
+        let arg = arg?;
+        columns.push(arg.derived(name, arg.data().clone()));
+    }
+    let frame = DataFrame::new(columns).ok()?;
+    let mut placeholders = names.iter().map(|n| Box::new(Expr::Column(Arc::from(*n))));
+    let mut next = || placeholders.next().expect("one placeholder per operand");
+    let shallow = match e {
+        Expr::Column(_) | Expr::Literal(_) => unreachable!("no operands"),
+        Expr::Alias { name, .. } => Expr::Alias {
+            expr: next(),
+            name: Arc::clone(name),
+        },
+        Expr::Not(_) => Expr::Not(next()),
+        Expr::IsIn { values, .. } => Expr::IsIn {
+            expr: next(),
+            values: values.clone(),
+        },
+        Expr::IsNull(_) => Expr::IsNull(next()),
+        Expr::IsNotNull(_) => Expr::IsNotNull(next()),
+        Expr::StartsWith { prefix, .. } => Expr::StartsWith {
+            expr: next(),
+            prefix: prefix.clone(),
+        },
+        Expr::Binary { op, left, right } => {
+            let mut operand = |o: &Expr| {
+                if literal_of(o).is_some() {
+                    Box::new(o.clone())
+                } else {
+                    next()
+                }
+            };
+            let left = operand(left);
+            let right = operand(right);
+            Expr::Binary {
+                op: *op,
+                left,
+                right,
+            }
+        }
+    };
+    shallow.evaluate(&frame).ok()
 }
 
 /// Whether the aggregate `agg` over a frame with `input`'s schema can fail

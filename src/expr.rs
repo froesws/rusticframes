@@ -693,7 +693,7 @@ fn evaluate_comparison(
 
 // The literal an operand is, looking through aliases: `lit(1).alias("one")`
 // is coerced like `lit(1)`.
-fn literal_of(expr: &Expr) -> Option<&Literal> {
+pub(crate) fn literal_of(expr: &Expr) -> Option<&Literal> {
     match expr {
         Expr::Literal(value) => Some(value),
         Expr::Alias { expr, .. } => literal_of(expr),

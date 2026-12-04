@@ -347,7 +347,6 @@ fn test_verification_falls_back_to_the_plan_as_built() {
 }
 
 #[test]
-#[ignore = "M3: may_fail is cubic in the depth of float arithmetic"]
 fn test_classifying_deep_arithmetic_is_fast() {
     // `b + b + ... + b` over floats, 1 500 operators deep, cannot fail on
     // values, so the filter on `a` moves below it. In a debug build the
