@@ -8,6 +8,7 @@
 //! subplan can be shared by several plans.
 
 use crate::{AggExpr, DataFrame, Expr, GroupByOptions, JoinOptions, SortOptions};
+use arrow::datatypes::SchemaRef;
 use std::sync::Arc;
 
 /// One node of a logical plan.
@@ -15,6 +16,9 @@ use std::sync::Arc;
 pub(crate) enum LogicalPlan {
     /// A frame already in memory (its arrays are shared, not copied).
     DataFrameScan { df: DataFrame },
+    /// [`read_parquet`](crate::read_parquet) of `path`, whose schema was
+    /// `schema` (from the footer) when the plan was built.
+    ParquetScan { path: Arc<str>, schema: SchemaRef },
     /// [`DataFrame::filter`].
     Filter {
         input: Arc<LogicalPlan>,
@@ -83,7 +87,7 @@ impl LogicalPlan {
     /// (left before right for a join). Empty for a leaf.
     pub(crate) fn inputs(&self) -> Vec<&Arc<LogicalPlan>> {
         match self {
-            LogicalPlan::DataFrameScan { .. } => Vec::new(),
+            LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => Vec::new(),
             LogicalPlan::Filter { input, .. }
             | LogicalPlan::Select { input, .. }
             | LogicalPlan::WithColumns { input, .. }

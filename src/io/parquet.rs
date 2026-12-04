@@ -32,6 +32,12 @@ pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
     batch_to_dataframe(&schema, batch)
 }
 
+/// The schema [`read_parquet`] gives the file at `path`, from its footer
+/// alone (no data is read), with `read_parquet`'s errors.
+pub(crate) fn parquet_schema(path: &str) -> Result<SchemaRef, RusticFramesError> {
+    Ok(open(path)?.schema().clone())
+}
+
 type Builder = ParquetRecordBatchReaderBuilder<File>;
 
 // Opens `path` as a Parquet reader builder, rejecting empty files.

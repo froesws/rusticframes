@@ -1,9 +1,10 @@
 //! Lazy queries: build a plan first, run it with [`LazyFrame::collect`].
 //!
 //! A [`LazyFrame`] records operations instead of running them. Start one
-//! from a frame with [`DataFrame::lazy`], chain the same methods as on
-//! [`DataFrame`] (same names, same arguments), and call
-//! [`collect`](LazyFrame::collect) once at the end:
+//! from a frame with [`DataFrame::lazy`] or from a file with
+//! [`scan_parquet`], chain the same methods as on [`DataFrame`] (same
+//! names, same arguments), and call [`collect`](LazyFrame::collect) once
+//! at the end:
 //!
 //! ```
 //! use rusticframes::{DataFrame, Series, col, lit};
@@ -123,9 +124,30 @@ impl DataFrame {
 /// [`RusticFramesError::SchemaMismatch`] if the file's schema has changed
 /// since.
 ///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{DataFrame, Series, col, lit, read_parquet, scan_parquet, write_parquet};
+///
+/// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+/// let path = std::env::temp_dir().join(format!("scan_doc_{}.parquet", std::process::id()));
+/// let path = path.to_str().unwrap();
+/// write_parquet(&df, path).unwrap();
+///
+/// let lf = scan_parquet(path).unwrap().filter(col("x").gt(lit(2)));
+/// assert_eq!(lf.explain(), format!("FILTER x > 2\n  SCAN PARQUET \"{path}\"\n"));
+/// let eager = read_parquet(path).unwrap().filter(col("x").gt(lit(2))).unwrap();
+/// assert_eq!(lf.collect().unwrap(), eager);
+/// std::fs::remove_file(path).unwrap();
+/// ```
+///
 /// [`read_parquet`]: crate::read_parquet
 pub fn scan_parquet(path: &str) -> Result<LazyFrame, RusticFramesError> {
-    todo!("M2: scan_parquet {path:?}")
+    let schema = crate::io::parquet::parquet_schema(path)?;
+    Ok(LazyFrame::new(LogicalPlan::ParquetScan {
+        path: Arc::from(path),
+        schema,
+    }))
 }
 
 impl From<DataFrame> for LazyFrame {

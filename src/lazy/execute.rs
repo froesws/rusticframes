@@ -7,7 +7,9 @@
 //! all come from the same eager code.
 
 use super::plan::{JoinHow, LogicalPlan};
-use crate::{DataFrame, RusticFramesError};
+use crate::io::batch_to_dataframe;
+use crate::{DataFrame, RusticFramesError, read_parquet};
+use arrow::array::RecordBatch;
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use std::sync::Arc;
 
@@ -47,6 +49,10 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
             Mode::Data => df.clone(),
             Mode::Schema => df.head(0),
         }),
+        LogicalPlan::ParquetScan { path, schema } => match mode {
+            Mode::Data => read_scanned(path, schema),
+            Mode::Schema => batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema))),
+        },
         node => {
             let inputs = node
                 .inputs()
@@ -97,9 +103,35 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
             )
         }
         LogicalPlan::Concat { .. } => DataFrame::concat(&inputs),
-        LogicalPlan::DataFrameScan { .. } => {
+        LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }
+    }
+}
+
+// The file a `ParquetScan` names, read now; it must still have the schema
+// the plan was checked against, or the result could break the plan's
+// promises (`schema()`, and the validation `collect` did).
+fn read_scanned(path: &str, schema: &SchemaRef) -> Result<DataFrame, RusticFramesError> {
+    let df = read_parquet(path)?;
+    let now: Vec<String> = df
+        .columns()
+        .iter()
+        .map(|s| format!("{}: {}", s.name(), s.dtype()))
+        .collect();
+    let then: Vec<String> = schema
+        .fields()
+        .iter()
+        .map(|f| format!("{}: {}", f.name(), f.data_type()))
+        .collect();
+    if now == then {
+        Ok(df)
+    } else {
+        Err(RusticFramesError::SchemaMismatch(format!(
+            "{path:?} changed after scan_parquet: its columns were [{}], now [{}]",
+            then.join(", "),
+            now.join(", ")
+        )))
     }
 }
 

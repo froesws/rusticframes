@@ -17,7 +17,6 @@ fn path(file: &TempFile) -> &str {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_scan_collects_to_read_parquet() {
     // The fixture (every dtype, nulls, NaN, -0.0), its first row, zero rows.
     for df in inputs() {
@@ -42,7 +41,6 @@ fn test_scan_collects_to_read_parquet() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_data_is_read_at_collect_not_at_scan() {
     let file = file_of(&fixture(), "scan_reread");
     let lf = scan_parquet(path(&file)).unwrap();
@@ -56,7 +54,6 @@ fn test_data_is_read_at_collect_not_at_scan() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_schema_is_the_footer_schema_kept_from_the_scan() {
     let file = file_of(&fixture(), "scan_schema");
     let lf = scan_parquet(path(&file)).unwrap();
@@ -80,7 +77,6 @@ fn test_schema_is_the_footer_schema_kept_from_the_scan() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_file_rewritten_with_another_schema_is_a_schema_mismatch() {
     let file = file_of(&fixture(), "scan_changed");
     let lf = scan_parquet(path(&file)).unwrap();
@@ -125,7 +121,6 @@ fn test_file_rewritten_with_another_schema_is_a_schema_mismatch() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_missing_and_empty_files_fail_at_scan_like_read_parquet() {
     let missing = "/nonexistent/rusticframes_scan_missing.parquet";
     assert!(matches!(
@@ -155,7 +150,6 @@ fn test_missing_and_empty_files_fail_at_scan_like_read_parquet() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_a_query_over_scans_matches_eager_over_read_parquet() {
     // A TPC-H-like shape: filter, derived column, join of two scans,
     // multi-aggregate group-by, top rows.
@@ -210,7 +204,6 @@ fn test_a_query_over_scans_matches_eager_over_read_parquet() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![Series::from("x", vec![1i32, 2])]).unwrap();
     let file = file_of(&df, "scan_explain");
@@ -232,7 +225,6 @@ fn test_explain() {
 }
 
 #[test]
-#[ignore = "M2: scan_parquet not implemented yet"]
 fn test_scan_is_send_sync_and_reusable() {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
     let file = file_of(&fixture(), "scan_threads");
