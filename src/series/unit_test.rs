@@ -3573,7 +3573,6 @@ fn mask(s: &Series) -> Vec<Option<bool>> {
 macro_rules! scalar_operand_tests {
     ($($name:ident: $t:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
         fn $name() {
             let s = Series::from("x", vec![Some(1 as $t), Some(2 as $t), None, Some(3 as $t)]);
             let two = ScalarValue::from(2 as $t);
@@ -3603,7 +3602,6 @@ scalar_operand_tests!(
 );
 
 #[test]
-#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
 fn test_scalar_operand_dates_and_timestamps() {
     let (t, f) = (Some(true), Some(false));
     let d = Series::from_date32("d", vec![19700, 19701, 19702]);
@@ -3622,7 +3620,6 @@ fn test_scalar_operand_dates_and_timestamps() {
 }
 
 #[test]
-#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
 fn test_scalar_operand_float_follows_ieee() {
     let (t, f) = (Some(true), Some(false));
     let s = Series::from("x", vec![-0.0f64, f64::NAN, 1.0]);
@@ -3644,7 +3641,6 @@ fn test_scalar_operand_float_follows_ieee() {
 }
 
 #[test]
-#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
 fn test_scalar_operand_from_an_aggregate() {
     // The result of min/max compares against its own column, exactly even
     // above 2^53.
@@ -3657,7 +3653,6 @@ fn test_scalar_operand_from_an_aggregate() {
 }
 
 #[test]
-#[ignore = "followups: ScalarValue as a comparison operand not implemented yet"]
 fn test_scalar_operand_type_mismatch_and_null_are_errors() {
     let s = Series::from("x", vec![1i64, 2]);
     assert!(s.equal(ScalarValue::Int32(1)).is_err());

@@ -186,11 +186,24 @@ scalar_from!(
 /// its own type: the column must have that same type (as with
 /// [`crate::Numeric`]), and comparing with [`ScalarValue::Null`] returns an
 /// error.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{ScalarValue, Series};
+///
+/// let s = Series::from("x", vec![3u64, u64::MAX, 7]);
+/// let is_max = s.equal(&s.max().unwrap()).unwrap();
+/// assert_eq!(is_max, Series::from("x", vec![false, true, false]));
+///
+/// let big = s.greater_than(ScalarValue::from(5u64)).unwrap();
+/// assert_eq!(big, Series::from("x", vec![false, true, true]));
+/// ```
 impl crate::IntoDatum for ScalarValue {
     type Datum = arrow::array::Scalar<arrow::array::ArrayRef>;
 
     fn into_datum(self) -> Self::Datum {
-        todo!("followups: ScalarValue as a comparison operand ({self:?})")
+        (&self).into_datum()
     }
 }
 
@@ -199,17 +212,21 @@ impl crate::IntoDatum for &ScalarValue {
     type Datum = arrow::array::Scalar<arrow::array::ArrayRef>;
 
     fn into_datum(self) -> Self::Datum {
-        todo!("followups: ScalarValue as a comparison operand ({self:?})")
+        // Null has no type to compare in: a Null-typed operand, which the
+        // comparison kernels reject for every other column type.
+        let array = self
+            .to_array()
+            .unwrap_or_else(|| arrow::array::new_null_array(&DataType::Null, 1));
+        arrow::array::Scalar::new(array)
     }
 }
 
-impl std::fmt::Display for ScalarValue {
-    // Formats the value through a one-row `Series`, so numbers, dates and
-    // timestamps read exactly as they do in a `Series`.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ScalarValue {
+    // The value as a one-row array of its own type; `None` for Null.
+    fn to_array(&self) -> Option<arrow::array::ArrayRef> {
         use arrow::array::*;
-        let array: ArrayRef = match self {
-            ScalarValue::Null => return f.write_str("null"),
+        Some(match self {
+            ScalarValue::Null => return None,
             ScalarValue::Int8(v) => Arc::new(Int8Array::from(vec![*v])),
             ScalarValue::Int16(v) => Arc::new(Int16Array::from(vec![*v])),
             ScalarValue::Int32(v) => Arc::new(Int32Array::from(vec![*v])),
@@ -236,8 +253,18 @@ impl std::fmt::Display for ScalarValue {
                     Arc::new(TimestampNanosecondArray::from(vec![*v]).with_timezone_opt(tz.clone()))
                 }
             },
-        };
-        f.write_str(&Series::new("", array).value_to_string(0))
+        })
+    }
+}
+
+impl std::fmt::Display for ScalarValue {
+    // Formats the value through a one-row `Series`, so numbers, dates and
+    // timestamps read exactly as they do in a `Series`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.to_array() {
+            None => f.write_str("null"),
+            Some(array) => f.write_str(&Series::new("", array).value_to_string(0)),
+        }
     }
 }
 
