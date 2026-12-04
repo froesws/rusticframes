@@ -2,14 +2,25 @@
 //!
 //! Grouping gives every row a dense group id: groups are numbered
 //! `0..n_groups` in key order, and each row stores the id of its group (rows
-//! with a null key belong to no group). Numeric keys are hashed as exact
+//! with a missing key form a group of their own, or belong to no group with
+//! `dropna`). Numeric keys are hashed as exact
 //! total-order keys (see `utils::numeric_keys`), string keys as borrowed
 //! `&str`, so no `String` is allocated per row. Aggregations are then one
 //! sequential pass over the rows that updates one accumulator per group.
 //!
 //! Groups are emitted in deterministic key order (numerically for numeric
-//! keys, NaN last; lexicographically by bytes for strings), and the key
-//! column of aggregation results keeps the original column's data type.
+//! keys; lexicographically by bytes for strings) with the missing-key group
+//! last, and the key column of aggregation results keeps the original
+//! column's data type.
+//!
+//! # Missing keys
+//!
+//! As in pandas, a missing key is a value: by default (`dropna = false`) the
+//! rows with a missing key form one group per key combination, ordered after
+//! all the others, and its key in the result is null. In float columns null
+//! and NaN are the same missing value. [`GroupByOptions`] with
+//! `dropna = true` drops every row with a missing key in any key column
+//! instead (pandas' own default).
 //!
 //! Values are accumulated in row order within each group, so results do not
 //! depend on the number of groups or threads. `sum` and `mean` return
@@ -92,6 +103,26 @@ where
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
 }
 
+// Whether `col` holds a missing key at `row`: null, or NaN in a float column.
+fn is_missing_key(col: &Series, row: usize) -> bool {
+    use arrow::array::{Array, Float32Array, Float64Array};
+    let data = col.data();
+    if data.is_null(row) {
+        return true;
+    }
+    match data.data_type() {
+        DataType::Float64 => data
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .is_some_and(|a| a.value(row).is_nan()),
+        DataType::Float32 => data
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .is_some_and(|a| a.value(row).is_nan()),
+        _ => false,
+    }
+}
+
 /// Options for [`DataFrame::group_by_with`].
 ///
 /// The default matches [`DataFrame::group_by`]: missing keys form groups.
@@ -109,8 +140,10 @@ impl DataFrame {
     ///
     /// Returns a [`GroupedDataFrame`] that supports `count`, `sum`, `mean`,
     /// `min`, and `max` aggregation per group. Groups are emitted in
-    /// deterministic key order. Returns an error for dtypes without
-    /// grouping semantics.
+    /// deterministic key order, with the group of missing keys (null, and NaN
+    /// in float columns) last and keyed by null, like pandas'
+    /// `dropna=False`; use [`DataFrame::group_by_with`] to drop them.
+    /// Returns an error for dtypes without grouping semantics.
     ///
     /// # Examples
     ///
@@ -131,11 +164,13 @@ impl DataFrame {
     /// Groups rows by the distinct combinations of several columns.
     ///
     /// Groups are emitted in lexicographic order of the keys, each column in
-    /// its own `group_by` order (numeric ascending with NaN last, booleans
-    /// false before true, strings by bytes). A row with a null in any key
-    /// column belongs to no group (pandas `dropna=True`). Aggregation results
-    /// have one key column per grouping column, in the given order, each
-    /// keeping its data type, followed by the aggregate column.
+    /// its own `group_by` order (numeric ascending, booleans false before
+    /// true, strings by bytes), a missing key (null, or NaN in a float
+    /// column) being the last value of its column. Missing keys are kept as
+    /// groups (pandas `dropna=False`); see [`DataFrame::group_by_with`] to
+    /// drop them. Aggregation results have one key column per grouping
+    /// column, in the given order, each keeping its data type (a missing key
+    /// shows as null), followed by the aggregate column.
     ///
     /// # Errors
     ///
@@ -162,6 +197,45 @@ impl DataFrame {
         &self,
         columns: &[&str],
     ) -> Result<GroupedDataFrame, RusticFramesError> {
+        self.group_by_with(columns, GroupByOptions::default())
+    }
+
+    /// Groups rows by the distinct combinations of several columns, with
+    /// [`GroupByOptions`].
+    ///
+    /// Behaves like [`DataFrame::group_by_columns`], which is
+    /// `group_by_with(columns, GroupByOptions::default())`. With
+    /// `dropna: true`, a row with a missing key (null, or NaN in a float
+    /// column) in any key column belongs to no group, as in pandas'
+    /// default; with `dropna: false` missing keys form groups, ordered last
+    /// in their column, and the key of such a group is null.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`DataFrame::group_by_columns`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, GroupByOptions, Series};
+    ///
+    /// let k = Series::from("k", vec![Some(1i32), None, Some(1), None]);
+    /// let v = Series::from("v", vec![1i32, 2, 3, 4]);
+    /// let df = DataFrame::new(vec![k, v]).unwrap();
+    ///
+    /// let kept = df.group_by_with(&["k"], GroupByOptions::default()).unwrap();
+    /// let counts = kept.count().unwrap();
+    /// assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
+    /// assert_eq!(counts.row(1).unwrap(), ["null", "2"]); // the NA group, last
+    ///
+    /// let dropped = df.group_by_with(&["k"], GroupByOptions { dropna: true }).unwrap();
+    /// assert_eq!(dropped.count().unwrap().shape(), (1, 2));
+    /// ```
+    pub fn group_by_with(
+        &self,
+        columns: &[&str],
+        options: GroupByOptions,
+    ) -> Result<GroupedDataFrame, RusticFramesError> {
         let Some((first, rest)) = columns.split_first() else {
             return Err(RusticFramesError::OperationNotSupported(
                 "group_by_columns needs at least one column".to_string(),
@@ -174,26 +248,16 @@ impl DataFrame {
                 )));
             }
         }
-        let mut groups = dense_ids(self.select(first)?)?;
+        let ids = |name: &str| dense_ids(self.select(name)?, options.dropna, true);
+        let mut groups = ids(first)?;
         for name in rest {
-            groups = combine_ids(&groups, &dense_ids(self.select(name)?)?)?;
+            groups = combine_ids(&groups, &ids(name)?)?;
         }
         Ok(GroupedDataFrame {
             dataframe: self.clone(),
             group_columns: columns.iter().map(|c| c.to_string()).collect(),
             groups,
         })
-    }
-
-    /// Groups rows by the distinct combinations of several columns, with
-    /// [`GroupByOptions`] (see its `dropna` field).
-    pub fn group_by_with(
-        &self,
-        columns: &[&str],
-        options: GroupByOptions,
-    ) -> Result<GroupedDataFrame, RusticFramesError> {
-        let _ = (columns, options);
-        todo!("parity: group_by dropna option")
     }
 }
 
@@ -257,12 +321,21 @@ impl GroupedDataFrame {
     // Builds the key columns of an aggregation result by taking the first
     // row of each group from the original grouping columns, preserving
     // their data types (and therefore their value formatting).
+    //
+    // A group whose key is missing in a column (null, or NaN) shows null
+    // there, whichever row came first.
     fn key_series(&self) -> Result<Vec<Series>, RusticFramesError> {
-        let idx = crate::utils::indices_to_u32(&self.groups.firsts)?;
         self.group_columns
             .iter()
             .map(|name| {
                 let col = self.dataframe.select(name)?;
+                let firsts: Vec<Option<usize>> = self
+                    .groups
+                    .firsts
+                    .iter()
+                    .map(|&row| (!is_missing_key(col, row)).then_some(row))
+                    .collect();
+                let idx = crate::utils::opt_indices_to_u32(&firsts)?;
                 let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
                 Ok(col.with_data(arr))
             })

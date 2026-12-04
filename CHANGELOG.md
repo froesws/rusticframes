@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `DataFrame::group_by_with` and `GroupByOptions { dropna }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default.
 - `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).
 - New `rayon` feature: multithreaded kernels.
 - Runtime CPU dispatch (`simd` feature): aggregation and arithmetic kernels are compiled for SSE2, SSE4.2, AVX2 and AVX-512 and the best supported level is chosen at first use. `simd_level()` reports it; `RUSTICFRAMES_SIMD` caps it.
@@ -16,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Sorting (`sort_by*`, `top_k`) puts missing values last in both directions, like pandas' `na_position="last"`; NaN in float columns counts as missing, like null.
 - Sorting treats `-0.0` and `0.0` as equal (ties keep row order), like pandas.
 - Joins match a missing key with a missing key on the other side, like pandas `merge` (null with null; null and NaN are one missing value in float columns), per key column in multi-key joins. Previously null keys matched nothing.
+- `group_by` and `group_by_columns` keep missing keys as a group, ordered last with a null key, like pandas `groupby(dropna=False)`; null and NaN are one missing value in float columns. Previously null-key rows were dropped and NaN was its own group.
 - `simd` and `rayon` are now enabled by default; the `wide` dependency is gone.
 - Aggregations, arithmetic and their parallel versions give bit-identical results across SIMD levels, feature sets and thread counts.
 - `std`/`var` use a two-pass algorithm (mean, then squared deviations), like pandas, instead of Welford.

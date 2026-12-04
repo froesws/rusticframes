@@ -22,7 +22,6 @@ fn as_str(rows: &[[&str; 2]]) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_float_keys_nan_is_the_na_group_last_and_zeros_merge() {
     let df = DataFrame::new(vec![
         Series::from(
@@ -187,7 +186,6 @@ fn test_key_column_keeps_its_date_format() {
 // 3000 groups takes the parallel path (`rayon`, at least 1024 groups); the
 // result must match a reference computed row by row, group by group.
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_many_groups_match_a_row_by_row_reference() {
     let n = 60_000usize;
     let groups = 3_000i64;
@@ -360,7 +358,6 @@ fn null_keys_frame() -> DataFrame {
 // Pandas `dropna=False`: NA is a value of its column, ordered last, and the
 // key columns show null for it.
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_null_keys_form_groups_ordered_last_by_default() {
     let df = null_keys_frame();
     let g = df.group_by_columns(&["a", "b"]).unwrap();
@@ -397,7 +394,6 @@ fn test_null_keys_form_groups_ordered_last_by_default() {
 
 // Pandas default `dropna=True`: a null in any key column drops the row.
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_dropna_drops_rows_with_a_null_in_any_key() {
     let df = null_keys_frame();
     let g = df
@@ -414,7 +410,6 @@ fn test_dropna_drops_rows_with_a_null_in_any_key() {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_single_key_na_group_for_every_key_dtype() {
     use arrow::array::{Date32Array, TimestampSecondArray};
     use std::sync::Arc;
@@ -474,7 +469,6 @@ fn test_single_key_na_group_for_every_key_dtype() {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_na_group_aggregates_like_any_other_group() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![Some(1i32), None, Some(1), None]),
@@ -503,7 +497,6 @@ fn test_na_group_aggregates_like_any_other_group() {
 // In a float key column null and NaN are one missing value (one group), even
 // when the NaN row comes first; the group's key is null, not NaN.
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
     let df = DataFrame::new(vec![
         Series::from(
@@ -530,7 +523,6 @@ fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_nan_key_is_missing_and_sorts_last() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![f64::NAN, 1.0, f64::NAN, f64::NAN]),

@@ -174,11 +174,16 @@ fn f64_key(v: f64) -> NumKey {
 /// every key a value can have, NaN's included.
 pub(crate) const NA_KEY: NumKey = NumKey::MAX;
 
+/// The key every NaN is canonicalized to.
+pub(crate) fn nan_key() -> NumKey {
+    f64_key(f64::NAN)
+}
+
 /// Replaces missing keys (nulls, and NaN: one missing value, as in pandas)
 /// with [`NA_KEY`], so missing values compare equal to each other and
 /// differ from every value.
 pub(crate) fn missing_to_na(keys: &mut [Option<NumKey>]) {
-    let nan = f64_key(f64::NAN);
+    let nan = nan_key();
     for key in keys {
         if key.is_none_or(|k| k == nan) {
             *key = Some(NA_KEY);

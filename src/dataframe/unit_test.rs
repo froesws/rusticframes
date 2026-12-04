@@ -976,7 +976,6 @@ fn test_join_column_collision_double_rename_unique() {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_groupby_string_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some("a"), None, Some("a")]);
     let val = Series::from("v", vec![1i32, 2, 3]);
@@ -1990,7 +1989,6 @@ fn test_groupby_min_max_all_nan_group_returns_null() {
 }
 
 #[test]
-#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_groupby_numeric_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let val = Series::from("v", vec![10i32, 20, 30]);

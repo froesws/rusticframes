@@ -293,7 +293,7 @@ let hi      = grouped.max("salary").unwrap();      // max salary per group
 let lo      = grouped.min("salary").unwrap();      // min salary per group
 ```
 
-Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. Aggregations ignore nulls and NaN; groups without valid values yield `NaN`.
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. Aggregations ignore nulls and NaN; groups without valid values yield `NaN`. Rows with a missing key (null, or NaN in a float column) form a last group keyed by null, like pandas `dropna=False`; `group_by_with(&["k"], GroupByOptions { dropna: true })` drops them instead.
 
 ### Joins
 
