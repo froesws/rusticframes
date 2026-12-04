@@ -37,7 +37,6 @@ fn right() -> DataFrame {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_two_key_inner_join() {
     let out = left()
         .join_inner_on(&right(), &["a", "b"], &["a", "b"])
@@ -50,7 +49,6 @@ fn test_two_key_inner_join() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_two_key_left_join() {
     let out = left()
         .join_left_on(&right(), &["a", "b"], &["a", "b"])
@@ -67,7 +65,6 @@ fn test_two_key_left_join() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_two_key_outer_join_fills_both_keys_for_right_only_rows() {
     let out = left()
         .join_outer_on(&right(), &["a", "b"], &["a", "b"])
@@ -86,7 +83,6 @@ fn test_two_key_outer_join_fills_both_keys_for_right_only_rows() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_differently_named_keys_and_right_renaming() {
     let right = DataFrame::new(vec![
         Series::from("ra", vec![1i32, 2, 9]),
@@ -113,7 +109,6 @@ fn test_differently_named_keys_and_right_renaming() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_mixed_int_widths_compare_by_value() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3]),
@@ -143,7 +138,6 @@ fn test_mixed_int_widths_compare_by_value() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_string_and_int_keys() {
     let l = DataFrame::new(vec![
         Series::from("s", vec!["p", "q", "p"]),
@@ -169,7 +163,6 @@ fn test_string_and_int_keys() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_many_to_many_duplicates() {
     let l = DataFrame::new(vec![
         Series::from("k1", vec![1i32, 1, 2]),
@@ -200,7 +193,6 @@ fn test_many_to_many_duplicates() {
 // the same way); this differs from pandas, which merges None with None. A
 // null in any key column is enough. NaN keys do match each other.
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_null_in_any_key_matches_nothing_but_nan_matches_nan() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1)]),
@@ -248,7 +240,6 @@ fn test_null_in_any_key_matches_nothing_but_nan_matches_nan() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_key_domain_mismatch_in_any_pair() {
     let l = left();
     let r = DataFrame::new(vec![
@@ -269,7 +260,6 @@ fn test_key_domain_mismatch_in_any_pair() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_invalid_key_lists() {
     let (l, r) = (left(), right());
     assert!(l.join_inner_on(&r, &["a", "b"], &["a"]).is_err());
@@ -286,7 +276,6 @@ fn test_invalid_key_lists() {
 }
 
 #[test]
-#[ignore = "M0: multi-column joins not implemented yet"]
 fn test_single_key_joins_match_the_multi_key_joins() {
     let l = DataFrame::new(vec![
         Series::from("k", vec![Some(1i64), None, Some(2), Some(2), Some(5)]),
