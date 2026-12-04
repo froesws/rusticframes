@@ -166,6 +166,14 @@ impl JoinMap {
 // otherwise. String nulls are handled by `JoinMap` and `pair_ids`.
 fn join_keys(col: &Series, options: JoinOptions) -> Result<KeyColumn<'_>, RusticFramesError> {
     Ok(match KeyColumn::from_series(col)? {
+        // Only float columns hold NaN keys, and only nulls become `NA_KEY`:
+        // integer keys without nulls skip the rewrite pass.
+        KeyColumn::Num(keys)
+            if !(options.nan_is_null && col.dtype().is_floating())
+                && !(options.nulls_equal && col.data().null_count() > 0) =>
+        {
+            KeyColumn::Num(keys)
+        }
         KeyColumn::Num(mut keys) => {
             let nan = nan_key();
             for key in &mut keys {
