@@ -48,7 +48,6 @@ fn numeric_aggs() -> Vec<AggExpr> {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_agg_matches_eager_for_every_option() {
     let aggs = numeric_aggs();
     for keys in KEYS {
@@ -89,7 +88,6 @@ fn test_agg_matches_eager_for_every_option() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_sugar_matches_eager() {
     for c in NUMERIC {
         check(
@@ -132,7 +130,6 @@ fn test_sugar_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_sugar_is_agg_of_one() {
     let skip = AggOptions::new().skipna(false);
     type Sugar = fn(&crate::lazy::LazyGroupBy) -> LazyFrame;
@@ -166,7 +163,6 @@ fn test_sugar_is_agg_of_one() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_schema() {
     let df = fixture();
     let lf = df.lazy().group_by("s").agg([
@@ -212,7 +208,6 @@ fn test_schema() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_errors_match_eager() {
     type Agg = fn(&DataFrame) -> LazyFrame;
     type Eager = fn(&DataFrame) -> Result<DataFrame, RusticFramesError>;
@@ -280,7 +275,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_chains_match_the_eager_chain() {
     // A Q1-like shape: derived columns, filter, many aggregates, then a
     // filter on an aggregate.
@@ -310,7 +304,6 @@ fn test_chains_match_the_eager_chain() {
 }
 
 #[test]
-#[ignore = "M2: lazy group-by not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![
         Series::from("k", vec!["a", "b"]),

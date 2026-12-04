@@ -193,21 +193,73 @@ impl LazyFrame {
     }
 
     /// Groups the rows by the values of `column`, as
-    /// [`DataFrame::group_by`].
+    /// [`DataFrame::group_by`]; aggregate with the [`LazyGroupBy`] methods.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("cat", vec!["a", "b", "a"]),
+    ///     Series::from("val", vec![1i32, 2, 3]),
+    /// ])
+    /// .unwrap();
+    /// let lf = df.lazy().group_by("cat").sum("val");
+    /// assert_eq!(lf.explain(), "AGGREGATE BY [cat] [sum(val)]\n  DATAFRAME [cat, val] (3 rows)\n");
+    /// assert_eq!(lf.collect().unwrap(), df.group_by("cat").unwrap().sum("val").unwrap());
+    /// ```
     pub fn group_by(&self, column: &str) -> LazyGroupBy {
-        todo!("M2: LazyFrame::group_by {column:?}")
+        self.group_by_columns(&[column])
     }
 
     /// Groups the rows by the distinct combinations of `columns`, as
     /// [`DataFrame::group_by_columns`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggExpr, DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("a", vec![1i32, 2, 1, 1]),
+    ///     Series::from("b", vec!["x", "x", "y", "x"]),
+    ///     Series::from("v", vec![1i32, 2, 3, 4]),
+    /// ])
+    /// .unwrap();
+    /// let aggs = [AggExpr::sum("v").alias("total"), AggExpr::count()];
+    /// let lf = df.lazy().group_by_columns(&["a", "b"]).agg(aggs.clone());
+    /// let eager = df.group_by_columns(&["a", "b"]).unwrap().agg(&aggs).unwrap();
+    /// assert_eq!(lf.collect().unwrap(), eager);
+    /// ```
     pub fn group_by_columns(&self, columns: &[&str]) -> LazyGroupBy {
-        todo!("M2: LazyFrame::group_by_columns {columns:?}")
+        self.group_by_with(columns, GroupByOptions::default())
     }
 
     /// Groups the rows by `columns` with [`GroupByOptions`], as
-    /// [`DataFrame::group_by_with`].
+    /// [`DataFrame::group_by_with`]. Options other than the default show in
+    /// [`explain`](LazyFrame::explain).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, GroupByOptions, Series};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("k", vec![Some(1i32), None, Some(1)])]).unwrap();
+    /// let drop = GroupByOptions::new().dropna(true);
+    /// let lf = df.lazy().group_by_with(&["k"], drop).count();
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "AGGREGATE BY [k] [count()] (dropna=true)\n  DATAFRAME [k] (3 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap().shape(), (1, 2));
+    /// ```
     pub fn group_by_with(&self, columns: &[&str], options: GroupByOptions) -> LazyGroupBy {
-        todo!("M2: LazyFrame::group_by_with {columns:?} {options:?}")
+        LazyGroupBy {
+            input: self.clone(),
+            keys: columns.iter().map(|&c| Arc::from(c)).collect(),
+            options,
+        }
     }
 
     /// The names and dtypes of the result, in order, without running the
@@ -275,53 +327,90 @@ impl LazyFrame {
 }
 
 /// The groups of a [`LazyFrame`], from [`LazyFrame::group_by`] and its
-/// siblings.
+/// siblings; each method gives the lazy result of the
+/// [`GroupedDataFrame`](crate::dataframe::groupby::GroupedDataFrame) method of
+/// the same name.
+///
+/// The keys are checked when the query runs, like every other step: an
+/// empty or repeated key list or an unknown column fails at
+/// [`LazyFrame::schema`] or [`LazyFrame::collect`] with the eager error.
 #[derive(Clone, Debug)]
 pub struct LazyGroupBy {
-    _todo: (),
+    input: LazyFrame,
+    keys: Vec<Arc<str>>,
+    options: GroupByOptions,
 }
 
 impl LazyGroupBy {
-    /// The key columns, then one column per aggregate in order.
+    /// The key columns, then one column per aggregate in order, as
+    /// [`GroupedDataFrame::agg`](crate::dataframe::groupby::GroupedDataFrame::agg).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggExpr, DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("k", vec!["a", "b", "a"]),
+    ///     Series::from("q", vec![1.0, 2.0, 4.0]),
+    /// ])
+    /// .unwrap();
+    /// let aggs = [AggExpr::mean("q").alias("avg_q"), AggExpr::count()];
+    /// let lf = df.lazy().group_by("k").agg(aggs.clone());
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "AGGREGATE BY [k] [mean(q) AS avg_q, count()]\n  DATAFRAME [k, q] (3 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.group_by("k").unwrap().agg(&aggs).unwrap());
+    /// ```
     pub fn agg<I: IntoIterator<Item = AggExpr>>(&self, aggs: I) -> LazyFrame {
-        todo!(
-            "M2: LazyGroupBy::agg {:?}",
-            aggs.into_iter().collect::<Vec<_>>()
-        )
+        LazyFrame::new(LogicalPlan::Aggregate {
+            input: Arc::clone(&self.input.plan),
+            keys: self.keys.clone(),
+            options: self.options,
+            aggs: aggs.into_iter().collect(),
+        })
     }
 
-    /// Rows per group.
+    /// Rows per group, as
+    /// [`GroupedDataFrame::count`](crate::dataframe::groupby::GroupedDataFrame::count).
     pub fn count(&self) -> LazyFrame {
-        todo!("M2: LazyGroupBy::count")
+        self.agg([AggExpr::count()])
     }
 
-    /// The sum of `column` per group.
+    /// The sum of `column` per group, as
+    /// [`GroupedDataFrame::sum`](crate::dataframe::groupby::GroupedDataFrame::sum).
     pub fn sum(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyGroupBy::sum {column:?}")
+        self.agg([AggExpr::sum(column)])
     }
 
-    /// The sum of `column` per group with [`AggOptions`].
+    /// The sum of `column` per group with [`AggOptions`], as
+    /// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with).
     pub fn sum_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        todo!("M2: LazyGroupBy::sum_with {column:?} {options:?}")
+        self.agg([AggExpr::sum_with(column, options)])
     }
 
-    /// The mean of `column` per group.
+    /// The mean of `column` per group, as
+    /// [`GroupedDataFrame::mean`](crate::dataframe::groupby::GroupedDataFrame::mean).
     pub fn mean(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyGroupBy::mean {column:?}")
+        self.agg([AggExpr::mean(column)])
     }
 
-    /// The mean of `column` per group with [`AggOptions`].
+    /// The mean of `column` per group with [`AggOptions`], as
+    /// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with).
     pub fn mean_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        todo!("M2: LazyGroupBy::mean_with {column:?} {options:?}")
+        self.agg([AggExpr::mean_with(column, options)])
     }
 
-    /// The minimum of `column` per group.
+    /// The minimum of `column` per group, as
+    /// [`GroupedDataFrame::min`](crate::dataframe::groupby::GroupedDataFrame::min).
     pub fn min(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyGroupBy::min {column:?}")
+        self.agg([AggExpr::min(column)])
     }
 
-    /// The maximum of `column` per group.
+    /// The maximum of `column` per group, as
+    /// [`GroupedDataFrame::max`](crate::dataframe::groupby::GroupedDataFrame::max).
     pub fn max(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyGroupBy::max {column:?}")
+        self.agg([AggExpr::max(column)])
     }
 }

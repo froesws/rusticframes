@@ -4,6 +4,7 @@
 //! exactly); options are printed only when they differ from the default.
 
 use super::plan::LogicalPlan;
+use crate::GroupByOptions;
 use std::fmt::Write;
 
 /// The plan as text, every line `'\n'`-terminated.
@@ -38,6 +39,39 @@ fn line(plan: &LogicalPlan) -> String {
         LogicalPlan::Filter { predicate, .. } => format!("FILTER {predicate}"),
         LogicalPlan::Select { exprs, .. } => format!("SELECT [{}]", list(exprs)),
         LogicalPlan::WithColumns { exprs, .. } => format!("WITH_COLUMNS [{}]", list(exprs)),
+        LogicalPlan::Aggregate {
+            keys,
+            options,
+            aggs,
+            ..
+        } => {
+            let default = GroupByOptions::default();
+            format!(
+                "AGGREGATE BY [{}] [{}]{}",
+                keys.join(", "),
+                list(aggs),
+                non_default(&[
+                    ("dropna", options.dropna, default.dropna),
+                    ("nan_is_null", options.nan_is_null, default.nan_is_null),
+                ])
+            )
+        }
+    }
+}
+
+// The options that differ from their default, as ` (name=value, ...)` in
+// the given (struct field) order, or nothing when all are the default, so
+// adding a field never changes the text of existing plans.
+fn non_default(fields: &[(&str, bool, bool)]) -> String {
+    let changed: Vec<String> = fields
+        .iter()
+        .filter(|(_, value, default)| value != default)
+        .map(|(name, value, _)| format!("{name}={value}"))
+        .collect();
+    if changed.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", changed.join(", "))
     }
 }
 

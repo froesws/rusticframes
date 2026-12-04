@@ -65,8 +65,19 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
         LogicalPlan::Filter { predicate, .. } => inputs[0].filter(predicate.clone()),
         LogicalPlan::Select { exprs, .. } => inputs[0].select_exprs(exprs.iter().cloned()),
         LogicalPlan::WithColumns { exprs, .. } => inputs[0].with_columns(exprs.iter().cloned()),
+        LogicalPlan::Aggregate {
+            keys,
+            options,
+            aggs,
+            ..
+        } => inputs[0].group_by_with(&strs(keys), *options)?.agg(aggs),
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }
     }
+}
+
+// Column names as the eager methods take them.
+fn strs(names: &[Arc<str>]) -> Vec<&str> {
+    names.iter().map(AsRef::as_ref).collect()
 }

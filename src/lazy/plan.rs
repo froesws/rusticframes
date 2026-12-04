@@ -7,7 +7,7 @@
 //! `LazyFrame` method builds a new node over the old plan in O(1), and a
 //! subplan can be shared by several plans.
 
-use crate::{DataFrame, Expr};
+use crate::{AggExpr, DataFrame, Expr, GroupByOptions};
 use std::sync::Arc;
 
 /// One node of a logical plan.
@@ -30,6 +30,14 @@ pub(crate) enum LogicalPlan {
         input: Arc<LogicalPlan>,
         exprs: Vec<Expr>,
     },
+    /// [`DataFrame::group_by_with`], then
+    /// [`GroupedDataFrame::agg`](crate::dataframe::groupby::GroupedDataFrame::agg).
+    Aggregate {
+        input: Arc<LogicalPlan>,
+        keys: Vec<Arc<str>>,
+        options: GroupByOptions,
+        aggs: Vec<AggExpr>,
+    },
 }
 
 impl LogicalPlan {
@@ -40,7 +48,8 @@ impl LogicalPlan {
             LogicalPlan::DataFrameScan { .. } => Vec::new(),
             LogicalPlan::Filter { input, .. }
             | LogicalPlan::Select { input, .. }
-            | LogicalPlan::WithColumns { input, .. } => vec![input],
+            | LogicalPlan::WithColumns { input, .. }
+            | LogicalPlan::Aggregate { input, .. } => vec![input],
         }
     }
 }
