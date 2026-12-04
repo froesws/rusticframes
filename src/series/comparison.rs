@@ -9,9 +9,9 @@
 
 use crate::error::RusticFramesError;
 use crate::series::Series;
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, Scalar, make_array};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, Scalar};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
-use arrow::datatypes::{DataType, Float32Type, Float64Type};
+use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
 use arrow::error::ArrowError;
 use std::sync::Arc;
 
@@ -28,52 +28,95 @@ pub(crate) fn compare(
     not_equal: bool,
 ) -> Result<BooleanArray, RusticFramesError> {
     let (right, is_scalar) = rhs.get();
+    let left: &dyn Array = lhs.data().as_ref();
     let is_float = |t: &DataType| matches!(t, DataType::Float32 | DataType::Float64);
-    if !is_float(lhs.dtype()) && !is_float(right.data_type()) {
-        let left: &dyn Array = lhs.data().as_ref();
+    if !is_float(left.data_type()) && !is_float(right.data_type()) {
         return Ok(kernel(&left, rhs)?);
     }
-    let left = without_signed_zero_array(lhs.data());
-    let right = without_signed_zero_array(&make_array(right.to_data()));
-    let mask = if is_scalar {
-        kernel(&left, &Scalar::new(right.clone()))?
-    } else {
-        kernel(&left, &right)?
+    let (left_zero, left_nan) = special_values(left);
+    let (right_zero, right_nan) = special_values(right);
+    // Only a side holding `-0.0` is copied; the other is compared as it is.
+    let left_fixed = left_zero.then(|| without_signed_zero(left));
+    let left_cmp: &dyn Array = left_fixed.as_deref().unwrap_or(left);
+    let mask = match right_zero.then(|| without_signed_zero(right)) {
+        Some(r) if is_scalar => kernel(&left_cmp, &Scalar::new(r))?,
+        Some(r) => kernel(&left_cmp, &r)?,
+        None => kernel(&left_cmp, rhs)?,
     };
     let right_nan = if is_scalar {
         // A NaN scalar makes every row a NaN comparison.
-        nan_mask(&right).map(|_| BooleanArray::from(vec![true; left.len()]))
+        nan_mask(right, right_nan).map(|_| BooleanArray::from(vec![true; left.len()]))
     } else {
-        nan_mask(&right)
+        nan_mask(right, right_nan)
     };
-    let nan = match (nan_mask(&left), right_nan) {
+    let nan = match (nan_mask(left, left_nan), right_nan) {
         (Some(a), Some(b)) => Some(arrow::compute::or(&a, &b)?),
         (a, b) => a.or(b),
     };
-    Ok(nan.map_or(mask.clone(), |nan| apply_nan(not_equal, mask, &nan)))
+    Ok(match nan {
+        Some(nan) => apply_nan(not_equal, mask, &nan),
+        None => mask,
+    })
+}
+
+// Whether a float array holds any `-0.0`, and any NaN, in one pass over the
+// values (null slots included) that the compiler vectorizes. Both are
+// `false` for other types.
+fn special_values(array: &dyn Array) -> (bool, bool) {
+    fn scan<N: Copy>(
+        values: &[N],
+        is_neg_zero: fn(N) -> bool,
+        is_nan: fn(N) -> bool,
+    ) -> (bool, bool) {
+        values.iter().fold((false, false), |(zero, nan), &v| {
+            (zero | is_neg_zero(v), nan | is_nan(v))
+        })
+    }
+    match array.data_type() {
+        DataType::Float32 => scan(
+            array.as_primitive::<Float32Type>().values(),
+            |v| v.to_bits() == (-0.0f32).to_bits(),
+            f32::is_nan,
+        ),
+        DataType::Float64 => scan(
+            array.as_primitive::<Float64Type>().values(),
+            |v| v.to_bits() == (-0.0f64).to_bits(),
+            f64::is_nan,
+        ),
+        _ => (false, false),
+    }
 }
 
 // Arrow orders -0.0 below +0.0; IEEE (and pandas) treat them as equal.
 // Adding +0.0 maps -0.0 to +0.0 and leaves every other value, NaN
-// included, unchanged: a cheap pass the compiler vectorizes. Arrays of
-// other types are returned as they are.
-fn without_signed_zero_array(array: &ArrayRef) -> ArrayRef {
+// included, unchanged: a cheap pass the compiler vectorizes. Only called
+// for float arrays that hold a `-0.0`.
+fn without_signed_zero(array: &dyn Array) -> ArrayRef {
+    fn fold<T: ArrowPrimitiveType>(array: &dyn Array) -> ArrayRef
+    where
+        T::Native: std::ops::Add<Output = T::Native>,
+    {
+        let a = array.as_primitive::<T>();
+        let zero = T::Native::default();
+        Arc::new(PrimitiveArray::<T>::new(
+            a.values().iter().map(|&v| v + zero).collect(),
+            a.nulls().cloned(),
+        ))
+    }
     match array.data_type() {
-        DataType::Float32 => Arc::new(arrow::compute::unary::<_, _, Float32Type>(
-            array.as_primitive::<Float32Type>(),
-            |v| v + 0.0,
-        )),
-        DataType::Float64 => Arc::new(arrow::compute::unary::<_, _, Float64Type>(
-            array.as_primitive::<Float64Type>(),
-            |v| v + 0.0,
-        )),
-        _ => Arc::clone(array),
+        DataType::Float32 => fold::<Float32Type>(array),
+        DataType::Float64 => fold::<Float64Type>(array),
+        other => unreachable!("without_signed_zero called on {other}"),
     }
 }
 
 // Which elements of a float array are NaN (null elements are not), or
-// `None` for other types and for float arrays without any NaN.
-fn nan_mask(array: &ArrayRef) -> Option<BooleanArray> {
+// `None` when `any_nan` (from `special_values`) says there is none, or when
+// every NaN sits under a null.
+fn nan_mask(array: &dyn Array, any_nan: bool) -> Option<BooleanArray> {
+    if !any_nan {
+        return None;
+    }
     match array.data_type() {
         DataType::Float32 => {
             let a = array.as_primitive::<Float32Type>();
@@ -87,17 +130,13 @@ fn nan_mask(array: &ArrayRef) -> Option<BooleanArray> {
     }
 }
 
-// The NaN mask of `values`. A plain scan for any NaN comes first (it
-// vectorizes, and most arrays have none); the bitmap is only built when one
-// is found, and is dropped again if every NaN sits under a null.
+// The NaN mask of `values`, which hold at least one NaN; dropped again if
+// every NaN sits under a null.
 fn nan_flags<N: Copy>(
     values: &[N],
     nulls: Option<&NullBuffer>,
     is_nan: fn(N) -> bool,
 ) -> Option<BooleanArray> {
-    if !values.iter().any(|&v| is_nan(v)) {
-        return None;
-    }
     let flags = BooleanBuffer::collect_bool(values.len(), |i| {
         is_nan(values[i]) && nulls.is_none_or(|n| n.is_valid(i))
     });
