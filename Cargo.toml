@@ -30,8 +30,10 @@ opt-level = 3
 # - simd: runtime CPU dispatch of the compute kernels (sum, min/max, var,
 #   arithmetic) to SSE4.2, AVX2 or AVX-512 copies. Pure std, no extra
 #   dependency. Without it, only the x86-64 baseline (SSE2) copy is used.
-# - rayon: multithreaded kernels for aggregations, arithmetic, group-by,
-#   joins, sorting, and key extraction via the `rayon` crate.
+# - rayon: multithreaded (via the `rayon` crate, for columns of 65,536 rows
+#   or more) column aggregations and arithmetic, key extraction for
+#   group-by and joins, the join probe, and sorting. Group-by aggregation
+#   itself runs on one thread.
 # Results are bit-for-bit identical with any combination of features.
 [features]
 default = ["simd", "rayon"]

@@ -125,10 +125,12 @@ impl DataFrame {
     /// have one key column per grouping column, in the given order, each
     /// keeping its data type, followed by the aggregate column.
     ///
-    /// Returns an error if `columns` is empty
-    /// ([`RusticFramesError::OperationNotSupported`]), names a column twice,
-    /// or names a column that does not exist
-    /// ([`RusticFramesError::ColumnNotFound`]).
+    /// # Errors
+    ///
+    /// Returns [`RusticFramesError::OperationNotSupported`] if `columns` is
+    /// empty or names the same column more than once, and
+    /// [`RusticFramesError::ColumnNotFound`] if a named column does not
+    /// exist.
     ///
     /// # Examples
     ///
