@@ -3963,3 +3963,101 @@ fn test_std_var_without_skipna_propagate_nan() {
     assert_eq!(s.var_with(AggOptions::default()).unwrap(), 2.0);
     assert_eq!(s.std_with(AggOptions::new()).unwrap(), 2.0f64.sqrt());
 }
+
+// Every arithmetic method: the result name, and the exact error for each
+// failure (unsupported dtypes, overflow, zero divisor), with its operator.
+#[test]
+fn test_arithmetic_operators_names_and_errors() {
+    type Method = fn(&Series, &Series) -> Result<Series, RusticFramesError>;
+    let methods: [(&str, Method); 5] = [
+        ("+", Series::add),
+        ("-", Series::subtract),
+        ("*", Series::multiply),
+        ("/", Series::divide),
+        ("%", Series::modulo),
+    ];
+    let text = |r: Result<Series, RusticFramesError>| match r {
+        Ok(s) => format!("Ok: {} {:?}", s.name(), s.dtype()),
+        Err(RusticFramesError::TypeMismatch(m)) => format!("TypeMismatch: {m}"),
+        Err(RusticFramesError::ArithmeticOverflow(m)) => format!("ArithmeticOverflow: {m}"),
+        Err(RusticFramesError::DivisionByZero) => "DivisionByZero".to_string(),
+        Err(other) => format!("{other:?}"),
+    };
+    let i32s = Series::from("a", vec![7i32, -9]);
+    let i64s = Series::from("b", vec![2i64, 4]);
+    let f64s = Series::from("c", vec![2.0f64, 4.0]);
+    let f32s = Series::from("d", vec![2.0f32, 4.0]);
+    let u8s = Series::from("e", vec![2u8, 4]);
+    let i32_max = Series::from("m", vec![1i32, i32::MAX]);
+    let i32_min = Series::from("n", vec![1i32, i32::MIN]);
+    let ones = Series::from("o", vec![1i32, 1]);
+    let neg = Series::from("g", vec![1i32, -1]);
+    let zero = Series::from("z", vec![1i32, 0]);
+    let fzero = Series::from("y", vec![1.0f64, 0.0]);
+    let mut got = Vec::new();
+    for (symbol, method) in methods {
+        got.push(format!("{symbol} i32: {}", text(method(&i32s, &i32s))));
+        got.push(format!("{symbol} i64: {}", text(method(&i64s, &i64s))));
+        got.push(format!("{symbol} f32: {}", text(method(&f32s, &f32s))));
+        got.push(format!("{symbol} f64: {}", text(method(&f64s, &f64s))));
+        got.push(format!("{symbol} u8: {}", text(method(&u8s, &u8s))));
+        got.push(format!("{symbol} mixed: {}", text(method(&i32s, &i64s))));
+        got.push(format!("{symbol} max+1: {}", text(method(&i32_max, &ones))));
+        got.push(format!("{symbol} min,-1: {}", text(method(&i32_min, &neg))));
+        got.push(format!("{symbol} zero: {}", text(method(&i32s, &zero))));
+        got.push(format!("{symbol} fzero: {}", text(method(&f64s, &fzero))));
+    }
+    let want = [
+        "+ i32: Ok: a + a Int32",
+        "+ i64: Ok: b + b Int64",
+        "+ f32: Ok: d + d Float32",
+        "+ f64: Ok: c + c Float64",
+        "+ u8: TypeMismatch: + not supported between UInt8 and UInt8",
+        "+ mixed: TypeMismatch: + not supported between Int32 and Int64",
+        "+ max+1: ArithmeticOverflow: 2147483647 + 1 overflows Int32 at index 1",
+        "+ min,-1: ArithmeticOverflow: -2147483648 + -1 overflows Int32 at index 1",
+        "+ zero: Ok: a + z Int32",
+        "+ fzero: Ok: c + y Float64",
+        "- i32: Ok: a - a Int32",
+        "- i64: Ok: b - b Int64",
+        "- f32: Ok: d - d Float32",
+        "- f64: Ok: c - c Float64",
+        "- u8: TypeMismatch: - not supported between UInt8 and UInt8",
+        "- mixed: TypeMismatch: - not supported between Int32 and Int64",
+        "- max+1: Ok: m - o Int32",
+        "- min,-1: Ok: n - g Int32",
+        "- zero: Ok: a - z Int32",
+        "- fzero: Ok: c - y Float64",
+        "* i32: Ok: a * a Int32",
+        "* i64: Ok: b * b Int64",
+        "* f32: Ok: d * d Float32",
+        "* f64: Ok: c * c Float64",
+        "* u8: TypeMismatch: * not supported between UInt8 and UInt8",
+        "* mixed: TypeMismatch: * not supported between Int32 and Int64",
+        "* max+1: Ok: m * o Int32",
+        "* min,-1: ArithmeticOverflow: -2147483648 * -1 overflows Int32 at index 1",
+        "* zero: Ok: a * z Int32",
+        "* fzero: Ok: c * y Float64",
+        "/ i32: Ok: a / a Int32",
+        "/ i64: Ok: b / b Int64",
+        "/ f32: Ok: d / d Float32",
+        "/ f64: Ok: c / c Float64",
+        "/ u8: TypeMismatch: / not supported between UInt8 and UInt8",
+        "/ mixed: TypeMismatch: / not supported between Int32 and Int64",
+        "/ max+1: Ok: m / o Int32",
+        "/ min,-1: ArithmeticOverflow: -2147483648 / -1 overflows Int32 at index 1",
+        "/ zero: DivisionByZero",
+        "/ fzero: DivisionByZero",
+        "% i32: Ok: a % a Int32",
+        "% i64: Ok: b % b Int64",
+        "% f32: TypeMismatch: % not supported between Float32 and Float32",
+        "% f64: TypeMismatch: % not supported between Float64 and Float64",
+        "% u8: TypeMismatch: % not supported between UInt8 and UInt8",
+        "% mixed: TypeMismatch: % not supported between Int32 and Int64",
+        "% max+1: Ok: m % o Int32",
+        "% min,-1: ArithmeticOverflow: -2147483648 % -1 overflows Int32 at index 1",
+        "% zero: DivisionByZero",
+        "% fzero: TypeMismatch: % not supported between Float64 and Float64",
+    ];
+    assert_eq!(got, want);
+}
