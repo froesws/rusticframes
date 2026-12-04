@@ -898,3 +898,73 @@ fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
         assert_eq!(rows_of(&kept.count().unwrap()).len(), 2, "{key}");
     }
 }
+
+// group-by sum and mean on every integer width; the output is Float64.
+macro_rules! int_groupby_sum_mean_tests {
+    ($($name:ident: $ty:ty),* $(,)?) => {$(
+        #[test]
+        #[ignore = "parity: group-by sum and mean for every integer type not implemented yet"]
+        fn $name() {
+            use arrow::array::Float64Array;
+            use arrow::datatypes::DataType;
+            // The value of a Float64 result column per key.
+            let by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, f64> {
+                assert_eq!(df.select(col).unwrap().dtype(), &DataType::Float64);
+                let vals = df.select(col).unwrap().downcast::<Float64Array>().unwrap();
+                (0..df.shape().0)
+                    .map(|i| (df.row(i).unwrap()[0].clone(), vals.value(i)))
+                    .collect()
+            };
+            // pandas: groupby("k").v.sum() -> a 4, b 2, c 0 (all null);
+            // .mean() -> a 2, b 2, c NaN.
+            let df = DataFrame::new(vec![
+                Series::from("k", vec!["a", "b", "a", "b", "c"]),
+                Series::from("v", vec![Some(1 as $ty), Some(2), Some(3), None, None]),
+            ])
+            .unwrap();
+            let g = df.group_by("k").unwrap();
+            let sums = by_key(&g.sum("v").unwrap(), "v_sum");
+            assert_eq!(sums, BTreeMap::from([
+                ("a".to_string(), 4.0), ("b".to_string(), 2.0), ("c".to_string(), 0.0),
+            ]));
+            let means = by_key(&g.mean("v").unwrap(), "v_mean");
+            assert_eq!((means["a"], means["b"]), (2.0, 2.0));
+            assert!(means["c"].is_nan());
+
+            // The type's extremes land in the right group.
+            let df = DataFrame::new(vec![
+                Series::from("k", vec![1i32, 2, 1, 2]),
+                Series::from("v", vec![<$ty>::MAX, <$ty>::MIN, 1, <$ty>::MIN]),
+            ])
+            .unwrap();
+            let g = df.group_by("k").unwrap();
+            let sums = by_key(&g.sum("v").unwrap(), "v_sum");
+            assert_eq!(sums["1"], <$ty>::MAX as f64 + 1.0);
+            assert_eq!(sums["2"], 2.0 * <$ty>::MIN as f64);
+            let means = by_key(&g.mean("v").unwrap(), "v_mean");
+            assert_eq!(means["1"], (<$ty>::MAX as f64 + 1.0) / 2.0);
+
+            // Long enough for the parallel path.
+            let n = 20_000usize;
+            let df = DataFrame::new(vec![
+                Series::from("k", (0..n).map(|i| (i % 2000) as i64).collect::<Vec<_>>()),
+                Series::from("v", (0..n).map(|i| (i % 100) as $ty).collect::<Vec<_>>()),
+            ])
+            .unwrap();
+            let sums = by_key(&df.group_by("k").unwrap().sum("v").unwrap(), "v_sum");
+            for k in 0..2000usize {
+                let expected: usize = (0..n).filter(|i| i % 2000 == k).map(|i| i % 100).sum();
+                assert_eq!(sums[&k.to_string()], expected as f64, "group {k}");
+            }
+        }
+    )*};
+}
+
+int_groupby_sum_mean_tests!(
+    test_groupby_sum_mean_int8: i8,
+    test_groupby_sum_mean_int16: i16,
+    test_groupby_sum_mean_uint8: u8,
+    test_groupby_sum_mean_uint16: u16,
+    test_groupby_sum_mean_uint32: u32,
+    test_groupby_sum_mean_uint64: u64,
+);
