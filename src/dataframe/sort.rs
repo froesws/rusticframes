@@ -396,6 +396,19 @@ const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 /// [`DataFrame::top_k_with`].
 ///
 /// The default is pandas' behaviour: missing values last, NaN missing.
+///
+/// Build it with [`SortOptions::new`] (or `default()`) and one method per
+/// field; the methods are `const`, so options can be constants.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::SortOptions;
+///
+/// const ARROW_ORDER: SortOptions = SortOptions::new().nulls_last(false).nan_is_null(false);
+/// assert!(!ARROW_ORDER.nulls_last && !ARROW_ORDER.nan_is_null);
+/// assert_eq!(SortOptions::new(), SortOptions::default());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SortOptions {
     /// Put missing values last (the default) or first, in both directions.
@@ -409,10 +422,7 @@ pub struct SortOptions {
 
 impl Default for SortOptions {
     fn default() -> Self {
-        SortOptions {
-            nulls_last: true,
-            nan_is_null: true,
-        }
+        Self::new()
     }
 }
 
@@ -420,22 +430,27 @@ impl SortOptions {
     /// The default options (pandas' behaviour); the same as
     /// [`SortOptions::default`].
     #[must_use]
-    pub fn new() -> Self {
-        todo!("followups: SortOptions::new")
+    pub const fn new() -> Self {
+        SortOptions {
+            nulls_last: true,
+            nan_is_null: true,
+        }
     }
 
     /// Sets [`SortOptions::nulls_last`]: put missing values last (`true`, the
     /// default) or first.
     #[must_use]
-    pub fn nulls_last(self, nulls_last: bool) -> Self {
-        todo!("followups: SortOptions::nulls_last({self:?}, {nulls_last})")
+    pub const fn nulls_last(mut self, nulls_last: bool) -> Self {
+        self.nulls_last = nulls_last;
+        self
     }
 
     /// Sets [`SortOptions::nan_is_null`]: treat NaN as missing (`true`, the
     /// default) or as a number above `+inf` (`false`, Arrow's order).
     #[must_use]
-    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
-        todo!("followups: SortOptions::nan_is_null({self:?}, {nan_is_null})")
+    pub const fn nan_is_null(mut self, nan_is_null: bool) -> Self {
+        self.nan_is_null = nan_is_null;
+        self
     }
 }
 
@@ -457,7 +472,7 @@ impl DataFrame {
     /// let x = Series::from("x", vec![Some(2.0f64), None, Some(f64::NAN), Some(1.0)]);
     /// let df = DataFrame::new(vec![x]).unwrap();
     /// // Nulls first, NaN as the largest number.
-    /// let options = SortOptions { nulls_last: false, nan_is_null: false };
+    /// let options = SortOptions::new().nulls_last(false).nan_is_null(false);
     /// let sorted = df.sort_by_columns_with(&[("x", true)], options).unwrap();
     /// let shown: Vec<_> = (0..4).map(|i| sorted.row(i).unwrap()[0].clone()).collect();
     /// assert_eq!(shown, ["null", "1", "2", "NaN"]);
@@ -671,7 +686,7 @@ impl DataFrame {
     ///
     /// let v = Series::from("v", vec![Some(5i32), None, Some(3), Some(9)]);
     /// let df = DataFrame::new(vec![v]).unwrap();
-    /// let options = SortOptions { nulls_last: false, ..SortOptions::default() };
+    /// let options = SortOptions::new().nulls_last(false);
     /// let top = df.top_k_with(&[("v", true)], 2, options).unwrap();
     /// assert_eq!(top.row(0).unwrap(), vec!["null"]);
     /// assert_eq!(top.row(1).unwrap(), vec!["3"]);

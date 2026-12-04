@@ -60,6 +60,19 @@ use arrow::datatypes::DataType;
 ///
 /// The default is pandas `merge`: missing keys match each other, and NaN is
 /// the same missing value as null.
+///
+/// Build it with [`JoinOptions::new`] (or `default()`) and one method per
+/// field; the methods are `const`, so options can be constants.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::JoinOptions;
+///
+/// const STRICT: JoinOptions = JoinOptions::new().nulls_equal(false).nan_is_null(false);
+/// assert!(!STRICT.nulls_equal && !STRICT.nan_is_null);
+/// assert_eq!(JoinOptions::new(), JoinOptions::default());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JoinOptions {
     /// A null key matches the null keys of the other side (the default).
@@ -74,10 +87,7 @@ pub struct JoinOptions {
 
 impl Default for JoinOptions {
     fn default() -> Self {
-        JoinOptions {
-            nulls_equal: true,
-            nan_is_null: true,
-        }
+        Self::new()
     }
 }
 
@@ -85,22 +95,27 @@ impl JoinOptions {
     /// The default options (pandas' behaviour); the same as
     /// [`JoinOptions::default`].
     #[must_use]
-    pub fn new() -> Self {
-        todo!("followups: JoinOptions::new")
+    pub const fn new() -> Self {
+        JoinOptions {
+            nulls_equal: true,
+            nan_is_null: true,
+        }
     }
 
     /// Sets [`JoinOptions::nulls_equal`]: whether a missing key matches the
     /// missing keys of the other side (`true`, the default, as in pandas).
     #[must_use]
-    pub fn nulls_equal(self, nulls_equal: bool) -> Self {
-        todo!("followups: JoinOptions::nulls_equal({self:?}, {nulls_equal})")
+    pub const fn nulls_equal(mut self, nulls_equal: bool) -> Self {
+        self.nulls_equal = nulls_equal;
+        self
     }
 
     /// Sets [`JoinOptions::nan_is_null`]: treat NaN keys as missing (`true`,
     /// the default) or as a value that only matches NaN (`false`).
     #[must_use]
-    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
-        todo!("followups: JoinOptions::nan_is_null({self:?}, {nan_is_null})")
+    pub const fn nan_is_null(mut self, nan_is_null: bool) -> Self {
+        self.nan_is_null = nan_is_null;
+        self
     }
 }
 
@@ -843,7 +858,7 @@ impl DataFrame {
     /// ]).unwrap();
     /// let default = left.join_inner_with(&right, &["k"], &["k"], JoinOptions::default()).unwrap();
     /// assert_eq!(default.shape().0, 2); // 1 matches 1, null matches null
-    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let strict = JoinOptions::new().nulls_equal(false);
     /// let joined = left.join_inner_with(&right, &["k"], &["k"], strict).unwrap();
     /// assert_eq!(joined.shape().0, 1);
     /// ```
@@ -906,7 +921,7 @@ impl DataFrame {
     ///     Series::from("k", vec![None, Some(1i32)]),
     ///     Series::from("r", vec![100i32, 200]),
     /// ]).unwrap();
-    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let strict = JoinOptions::new().nulls_equal(false);
     /// let joined = left.join_left_with(&right, &["k"], &["k"], strict).unwrap();
     /// assert_eq!(joined.shape().0, 2);
     /// assert_eq!(joined.row(1).unwrap(), ["null", "20", "null"]);
@@ -970,7 +985,7 @@ impl DataFrame {
     ///     Series::from("k", vec![None, Some(1i32)]),
     ///     Series::from("r", vec![100i32, 200]),
     /// ]).unwrap();
-    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let strict = JoinOptions::new().nulls_equal(false);
     /// let joined = left.join_outer_with(&right, &["k"], &["k"], strict).unwrap();
     /// assert_eq!(joined.shape().0, 3); // 1/1, left null, right null
     /// ```

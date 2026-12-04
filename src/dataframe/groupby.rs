@@ -175,6 +175,19 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
 ///
 /// The default matches [`DataFrame::group_by`]: missing keys form groups,
 /// and NaN is a missing key like null.
+///
+/// Build it with [`GroupByOptions::new`] (or `default()`) and one method
+/// per field; the methods are `const`, so options can be constants.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::GroupByOptions;
+///
+/// const DROPNA: GroupByOptions = GroupByOptions::new().dropna(true);
+/// assert!(DROPNA.dropna && DROPNA.nan_is_null);
+/// assert_eq!(GroupByOptions::new(), GroupByOptions::default());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GroupByOptions {
     /// Drop the rows that have a missing key (null, or NaN in a float
@@ -191,10 +204,7 @@ pub struct GroupByOptions {
 
 impl Default for GroupByOptions {
     fn default() -> Self {
-        GroupByOptions {
-            dropna: false,
-            nan_is_null: true,
-        }
+        Self::new()
     }
 }
 
@@ -202,22 +212,27 @@ impl GroupByOptions {
     /// The default options (pandas' behaviour); the same as
     /// [`GroupByOptions::default`].
     #[must_use]
-    pub fn new() -> Self {
-        todo!("followups: GroupByOptions::new")
+    pub const fn new() -> Self {
+        GroupByOptions {
+            dropna: false,
+            nan_is_null: true,
+        }
     }
 
     /// Sets [`GroupByOptions::dropna`]: drop rows with a missing key (`true`)
     /// or keep them as a group of their own (`false`, the default).
     #[must_use]
-    pub fn dropna(self, dropna: bool) -> Self {
-        todo!("followups: GroupByOptions::dropna({self:?}, {dropna})")
+    pub const fn dropna(mut self, dropna: bool) -> Self {
+        self.dropna = dropna;
+        self
     }
 
     /// Sets [`GroupByOptions::nan_is_null`]: treat NaN keys as missing
     /// (`true`, the default) or as a group of their own (`false`).
     #[must_use]
-    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
-        todo!("followups: GroupByOptions::nan_is_null({self:?}, {nan_is_null})")
+    pub const fn nan_is_null(mut self, nan_is_null: bool) -> Self {
+        self.nan_is_null = nan_is_null;
+        self
     }
 }
 
@@ -317,14 +332,14 @@ impl DataFrame {
     /// assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     /// assert_eq!(counts.row(1).unwrap(), ["null", "2"]); // the NA group, last
     ///
-    /// let drop = GroupByOptions { dropna: true, ..GroupByOptions::default() };
+    /// let drop = GroupByOptions::new().dropna(true);
     /// let dropped = df.group_by_with(&["k"], drop).unwrap();
     /// assert_eq!(dropped.count().unwrap().shape(), (1, 2));
     ///
     /// // NaN as a value: its own group before the null group.
     /// let x = Series::from("x", vec![Some(1.0f64), Some(f64::NAN), None]);
     /// let df = DataFrame::new(vec![x]).unwrap();
-    /// let nan_value = GroupByOptions { nan_is_null: false, ..GroupByOptions::default() };
+    /// let nan_value = GroupByOptions::new().nan_is_null(false);
     /// let counts = df.group_by_with(&["x"], nan_value).unwrap().count().unwrap();
     /// assert_eq!(counts.row(1).unwrap(), ["NaN", "1"]);
     /// assert_eq!(counts.row(2).unwrap(), ["null", "1"]);

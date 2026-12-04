@@ -8,7 +8,6 @@ use std::collections::HashSet;
 const BOOLS: [bool; 2] = [false, true];
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn sort_options_builder_sets_each_field() {
     for nulls_last in BOOLS {
         for nan_is_null in BOOLS {
@@ -26,7 +25,6 @@ fn sort_options_builder_sets_each_field() {
 }
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn join_options_builder_sets_each_field() {
     for nulls_equal in BOOLS {
         for nan_is_null in BOOLS {
@@ -43,7 +41,6 @@ fn join_options_builder_sets_each_field() {
 }
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn group_by_options_builder_sets_each_field() {
     for dropna in BOOLS {
         for nan_is_null in BOOLS {
@@ -60,7 +57,6 @@ fn group_by_options_builder_sets_each_field() {
 }
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn builders_with_default_values_equal_default() {
     assert_eq!(
         SortOptions::default().nulls_last(true).nan_is_null(true),
@@ -77,7 +73,6 @@ fn builders_with_default_values_equal_default() {
 }
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn options_are_equal_and_hash_by_their_fields() {
     let sorts: HashSet<SortOptions> = BOOLS
         .iter()
@@ -111,7 +106,6 @@ fn options_are_equal_and_hash_by_their_fields() {
 }
 
 #[test]
-#[ignore = "followups: options builders not implemented yet"]
 fn new_equals_default() {
     assert_eq!(SortOptions::new(), SortOptions::default());
     assert_eq!(JoinOptions::new(), JoinOptions::default());
