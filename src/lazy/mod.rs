@@ -866,6 +866,14 @@ impl LazyFrame {
 
     /// Runs the query: the eager chain's result, bit for bit.
     ///
+    /// The plan is optimized first, with every rewrite on (see
+    /// [Optimization](self#optimization)); the rewrites change neither the
+    /// result nor the errors, with one accepted exception: a corrupt chunk
+    /// in a Parquet column the query does not need is not read, so it no
+    /// longer makes the query fail. [`collect_with`](LazyFrame::collect_with)
+    /// chooses the rewrites, and `collect_with(OptimizeOptions::none())`
+    /// runs the plan as built.
+    ///
     /// # Errors
     ///
     /// The eager chain's errors. Mistakes in the plan are found before any
