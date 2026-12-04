@@ -302,4 +302,17 @@ mod tests {
         let err = read_parquet(file.path.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, RusticFramesError::InvalidSchema(_)));
     }
+
+    #[test]
+    fn parquet_empty_file_error_message() {
+        let file = TempFile::new("empty_file_message", "parquet");
+        std::fs::write(&file.path, b"").unwrap();
+        let path = file.path.to_str().unwrap();
+        for err in [
+            read_parquet(path).unwrap_err(),
+            read_parquet_columns(path, &["a"]).unwrap_err(),
+        ] {
+            assert!(matches!(err, RusticFramesError::InvalidSchema(m) if m == "file is empty"));
+        }
+    }
 }

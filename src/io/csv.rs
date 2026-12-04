@@ -159,4 +159,12 @@ mod tests {
         let err = read_csv(file.path.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, RusticFramesError::InvalidSchema(_)));
     }
+
+    #[test]
+    fn csv_empty_file_error_message() {
+        let file = TempFile::new("empty_file_message", "csv");
+        std::fs::write(&file.path, b"").unwrap();
+        let err = read_csv(file.path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, RusticFramesError::InvalidSchema(m) if m == "file is empty"));
+    }
 }
