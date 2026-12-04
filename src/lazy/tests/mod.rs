@@ -12,6 +12,7 @@ mod filter_merge;
 mod group_by;
 mod join;
 mod optimize;
+mod predicate;
 mod projection;
 mod projection_parquet;
 mod random_plans;

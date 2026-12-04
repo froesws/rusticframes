@@ -13,9 +13,9 @@
 //! the eager chain; `collect()` and each rule alone must then give exactly
 //! the plan as built's frame or error, value errors included. Many chains
 //! end with the shapes the rules rewrite (a filter after a join, sort,
-//! `with_columns`, concat, group-by or filter; a head after a sort), and
-//! integer arithmetic, remainders and sums overflow or divide by zero
-//! often enough that a rule which moves a failing step is caught.
+//! select, `with_columns`, concat, group-by, head or filter; a head after
+//! a sort), and integer arithmetic, remainders and sums overflow or divide
+//! by zero often enough that a rule which moves a failing step is caught.
 
 use super::{assert_optimized_like_as_built, assert_schema_matches};
 use crate::io::test_util::TempFile;
@@ -544,6 +544,7 @@ fn random_op(rng: &mut StdRng, df: &DataFrame, step: usize) -> Op {
 // Some of the operations `op_of_kind` generates, by its `kind` argument
 // (the arms of its `match`).
 const FILTER: usize = 0;
+const SELECT: usize = 2;
 const WITH_COLUMNS: usize = 3;
 const AGGREGATE: usize = 4;
 const SORT: usize = 5;
@@ -639,8 +640,9 @@ fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Opt
 }
 
 // The kinds of the last two steps of a chain that ends like the plans the
-// optimizer rewrites: a filter right after a join, sort, `with_columns`,
-// concat, group-by or another filter, or a head right after a sort.
+// optimizer rewrites: a filter right after a join, sort, select,
+// `with_columns`, concat, group-by, head or another filter, or a head
+// right after a sort.
 fn random_tail(rng: &mut StdRng) -> [usize; 2] {
     *pick(
         rng,
@@ -652,6 +654,8 @@ fn random_tail(rng: &mut StdRng) -> [usize; 2] {
             [AGGREGATE, FILTER],
             [SORT, HEAD],
             [FILTER, FILTER],
+            [SELECT, FILTER],
+            [HEAD, FILTER],
         ],
     )
 }
