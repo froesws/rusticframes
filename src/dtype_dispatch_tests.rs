@@ -1,0 +1,334 @@
+//! Which dtypes each aggregation and key extraction accepts, and what it
+//! returns for each: the result type and value for every supported dtype,
+//! and the exact error for the others.
+
+use crate::utils::numeric_keys;
+use crate::{AggOptions, DataFrame, RusticFramesError, ScalarValue, Series};
+use arrow::array::{Array, ArrayRef, Int64Array};
+use arrow::datatypes::{DataType, TimeUnit};
+use std::sync::Arc;
+
+const SIGNED: [DataType; 4] = [
+    DataType::Int8,
+    DataType::Int16,
+    DataType::Int32,
+    DataType::Int64,
+];
+const UNSIGNED: [DataType; 4] = [
+    DataType::UInt8,
+    DataType::UInt16,
+    DataType::UInt32,
+    DataType::UInt64,
+];
+const FLOATS: [DataType; 2] = [DataType::Float32, DataType::Float64];
+const UNITS: [TimeUnit; 4] = [
+    TimeUnit::Second,
+    TimeUnit::Millisecond,
+    TimeUnit::Microsecond,
+    TimeUnit::Nanosecond,
+];
+
+fn numbers() -> Vec<DataType> {
+    SIGNED
+        .iter()
+        .chain(&UNSIGNED)
+        .chain(&FLOATS)
+        .cloned()
+        .collect()
+}
+
+// Dates and timestamps of every unit, with and without a timezone.
+fn temporal() -> Vec<DataType> {
+    let mut out = vec![DataType::Date32, DataType::Date64];
+    for unit in UNITS {
+        out.push(DataType::Timestamp(unit, None));
+        out.push(DataType::Timestamp(unit, Some(Arc::from("+00:00"))));
+    }
+    out
+}
+
+// Dtypes that no numeric aggregation accepts.
+fn others() -> Vec<DataType> {
+    vec![DataType::Utf8, DataType::Boolean]
+}
+
+// `values` as an array of `dtype` (small integers survive every cast).
+fn array(dtype: &DataType, values: &[Option<i64>]) -> ArrayRef {
+    let ints: ArrayRef = Arc::new(Int64Array::from(values.to_vec()));
+    let via = if dtype == &DataType::Date32 {
+        arrow::compute::cast(&ints, &DataType::Int32).unwrap()
+    } else {
+        ints
+    };
+    let out = arrow::compute::cast(&via, dtype).unwrap();
+    assert_eq!(out.data_type(), dtype);
+    out
+}
+
+fn series(dtype: &DataType, values: &[Option<i64>]) -> Series {
+    Series::new("v", array(dtype, values))
+}
+
+// The value `v` as a `ScalarValue` of `dtype`.
+fn scalar(dtype: &DataType, v: i64) -> ScalarValue {
+    match dtype {
+        DataType::Int8 => ScalarValue::Int8(v as i8),
+        DataType::Int16 => ScalarValue::Int16(v as i16),
+        DataType::Int32 => ScalarValue::Int32(v as i32),
+        DataType::Int64 => ScalarValue::Int64(v),
+        DataType::UInt8 => ScalarValue::UInt8(v as u8),
+        DataType::UInt16 => ScalarValue::UInt16(v as u16),
+        DataType::UInt32 => ScalarValue::UInt32(v as u32),
+        DataType::UInt64 => ScalarValue::UInt64(v as u64),
+        DataType::Float32 => ScalarValue::Float32(v as f32),
+        DataType::Float64 => ScalarValue::Float64(v as f64),
+        DataType::Date32 => ScalarValue::Date32(v as i32),
+        DataType::Date64 => ScalarValue::Date64(v),
+        DataType::Timestamp(unit, tz) => ScalarValue::Timestamp(v, *unit, tz.clone()),
+        other => panic!("no scalar for {other:?}"),
+    }
+}
+
+// The error's variant and message, as "Variant: message".
+fn err_text<T: std::fmt::Debug>(r: Result<T, RusticFramesError>) -> String {
+    match r.unwrap_err() {
+        RusticFramesError::OperationNotSupported(m) => format!("OperationNotSupported: {m}"),
+        RusticFramesError::ArithmeticOverflow(m) => format!("ArithmeticOverflow: {m}"),
+        RusticFramesError::TypeMismatch(m) => format!("TypeMismatch: {m}"),
+        other => panic!("unexpected error {other:?}"),
+    }
+}
+
+fn not_supported(op: &str, dtype: &DataType) -> String {
+    format!("OperationNotSupported: {op} not supported for {dtype:?}")
+}
+
+const VALUES: [Option<i64>; 4] = [Some(3), None, Some(1), Some(2)];
+
+#[test]
+fn test_series_sum_per_dtype() {
+    for dtype in SIGNED {
+        let s = series(&dtype, &VALUES);
+        assert_eq!(s.sum().unwrap(), ScalarValue::Int64(6), "{dtype:?}");
+        let s_false = s.sum_with(AggOptions::new().skipna(false)).unwrap();
+        assert_eq!(s_false, ScalarValue::Int64(6), "{dtype:?}");
+    }
+    for dtype in UNSIGNED {
+        let s = series(&dtype, &VALUES);
+        assert_eq!(s.sum().unwrap(), ScalarValue::UInt64(6), "{dtype:?}");
+    }
+    let f32s = series(&DataType::Float32, &VALUES);
+    assert_eq!(f32s.sum().unwrap(), ScalarValue::Float32(6.0));
+    let f64s = series(&DataType::Float64, &VALUES);
+    assert_eq!(f64s.sum().unwrap(), ScalarValue::Float64(6.0));
+    for dtype in temporal().into_iter().chain(others()) {
+        let s = series(&dtype, &VALUES);
+        assert_eq!(err_text(s.sum()), not_supported("sum()", &dtype));
+        let skip = AggOptions::new().skipna(false);
+        assert_eq!(err_text(s.sum_with(skip)), not_supported("sum()", &dtype));
+    }
+}
+
+#[test]
+fn test_series_sum_overflow_messages() {
+    let s = Series::from("big", vec![i64::MAX, 1]);
+    assert_eq!(
+        err_text(s.sum()),
+        "ArithmeticOverflow: sum of column 'big' (Int64) does not fit in i64"
+    );
+    let s = Series::from("big", vec![u64::MAX, 1]);
+    assert_eq!(
+        err_text(s.sum()),
+        "ArithmeticOverflow: sum of column 'big' (UInt64) does not fit in u64"
+    );
+}
+
+#[test]
+fn test_series_mean_std_var_per_dtype() {
+    for skipna in [true, false] {
+        let options = AggOptions::new().skipna(skipna);
+        for dtype in numbers() {
+            let s = series(&dtype, &VALUES);
+            assert_eq!(s.mean_with(options).unwrap(), 2.0, "{dtype:?}");
+            assert_eq!(s.var_with(options).unwrap(), 1.0, "{dtype:?}");
+            assert_eq!(s.std_with(options).unwrap(), 1.0, "{dtype:?}");
+        }
+        for dtype in temporal().into_iter().chain(others()) {
+            let s = series(&dtype, &VALUES);
+            assert_eq!(
+                err_text(s.mean_with(options)),
+                not_supported("mean()", &dtype)
+            );
+            // std and var report the error of the sum they start from.
+            assert_eq!(
+                err_text(s.var_with(options)),
+                not_supported("sum()", &dtype)
+            );
+            assert_eq!(
+                err_text(s.std_with(options)),
+                not_supported("sum()", &dtype)
+            );
+            // With fewer than two valid values they are NaN before any
+            // dtype check.
+            let one = series(&dtype, &[Some(1), None]);
+            assert!(one.var_with(options).unwrap().is_nan(), "{dtype:?}");
+            assert!(one.std_with(options).unwrap().is_nan(), "{dtype:?}");
+        }
+    }
+}
+
+#[test]
+fn test_series_min_max_per_dtype() {
+    for dtype in numbers().into_iter().chain(temporal()) {
+        let s = series(&dtype, &VALUES);
+        assert_eq!(s.min().unwrap(), scalar(&dtype, 1), "{dtype:?}");
+        assert_eq!(s.max().unwrap(), scalar(&dtype, 3), "{dtype:?}");
+        let empty = series(&dtype, &[None, None]);
+        assert_eq!(empty.min().unwrap(), ScalarValue::Null, "{dtype:?}");
+        assert_eq!(empty.max().unwrap(), ScalarValue::Null, "{dtype:?}");
+    }
+    for dtype in others() {
+        let s = series(&dtype, &VALUES);
+        assert_eq!(err_text(s.min()), not_supported("min()", &dtype));
+        assert_eq!(err_text(s.max()), not_supported("max()", &dtype));
+    }
+}
+
+// Groups `a` = [3, null], `b` = [1, 2] and `c` = [null].
+fn grouped(dtype: &DataType) -> DataFrame {
+    let keys = Series::from("k", vec!["a", "a", "b", "b", "c"]);
+    let values = series(dtype, &[Some(3), None, Some(1), Some(2), None]);
+    DataFrame::new(vec![keys, values]).unwrap()
+}
+
+// The aggregate column of a one-aggregate result (after the key).
+fn aggregate(df: &DataFrame) -> ArrayRef {
+    assert_eq!(df.columns().len(), 2);
+    df.columns()[1].data().clone()
+}
+
+#[test]
+fn test_group_sum_per_dtype() {
+    for skipna in [true, false] {
+        let options = AggOptions::new().skipna(skipna);
+        for dtype in numbers() {
+            let df = grouped(&dtype);
+            let out = df.group_by("k").unwrap().sum_with("v", options).unwrap();
+            let want_type = if SIGNED.contains(&dtype) {
+                DataType::Int64
+            } else if UNSIGNED.contains(&dtype) {
+                DataType::UInt64
+            } else {
+                dtype.clone()
+            };
+            let want = array(&want_type, &[Some(3), Some(3), Some(0)]);
+            assert_eq!(&aggregate(&out), &want, "{dtype:?}");
+        }
+        for dtype in temporal().into_iter().chain(others()) {
+            let g = grouped(&dtype).group_by("k").unwrap();
+            assert_eq!(
+                err_text(g.sum_with("v", options)),
+                not_supported("sum()", &dtype)
+            );
+        }
+    }
+}
+
+#[test]
+fn test_group_sum_overflow_messages() {
+    for (values, wide) in [
+        (Series::from("v", vec![i64::MAX, 1]), "i64"),
+        (Series::from("v", vec![u64::MAX, 1]), "u64"),
+    ] {
+        let dtype = values.dtype().clone();
+        let df = DataFrame::new(vec![Series::from("k", vec![1i32, 1]), values]).unwrap();
+        let err = err_text(df.group_by("k").unwrap().sum("v"));
+        assert_eq!(
+            err,
+            format!(
+                "ArithmeticOverflow: sum of column 'v' ({dtype:?}) does not fit in {wide} for some group"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_group_mean_per_dtype() {
+    for skipna in [true, false] {
+        let options = AggOptions::new().skipna(skipna);
+        for dtype in numbers() {
+            let df = grouped(&dtype);
+            let out = df.group_by("k").unwrap().mean_with("v", options).unwrap();
+            let means = &out.columns()[1];
+            assert_eq!(means.dtype(), &DataType::Float64, "{dtype:?}");
+            let means = means
+                .data()
+                .as_any()
+                .downcast_ref::<arrow::array::Float64Array>();
+            let means: Vec<f64> = means.unwrap().values().to_vec();
+            assert_eq!(&means[..2], &[3.0, 1.5], "{dtype:?}");
+            assert!(means[2].is_nan(), "{dtype:?}");
+        }
+        for dtype in temporal().into_iter().chain(others()) {
+            let g = grouped(&dtype).group_by("k").unwrap();
+            assert_eq!(
+                err_text(g.mean_with("v", options)),
+                not_supported("mean()", &dtype)
+            );
+        }
+    }
+}
+
+#[test]
+fn test_group_min_max_per_dtype() {
+    for dtype in numbers().into_iter().chain(temporal()) {
+        let g = grouped(&dtype).group_by("k").unwrap();
+        let min = aggregate(&g.min("v").unwrap());
+        assert_eq!(&min, &array(&dtype, &[Some(3), Some(1), None]), "{dtype:?}");
+        let max = aggregate(&g.max("v").unwrap());
+        assert_eq!(&max, &array(&dtype, &[Some(3), Some(2), None]), "{dtype:?}");
+    }
+    for dtype in others() {
+        let g = grouped(&dtype).group_by("k").unwrap();
+        assert_eq!(err_text(g.min("v")), not_supported("min()", &dtype));
+        assert_eq!(err_text(g.max("v")), not_supported("max()", &dtype));
+    }
+}
+
+#[test]
+fn test_numeric_keys_per_dtype() {
+    let values = [Some(5), Some(3), Some(5), None];
+    let int_keys = numeric_keys(&series(&DataType::Int64, &values)).unwrap();
+    assert_eq!(int_keys[0], int_keys[2]);
+    assert!(int_keys[1] < int_keys[0]);
+    assert_eq!(int_keys[3], None);
+    // Every integer, float, date and timestamp dtype encodes a value as the
+    // same key as the `Int64` of its raw value.
+    for dtype in numbers().into_iter().chain(temporal()) {
+        let keys = numeric_keys(&series(&dtype, &values)).unwrap();
+        assert_eq!(keys, int_keys, "{dtype:?}");
+    }
+    let bools = numeric_keys(&series(&DataType::Boolean, &[Some(1), Some(0), None])).unwrap();
+    let bits = numeric_keys(&series(&DataType::Int64, &[Some(1), Some(0), None])).unwrap();
+    assert_eq!(bools, bits);
+    let strings = series(&DataType::Utf8, &values);
+    assert_eq!(
+        err_text(numeric_keys(&strings)),
+        "TypeMismatch: numeric key extraction not supported for Utf8"
+    );
+}
+
+#[test]
+fn test_group_by_keys_per_dtype() {
+    // Equal raw values group together, groups in ascending key order, the
+    // missing key last.
+    for dtype in numbers().into_iter().chain(temporal()) {
+        let keys = Series::new("k", array(&dtype, &[Some(5), Some(3), Some(5), None]));
+        let df = DataFrame::new(vec![keys, Series::from("x", vec![1i32; 4])]).unwrap();
+        let out = df.group_by("k").unwrap().count().unwrap();
+        let want = array(&dtype, &[Some(3), Some(5), None]);
+        assert_eq!(out.columns()[0].data(), &want, "{dtype:?}");
+        let counts: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 1]));
+        assert_eq!(&aggregate(&out), &counts, "{dtype:?}");
+    }
+}
