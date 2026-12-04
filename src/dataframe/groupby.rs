@@ -1,88 +1,176 @@
 //! Group-by operations for `DataFrame`.
 //!
-//! Grouping uses a dual-HashMap strategy: numeric key types are converted
-//! to exact total-order keys (see `utils::numeric_keys`) for use in
-//! an `AHashMap<NumKey, Vec<usize>>`, while string keys use
-//! `AHashMap<String, Vec<usize>>`. This avoids allocating a `String` for
-//! every row in the common numeric-key case.
+//! Grouping gives every row a dense group id: groups are numbered
+//! `0..n_groups` in key order, and each row stores the id of its group (rows
+//! with a null key belong to no group). Numeric keys are hashed as exact
+//! total-order keys (see `utils::numeric_keys`), string keys as borrowed
+//! `&str`, so no `String` is allocated per row. Aggregations are then one
+//! sequential pass over the rows that updates one accumulator per group.
 //!
 //! Groups are emitted in deterministic key order (numerically for numeric
-//! keys, lexicographically for strings), and the key column of aggregation
-//! results keeps the original column's data type.
+//! keys, NaN last; lexicographically by bytes for strings), and the key
+//! column of aggregation results keeps the original column's data type.
 //!
-//! `sum` and `mean` return `Float64` columns (so `i64` sums above 2^53 lose
-//! precision). `min` and `max` keep the aggregated column's data type and
-//! return null for groups without a valid value.
+//! Values are accumulated in row order within each group, so results do not
+//! depend on the number of groups or threads. `sum` and `mean` return
+//! `Float64` columns (so `i64` sums above 2^53 lose precision). `min` and
+//! `max` keep the aggregated column's data type and return null for groups
+//! without a valid value.
 
-use crate::utils::{NumKey, ToF64, numeric_keys};
+use crate::utils::{ToF64, numeric_keys};
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
+use std::hash::Hash;
 
-/// Minimum number of groups for the parallel aggregation path to kick in
-/// (`rayon` feature). Below this, the sequential loop runs instead.
-#[cfg(feature = "rayon")]
-const PAR_GROUPS: usize = 1024;
+/// Group id of rows whose key is null: they belong to no group.
+const NO_GROUP: u32 = u32::MAX;
 
-// Sums the values at `indices` of a primitive array, skipping nulls.
-// The result is accumulated in f64, matching the documented API contract.
-fn group_sum<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+/// Dense group ids of the rows of a frame.
+#[derive(Debug, Clone)]
+struct Groups {
+    /// Group of every row, numbered in key order; `NO_GROUP` for null keys.
+    ids: Vec<u32>,
+    /// First row of each group.
+    firsts: Vec<usize>,
+    /// Number of rows in each group.
+    counts: Vec<usize>,
+}
+
+impl Groups {
+    // Numbers the distinct keys in order of first appearance while hashing,
+    // then renumbers them in key order, so ids follow the sorted keys.
+    fn from_keys<K, I>(keys: I, len: usize) -> Result<Groups, RusticFramesError>
+    where
+        K: Hash + Eq + Ord + Copy,
+        I: Iterator<Item = Option<K>>,
+    {
+        if len >= NO_GROUP as usize {
+            return Err(RusticFramesError::OperationNotSupported(format!(
+                "group_by supports fewer than {NO_GROUP} rows, got {len}"
+            )));
+        }
+        let mut seen: HashMap<K, u32> = HashMap::new();
+        let mut distinct: Vec<K> = Vec::new();
+        let mut first_rows: Vec<usize> = Vec::new();
+        let mut ids: Vec<u32> = Vec::with_capacity(len);
+        for (row, key) in keys.enumerate() {
+            let id = match key {
+                None => NO_GROUP,
+                Some(key) => *seen.entry(key).or_insert_with(|| {
+                    distinct.push(key);
+                    first_rows.push(row);
+                    (distinct.len() - 1) as u32
+                }),
+            };
+            ids.push(id);
+        }
+        drop(seen);
+
+        // `order[rank]` is the first-appearance id of the group with that
+        // rank in key order; `rank_of` is its inverse.
+        let mut order: Vec<u32> = (0..distinct.len() as u32).collect();
+        order.sort_unstable_by_key(|&id| distinct[id as usize]);
+        let mut rank_of = vec![0u32; distinct.len()];
+        for (rank, &id) in order.iter().enumerate() {
+            rank_of[id as usize] = rank as u32;
+        }
+        let mut counts = vec![0usize; distinct.len()];
+        for id in &mut ids {
+            if *id != NO_GROUP {
+                *id = rank_of[*id as usize];
+                counts[*id as usize] += 1;
+            }
+        }
+        let firsts = order.iter().map(|&id| first_rows[id as usize]).collect();
+        Ok(Groups {
+            ids,
+            firsts,
+            counts,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.firsts.len()
+    }
+
+    // Calls `f(group, row)` for every row that belongs to a group and holds
+    // a valid value in `arr`, in row order.
+    #[inline(always)]
+    fn for_each_valid(&self, arr: &dyn Array, mut f: impl FnMut(usize, usize)) {
+        match arr.nulls().filter(|n| n.null_count() > 0) {
+            None => {
+                for (row, &id) in self.ids.iter().enumerate() {
+                    if id != NO_GROUP {
+                        f(id as usize, row);
+                    }
+                }
+            }
+            Some(nulls) => {
+                for (row, &id) in self.ids.iter().enumerate() {
+                    if id != NO_GROUP && nulls.is_valid(row) {
+                        f(id as usize, row);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Per-group sums of the valid values, accumulated in f64 in row order.
+fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
     T::Native: ToF64 + Copy,
 {
-    let mut sum = 0.0f64;
-    for &idx in indices {
-        if arr.is_valid(idx) {
-            sum += arr.value(idx).to_f64();
-        }
-    }
-    sum
+    let values = arr.values();
+    let mut sums = vec![0.0f64; groups.len()];
+    groups.for_each_valid(arr, |g, row| sums[g] += values[row].to_f64());
+    sums
 }
 
-// Mean of the values at `indices`, skipping nulls. Returns NaN for an
-// empty (or all-null) group.
-fn group_mean<T>(arr: &PrimitiveArray<T>, indices: &[usize]) -> f64
+// Per-group means of the valid values; NaN for a group without any.
+fn group_means<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
     T::Native: ToF64 + Copy,
 {
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    for &idx in indices {
-        if arr.is_valid(idx) {
-            sum += arr.value(idx).to_f64();
-            count += 1;
-        }
-    }
-    if count > 0 {
-        sum / count as f64
-    } else {
-        f64::NAN
-    }
+    let values = arr.values();
+    let mut sums = vec![0.0f64; groups.len()];
+    let mut counts = vec![0usize; groups.len()];
+    groups.for_each_valid(arr, |g, row| {
+        sums[g] += values[row].to_f64();
+        counts[g] += 1;
+    });
+    sums.iter()
+        .zip(&counts)
+        .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
+        .collect()
 }
 
-// Row index of the minimum (or maximum, with `is_max`) valid value among
-// `indices`, comparing native values exactly. NaN values are skipped (a
-// value that is not equal to itself); returns `None` when no valid value
-// exists. Ties keep the first row.
-fn group_arg_extreme<T>(arr: &PrimitiveArray<T>, indices: &[usize], is_max: bool) -> Option<usize>
+// Row of the minimum (or maximum, with `is_max`) valid value of each group,
+// comparing native values exactly. NaN values are skipped (a value that is
+// not equal to itself); `None` for a group without a valid value. Ties keep
+// the first row.
+fn group_arg_extremes<T>(
+    groups: &Groups,
+    arr: &PrimitiveArray<T>,
+    is_max: bool,
+) -> Vec<Option<usize>>
 where
     T: ArrowPrimitiveType,
     T::Native: PartialOrd + Copy,
 {
-    let mut best: Option<(usize, T::Native)> = None;
-    for &idx in indices {
-        if !arr.is_valid(idx) {
-            continue;
-        }
-        let v = arr.value(idx);
+    let values = arr.values();
+    let mut best: Vec<Option<(usize, T::Native)>> = vec![None; groups.len()];
+    groups.for_each_valid(arr, |g, row| {
+        let v = values[row];
         #[allow(clippy::eq_op)]
         if v != v {
-            continue;
+            return;
         }
-        let better = match best {
+        let better = match best[g] {
             None => true,
             Some((_, b)) => {
                 if is_max {
@@ -93,10 +181,18 @@ where
             }
         };
         if better {
-            best = Some((idx, v));
+            best[g] = Some((row, v));
         }
-    }
-    best.map(|(i, _)| i)
+    });
+    best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
+}
+
+// The column's array as the concrete type `A`.
+fn typed<A: Array + 'static>(col: &Series) -> Result<&A, RusticFramesError> {
+    col.data()
+        .as_any()
+        .downcast_ref::<A>()
+        .ok_or_else(|| expected_array(std::any::type_name::<A>()))
 }
 
 impl DataFrame {
@@ -139,50 +235,27 @@ impl DataFrame {
                 | DataType::Float64
                 | DataType::Boolean
         );
-        if is_numeric {
+        let groups = if is_numeric {
             let keys = numeric_keys(group_col)?;
-            let mut groups: HashMap<NumKey, Vec<usize>> = HashMap::with_capacity(len);
-            for (i, key) in keys.iter().enumerate() {
-                if let Some(k) = key {
-                    groups.entry(*k).or_default().push(i);
-                }
-            }
-            Ok(GroupedDataFrame {
-                dataframe: self.clone(),
-                group_column: column_name.to_string(),
-                int_groups: Some(groups),
-                str_groups: HashMap::new(),
-            })
+            Groups::from_keys(keys.into_iter(), len)?
         } else if let Some(arr) = group_col
             .data()
             .as_any()
             .downcast_ref::<arrow::array::StringArray>()
         {
-            // Borrow the &str keys from the array and materialize owned
-            // Strings only for the distinct group keys.
-            let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(len);
-            for i in 0..len {
-                if arr.is_valid(i) {
-                    borrowed.entry(arr.value(i)).or_default().push(i);
-                }
-            }
-            let str_groups: HashMap<String, Vec<usize>> = borrowed
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect();
-            Ok(GroupedDataFrame {
-                dataframe: self.clone(),
-                group_column: column_name.to_string(),
-                int_groups: None,
-                str_groups,
-            })
+            Groups::from_keys(arr.iter(), len)?
         } else {
             // Remaining dtypes have no meaningful grouping semantics.
-            Err(RusticFramesError::OperationNotSupported(format!(
+            return Err(RusticFramesError::OperationNotSupported(format!(
                 "group_by not supported for {:?}",
                 group_col.dtype()
-            )))
-        }
+            )));
+        };
+        Ok(GroupedDataFrame {
+            dataframe: self.clone(),
+            group_column: column_name.to_string(),
+            groups,
+        })
     }
 }
 
@@ -209,61 +282,8 @@ pub struct GroupedDataFrame {
     dataframe: DataFrame,
     /// Name of the column used as the grouping key.
     group_column: String,
-    /// Groups keyed by exact total-order `NumKey` (numeric/date types). `None` when
-    /// grouping by string column.
-    int_groups: Option<HashMap<NumKey, Vec<usize>>>,
-    /// Groups keyed by String (Utf8 columns or fallback for untyped keys).
-    str_groups: HashMap<String, Vec<usize>>,
-}
-
-// Helper macro: iterates over both group types (`int_groups` and `str_groups`)
-// in deterministic key order (numeric keys ascending, strings lexicographic),
-// pushing the first row index of each group into a `Vec<usize>` and executing
-// `$body` for each `(indices)` group.
-//
-// Parameters:
-//   $self:         the `GroupedDataFrame`
-//   $indices_name: variable name bound to `&Vec<usize>` indices in `$body`
-//   $body:         block executed once per group
-macro_rules! for_each_group {
-    ($self:ident, $indices_name:ident, $body:block) => {{
-        let entries = $self.sorted_group_indices();
-        let mut firsts = Vec::with_capacity(entries.len());
-        for $indices_name in entries {
-            firsts.push($indices_name[0]);
-            $body
-        }
-        firsts
-    }};
-}
-
-// Helper macro: resolves the aggregation column to a typed primitive array
-// once (outside the group loop), then applies `$agg_fn` per group. With the
-// `rayon` feature enabled and enough groups, the groups are processed in
-// parallel and the results are reassembled in deterministic key order.
-macro_rules! group_agg {
-    ($self:ident, $agg_col:expr, $array_ty:ty, $out:ident, $agg_fn:path) => {{
-        let arr = $agg_col
-            .as_primitive::<$array_ty>()
-            .ok_or_else(|| expected_array(stringify!($array_ty)))?;
-        #[cfg(feature = "rayon")]
-        {
-            if let Some((firsts, results)) = $self.par_agg(arr, $agg_fn) {
-                $out = results;
-                firsts
-            } else {
-                for_each_group!($self, indices, {
-                    $out.push($agg_fn(arr, indices));
-                })
-            }
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            for_each_group!($self, indices, {
-                $out.push($agg_fn(arr, indices));
-            })
-        }
-    }};
+    /// Dense group id of every row, in key order.
+    groups: Groups,
 }
 
 // Aggregation kind for the shared group aggregation implementation.
@@ -296,19 +316,12 @@ impl AggKind {
 }
 
 impl GroupedDataFrame {
-    /// Returns the number of groups.
-    fn group_count(&self) -> usize {
-        self.int_groups
-            .as_ref()
-            .map_or(self.str_groups.len(), |m| m.len())
-    }
-
     // Builds the key column of an aggregation result by taking the first row
     // of each group from the original grouping column, preserving its data
     // type (and therefore its value formatting).
-    fn key_series(&self, first_indices: &[usize]) -> Result<Series, RusticFramesError> {
+    fn key_series(&self) -> Result<Series, RusticFramesError> {
         let col = self.dataframe.select(&self.group_column)?;
-        let idx = crate::utils::indices_to_u32(first_indices)?;
+        let idx = crate::utils::indices_to_u32(&self.groups.firsts)?;
         let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
         Ok(col.with_data(arr))
     }
@@ -323,92 +336,6 @@ impl GroupedDataFrame {
         }
     }
 
-    // Returns the group index lists in deterministic key order (numeric keys
-    // ascending, strings lexicographic), matching the `for_each_group` order.
-    fn sorted_group_indices(&self) -> Vec<&Vec<usize>> {
-        if let Some(ig) = &self.int_groups {
-            let mut entries: Vec<(NumKey, &Vec<usize>)> = ig.iter().map(|(k, v)| (*k, v)).collect();
-            entries.sort_unstable_by_key(|(k, _)| *k);
-            entries.into_iter().map(|(_, v)| v).collect()
-        } else {
-            let mut entries: Vec<(&String, &Vec<usize>)> = self.str_groups.iter().collect();
-            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
-            entries.into_iter().map(|(_, v)| v).collect()
-        }
-    }
-
-    // The sorted group entries when there are enough of them for the
-    // parallel path; `None` otherwise.
-    #[cfg(feature = "rayon")]
-    fn par_entries(&self) -> Option<Vec<&Vec<usize>>> {
-        let entries = self.sorted_group_indices();
-        if entries.len() < PAR_GROUPS {
-            None
-        } else {
-            Some(entries)
-        }
-    }
-
-    // Parallel aggregation over the groups. Returns `None` when there are
-    // fewer than `PAR_GROUPS` groups, signalling the caller to fall back to
-    // the sequential loop. The indexed collect preserves the deterministic
-    // key order of the input entries.
-    #[cfg(feature = "rayon")]
-    fn par_agg<T, F>(&self, arr: &PrimitiveArray<T>, agg: F) -> Option<(Vec<usize>, Vec<f64>)>
-    where
-        T: ArrowPrimitiveType,
-        T::Native: ToF64 + Copy,
-        F: Fn(&PrimitiveArray<T>, &[usize]) -> f64 + Sync,
-    {
-        use rayon::prelude::*;
-        let entries = self.par_entries()?;
-        let pairs: Vec<(usize, f64)> = entries
-            .par_iter()
-            .map(|indices| (indices[0], agg(arr, indices)))
-            .collect();
-        let (firsts, results) = pairs.into_iter().unzip();
-        Some((firsts, results))
-    }
-
-    // Parallel count over the groups. Same `None` signalling convention as
-    // `par_agg`.
-    #[cfg(feature = "rayon")]
-    fn par_group_count(&self) -> Option<Vec<(usize, i64)>> {
-        use rayon::prelude::*;
-        let entries = self.par_entries()?;
-        Some(
-            entries
-                .par_iter()
-                .map(|indices| (indices[0], indices.len() as i64))
-                .collect(),
-        )
-    }
-
-    // Applies `f` to every group's indices in deterministic key order,
-    // returning each group's first row index and the result. Runs in
-    // parallel with the `rayon` feature when there are enough groups.
-    fn map_groups<R, F>(&self, f: F) -> (Vec<usize>, Vec<R>)
-    where
-        R: Send,
-        F: Fn(&[usize]) -> R + Sync,
-    {
-        let entries = self.sorted_group_indices();
-        #[cfg(feature = "rayon")]
-        {
-            if entries.len() >= PAR_GROUPS {
-                use rayon::prelude::*;
-                return entries
-                    .par_iter()
-                    .map(|indices| (indices[0], f(indices)))
-                    .unzip();
-            }
-        }
-        entries
-            .iter()
-            .map(|indices| (indices[0], f(indices)))
-            .unzip()
-    }
-
     // Typed min/max: picks the winning row of each group by exact native
     // comparison, then gathers those rows with `take`, so the result keeps
     // the column's dtype (no `i64` precision loss, dates stay dates) and
@@ -421,10 +348,10 @@ impl GroupedDataFrame {
                 let arr = agg_col
                     .as_primitive::<PrimitiveArray<$t>>()
                     .ok_or_else(|| expected_array(stringify!($t)))?;
-                self.map_groups(|idx| group_arg_extreme(arr, idx, is_max))
+                group_arg_extremes(&self.groups, arr, is_max)
             }};
         }
-        let (firsts, winners) = match agg_col.dtype() {
+        let winners = match agg_col.dtype() {
             DataType::Int8 => pick!(Int8Type),
             DataType::Int16 => pick!(Int16Type),
             DataType::Int32 => pick!(Int32Type),
@@ -453,60 +380,40 @@ impl GroupedDataFrame {
         let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
         let kind = if is_max { AggKind::Max } else { AggKind::Min };
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
-        let key_series = self.key_series(&firsts)?;
+        let key_series = self.key_series()?;
         DataFrame::new(vec![key_series, agg_col.derived(&name, values)])
     }
 
     // Computes a numeric aggregation over each group and assembles the
     // result DataFrame with the typed key column.
     fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
+        use arrow::array::{Float32Array, Float64Array, Int32Array, Int64Array};
         let agg_col = self.dataframe.select(column_name)?;
-        let mut out: Vec<f64> = Vec::with_capacity(self.group_count());
-        macro_rules! unsupported {
-            () => {{
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "{}() not supported for {:?}",
-                    kind.name(),
-                    agg_col.dtype()
-                )));
-            }};
+        macro_rules! apply {
+            ($f:ident) => {
+                match agg_col.dtype() {
+                    DataType::Int32 => $f(&self.groups, typed::<Int32Array>(agg_col)?),
+                    DataType::Int64 => $f(&self.groups, typed::<Int64Array>(agg_col)?),
+                    DataType::Float32 => $f(&self.groups, typed::<Float32Array>(agg_col)?),
+                    DataType::Float64 => $f(&self.groups, typed::<Float64Array>(agg_col)?),
+                    _ => {
+                        return Err(RusticFramesError::OperationNotSupported(format!(
+                            "{}() not supported for {:?}",
+                            kind.name(),
+                            agg_col.dtype()
+                        )));
+                    }
+                }
+            };
         }
-        let firsts = match kind {
-            AggKind::Sum => match agg_col.dtype() {
-                DataType::Int32 => {
-                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_sum)
-                }
-                DataType::Int64 => {
-                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_sum)
-                }
-                DataType::Float32 => {
-                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_sum)
-                }
-                DataType::Float64 => {
-                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_sum)
-                }
-                _ => unsupported!(),
-            },
-            AggKind::Mean => match agg_col.dtype() {
-                DataType::Int32 => {
-                    group_agg!(self, agg_col, arrow::array::Int32Array, out, group_mean)
-                }
-                DataType::Int64 => {
-                    group_agg!(self, agg_col, arrow::array::Int64Array, out, group_mean)
-                }
-                DataType::Float32 => {
-                    group_agg!(self, agg_col, arrow::array::Float32Array, out, group_mean)
-                }
-                DataType::Float64 => {
-                    group_agg!(self, agg_col, arrow::array::Float64Array, out, group_mean)
-                }
-                _ => unsupported!(),
-            },
+        let out = match kind {
+            AggKind::Sum => apply!(group_sums),
+            AggKind::Mean => apply!(group_means),
             AggKind::Min | AggKind::Max => {
                 return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
             }
         };
-        let key_series = self.key_series(&firsts)?;
+        let key_series = self.key_series()?;
         let name = self.agg_name(&format!("{}{}", column_name, kind.suffix()));
         let agg_series = Series::from(name.as_str(), out);
         DataFrame::new(vec![key_series, agg_series])
@@ -528,28 +435,8 @@ impl GroupedDataFrame {
     /// assert_eq!(counts.shape(), (2, 2));
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
-        let mut counts: Vec<i64> = Vec::with_capacity(self.group_count());
-        let firsts = {
-            #[cfg(feature = "rayon")]
-            {
-                if let Some(pairs) = self.par_group_count() {
-                    let (firsts, cnts): (Vec<usize>, Vec<i64>) = pairs.into_iter().unzip();
-                    counts = cnts;
-                    firsts
-                } else {
-                    for_each_group!(self, indices, {
-                        counts.push(indices.len() as i64);
-                    })
-                }
-            }
-            #[cfg(not(feature = "rayon"))]
-            {
-                for_each_group!(self, indices, {
-                    counts.push(indices.len() as i64);
-                })
-            }
-        };
-        let key_series = self.key_series(&firsts)?;
+        let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
+        let key_series = self.key_series()?;
         let count_name = self.agg_name("count");
         let count_series = Series::from(count_name.as_str(), counts);
         DataFrame::new(vec![key_series, count_series])
