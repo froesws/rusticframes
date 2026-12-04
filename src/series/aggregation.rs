@@ -265,7 +265,9 @@ impl Series {
     /// Sample standard deviation (n-1 divisor). Returns `f64::NAN` if fewer
     /// than 2 non-null values.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// Supports every integer width, `Float32` and `Float64` columns.
+    /// Integer values are converted to `f64` for the deviations, as pandas
+    /// does; the mean comes from their exact integer sum.
     ///
     /// # Examples
     ///
@@ -287,7 +289,9 @@ impl Series {
     /// Sample variance (n-1 divisor). Returns `f64::NAN` if fewer than
     /// 2 non-null values.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// Supports every integer width, `Float32` and `Float64` columns.
+    /// Integer values are converted to `f64` for the deviations, as pandas
+    /// does; the mean comes from their exact integer sum.
     ///
     /// # Examples
     ///
@@ -296,6 +300,10 @@ impl Series {
     ///
     /// let s = Series::from("x", vec![2.0, 4.0, 6.0]);
     /// assert!(s.var().unwrap() > 0.0);
+    ///
+    /// // pandas: pd.Series([2, 4, 4, 4, 5, 5, 7, 9], dtype="uint8").var()
+    /// let bytes = Series::from("b", vec![2u8, 4, 4, 4, 5, 5, 7, 9]);
+    /// assert_eq!(bytes.var().unwrap(), 32.0 / 7.0);
     /// ```
     pub fn var(&self) -> Result<f64, RusticFramesError> {
         let (variance, count) = self.variance_sum()?;
@@ -317,8 +325,14 @@ impl Series {
         let mean = self.sum_f64()? / count as f64;
         let level = simd_level();
         let m2 = match self.dtype() {
+            DataType::Int8 => agg::sum_sq_dev(level, self.primitive::<Int8Type>()?, mean),
+            DataType::Int16 => agg::sum_sq_dev(level, self.primitive::<Int16Type>()?, mean),
             DataType::Int32 => agg::sum_sq_dev(level, self.primitive::<Int32Type>()?, mean),
             DataType::Int64 => agg::sum_sq_dev(level, self.primitive::<Int64Type>()?, mean),
+            DataType::UInt8 => agg::sum_sq_dev(level, self.primitive::<UInt8Type>()?, mean),
+            DataType::UInt16 => agg::sum_sq_dev(level, self.primitive::<UInt16Type>()?, mean),
+            DataType::UInt32 => agg::sum_sq_dev(level, self.primitive::<UInt32Type>()?, mean),
+            DataType::UInt64 => agg::sum_sq_dev(level, self.primitive::<UInt64Type>()?, mean),
             DataType::Float32 => agg::sum_sq_dev(level, self.primitive::<Float32Type>()?, mean),
             DataType::Float64 => agg::sum_sq_dev(level, self.primitive::<Float64Type>()?, mean),
             _ => {

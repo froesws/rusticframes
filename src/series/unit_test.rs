@@ -3500,7 +3500,6 @@ fn test_min_max_small_cases_are_typed() {
 macro_rules! int_std_var_tests {
     ($($name:ident: $t:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "followups: Series std and var for every integer type not implemented yet"]
         fn $name() {
             // pandas: pd.Series([2, 4, 4, 4, 5, 5, 7, 9], dtype=...).var() -> 32/7
             let vals: Vec<$t> = vec![2, 4, 4, 4, 5, 5, 7, 9];
@@ -3549,7 +3548,6 @@ int_std_var_tests!(
 );
 
 #[test]
-#[ignore = "followups: Series std and var for every integer type not implemented yet"]
 fn test_std_var_integer_extremes() {
     // Negative values in a narrow signed type.
     // pandas: pd.Series([-128, 127], dtype="int8").var() -> 32512.5 (255²/2)
