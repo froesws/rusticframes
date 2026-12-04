@@ -4,9 +4,8 @@
 //! Writes DataFrames with a header row using the Arrow CSV writer.
 use crate::DataFrame;
 use crate::error::RusticFramesError;
-use crate::io::{batch_to_dataframe, df_to_record_batch};
+use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use arrow::array::RecordBatch;
-use arrow::compute::concat_batches;
 use arrow::csv::ReaderBuilder;
 use std::fs::File;
 use std::io::Seek;
@@ -28,13 +27,7 @@ use std::sync::Arc;
 /// println!("{}", df.shape().0);
 /// ```
 pub fn read_csv(path: &str) -> Result<DataFrame, RusticFramesError> {
-    let mut file = File::open(path)?;
-
-    if file.metadata()?.len() == 0 {
-        return Err(RusticFramesError::InvalidSchema(
-            "file is empty".to_string(),
-        ));
-    }
+    let mut file = open_nonempty(path)?;
 
     let (schema, records) = arrow::csv::reader::Format::default()
         .with_header(true)
@@ -54,18 +47,8 @@ pub fn read_csv(path: &str) -> Result<DataFrame, RusticFramesError> {
         .with_batch_size(records.max(1))
         .build(file)?;
 
-    let mut batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
-
-    let batch = if batches.is_empty() {
-        RecordBatch::new_empty(schema.clone())
-    } else if batches.len() == 1 {
-        batches.remove(0)
-    } else {
-        concat_batches(&schema, batches.iter())
-            .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?
-    };
-
-    batch_to_dataframe(&schema, batch)
+    let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
+    batch_to_dataframe(&schema, single_batch(&schema, batches)?)
 }
 
 /// Writes a `DataFrame` to a CSV file with a header row.

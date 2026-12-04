@@ -4,9 +4,38 @@ pub mod parquet;
 
 use crate::DataFrame;
 use crate::Series;
+use crate::error::RusticFramesError;
 use arrow::array::{Array, RecordBatch};
-use arrow::datatypes::{Field, Schema};
+use arrow::compute::concat_batches;
+use arrow::datatypes::{Field, Schema, SchemaRef};
+use std::fs::File;
 use std::sync::Arc;
+
+/// Opens the file at `path` for reading, rejecting a zero-byte file with
+/// `InvalidSchema("file is empty")` before any format parsing runs.
+pub(crate) fn open_nonempty(path: &str) -> Result<File, RusticFramesError> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Err(RusticFramesError::InvalidSchema(
+            "file is empty".to_string(),
+        ));
+    }
+    Ok(file)
+}
+
+/// The decoded `batches` as one batch with `schema`: an empty batch for
+/// none, the batch itself for one (no copy), concatenated otherwise.
+pub(crate) fn single_batch(
+    schema: &SchemaRef,
+    mut batches: Vec<RecordBatch>,
+) -> Result<RecordBatch, RusticFramesError> {
+    match batches.len() {
+        0 => Ok(RecordBatch::new_empty(schema.clone())),
+        1 => Ok(batches.remove(0)),
+        _ => concat_batches(schema, batches.iter())
+            .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string())),
+    }
+}
 
 /// Constructs an Arrow Schema from the column names and data types of a DataFrame.
 ///

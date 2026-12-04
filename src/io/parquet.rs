@@ -4,9 +4,8 @@
 //! Writes DataFrames using Snappy-compressed Parquet files.
 use crate::DataFrame;
 use crate::error::RusticFramesError;
-use crate::io::{batch_to_dataframe, df_to_record_batch};
+use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use arrow::array::RecordBatch;
-use arrow::compute::concat_batches;
 use arrow::datatypes::SchemaRef;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -42,13 +41,8 @@ type Builder = ParquetRecordBatchReaderBuilder<File>;
 
 // Opens `path` as a Parquet reader builder, rejecting empty files.
 fn open(path: &str) -> Result<Builder, RusticFramesError> {
-    let file = File::open(path)?;
-    if file.metadata()?.len() == 0 {
-        return Err(RusticFramesError::InvalidSchema(
-            "file is empty".to_string(),
-        ));
-    }
-    Builder::try_new(file).map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))
+    Builder::try_new(open_nonempty(path)?)
+        .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))
 }
 
 // Reads every row the builder selects into a single batch with `schema`.
@@ -57,13 +51,8 @@ fn read_all(builder: Builder, schema: &SchemaRef) -> Result<RecordBatch, RusticF
     // skipping the full data copy in concat_batches.
     let total_rows = builder.metadata().file_metadata().num_rows() as usize;
     let reader = builder.with_batch_size(total_rows.max(1)).build()?;
-    let mut batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
-    match batches.len() {
-        0 => Ok(RecordBatch::new_empty(schema.clone())),
-        1 => Ok(batches.remove(0)),
-        _ => concat_batches(schema, batches.iter())
-            .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string())),
-    }
+    let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
+    single_batch(schema, batches)
 }
 
 /// Reads only the given columns of a Parquet file, in the given order.
