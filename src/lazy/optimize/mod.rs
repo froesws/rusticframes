@@ -8,6 +8,7 @@ mod filter_merge;
 mod predicate;
 mod projection;
 mod schemas;
+mod top_k;
 mod walk;
 
 use super::plan::LogicalPlan;
@@ -109,7 +110,7 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
     let OptimizeOptions {
         predicate_pushdown,
         filter_merge,
-        top_k: _,
+        top_k,
         projection_pushdown,
     } = options;
     let mut optimized = Arc::clone(plan);
@@ -118,6 +119,11 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
     }
     if projection_pushdown {
         optimized = pass(&optimized, projection::pushdown);
+    }
+    // After projection pushdown, which can put a head right on a sort
+    // by removing a `select` between them.
+    if top_k {
+        optimized = pass(&optimized, top_k::rewrite);
     }
     // After projection pushdown, which can make two filters adjacent by
     // removing a `select` between them.

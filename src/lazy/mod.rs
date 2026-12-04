@@ -158,6 +158,23 @@
 //! );
 //! ```
 //!
+//! - **Top-k**: a `head(n)` right after a sort becomes a `top_k` with the
+//!   same keys and options, which sorts only the rows it keeps; a `head`
+//!   right after another `head` or a `top_k` folds into it, keeping the
+//!   smaller count.
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series};
+//!
+//! let df = DataFrame::new(vec![Series::from("a", vec![3i32, 1, 2])]).unwrap();
+//! let lf = df.lazy().sort_by_desc("a").head(5).head(2);
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "TOP_K 2 BY [a DESC]\n  DATAFRAME [a] (3 rows)\n"
+//! );
+//! assert_eq!(lf.collect().unwrap(), df.sort_by_desc("a").unwrap().head(2));
+//! ```
+//!
 //! No rewrite changes what a query returns or how it fails, for any
 //! options:
 //!

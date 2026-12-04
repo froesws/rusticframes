@@ -35,7 +35,6 @@ fn assert_rewritten(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>,
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_a_head_of_a_sort_becomes_a_top_k() {
     let df = df();
     assert_rewritten(
@@ -56,7 +55,6 @@ fn test_a_head_of_a_sort_becomes_a_top_k() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_every_k_and_sort_option_gives_the_head_of_the_sort() {
     // 80 rows, so the top-k takes both of its paths (selection for a small
     // k, a full sort above), with ties, nulls and NaN in the keys.
@@ -86,7 +84,6 @@ fn test_every_k_and_sort_option_gives_the_head_of_the_sort() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_heads_fold_into_the_smaller_one() {
     let df = df();
     for (n, m) in [(3, 2), (2, 3), (4, 4), (0, 3), (3, 0), (10, 7)] {
@@ -99,7 +96,6 @@ fn test_heads_fold_into_the_smaller_one() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_a_head_of_a_top_k_folds_into_it() {
     let df = df();
     let by = [("a", true), ("b", false)];
@@ -116,7 +112,6 @@ fn test_a_head_of_a_top_k_folds_into_it() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_a_sort_used_elsewhere_stays_for_that_use() {
     let df = df();
     let sorted = df.lazy().sort_by_asc("a");
@@ -138,7 +133,6 @@ fn test_a_sort_used_elsewhere_stays_for_that_use() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_a_step_between_the_sort_and_the_head_stops_the_rewrite() {
     let df = df();
     let p = col("b").gt(lit(0.0));
@@ -181,7 +175,6 @@ fn test_a_step_between_the_sort_and_the_head_stops_the_rewrite() {
 }
 
 #[test]
-#[ignore = "M3: top-k rewrites not implemented yet"]
 fn test_a_deep_chain_of_heads_folds_in_one_pass_on_a_small_stack() {
     on_small_stack(|| {
         let df = df();
