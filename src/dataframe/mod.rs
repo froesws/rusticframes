@@ -110,6 +110,11 @@ impl DataFrame {
         DataFrame::new(columns)
     }
 
+    /// [`DataFrame::take`] of plain row indices (each below `u32::MAX`).
+    pub(crate) fn take_indices(&self, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
+        self.take(&crate::utils::indices_to_u32(indices)?)
+    }
+
     /// Returns the shape as `(rows, columns)`.
     ///
     /// # Examples

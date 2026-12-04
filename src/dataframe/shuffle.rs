@@ -42,8 +42,7 @@ impl DataFrame {
             indices.swap(i, j);
         }
 
-        let index_array = crate::utils::indices_to_u32(&indices)?;
-        self.take(&index_array)
+        self.take_indices(&indices)
     }
 }
 

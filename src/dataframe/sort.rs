@@ -488,7 +488,7 @@ impl DataFrame {
         options: SortOptions,
     ) -> Result<DataFrame, RusticFramesError> {
         let indices = self.sorted_order(by, options)?;
-        self.take_sorted(&indices)
+        self.take_indices(&indices)
     }
 
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
@@ -636,12 +636,6 @@ impl DataFrame {
         Ok(cols)
     }
 
-    // Rebuilds every column in the given row order.
-    fn take_sorted(&self, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
-        let index_array = crate::utils::indices_to_u32(indices)?;
-        self.take(&index_array)
-    }
-
     /// Returns the first `k` rows of [`DataFrame::sort_by_columns`], without
     /// sorting the whole frame.
     ///
@@ -711,7 +705,7 @@ impl DataFrame {
         if k >= n / TOP_K_FULL_SORT_DIVISOR {
             let mut indices = self.sorted_order(by, options)?;
             indices.truncate(k);
-            return self.take_sorted(&indices);
+            return self.take_indices(&indices);
         }
         let cmps: Vec<RowCmp<'_>> = cols
             .iter()
@@ -735,6 +729,6 @@ impl DataFrame {
         rows.truncate(k);
         rows.sort_unstable_by(total);
         let indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
-        self.take_sorted(&indices)
+        self.take_indices(&indices)
     }
 }

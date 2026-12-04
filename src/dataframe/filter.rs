@@ -1,6 +1,5 @@
 //! Boolean-mask filtering for `DataFrame`.
 
-use crate::utils::indices_to_u32;
 use crate::{DataFrame, Expr, RusticFramesError, Series};
 use arrow::array::Array;
 
@@ -36,8 +35,7 @@ impl DataFrame {
             (0..mask_array.len()).filter(|&i| mask_array.is_valid(i) && mask_array.value(i)),
         );
 
-        let index_array = indices_to_u32(&indices)?;
-        self.take(&index_array)
+        self.take_indices(&indices)
     }
 
     /// Keeps the rows for which `predicate` is true.
