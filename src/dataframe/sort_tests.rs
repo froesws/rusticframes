@@ -1026,3 +1026,55 @@ fn test_sort_options_errors_match_sort_by_columns() {
     ));
     assert!(df.sort_by_columns_with(&[("u", true)], o).is_err());
 }
+
+// Sorting on every integer width: single key, multi-key and top-k, in both
+// directions, missing values last, ties in row order.
+macro_rules! int_sort_tests {
+    ($($name:ident: $ty:ty),* $(,)?) => {$(
+        #[test]
+        #[ignore = "parity: sorting every integer type not implemented yet"]
+        fn $name() {
+            let df = DataFrame::new(vec![
+                Series::from(
+                    "v",
+                    vec![Some(3 as $ty), Some(<$ty>::MIN), None, Some(<$ty>::MAX), Some(1), Some(3)],
+                ),
+                Series::from("g", vec!["b", "a", "a", "b", "a", "a"]),
+                id_column(6),
+            ])
+            .unwrap();
+            // pandas: sort_values("v", kind="stable", na_position="last")
+            assert_eq!(ids(&df.sort_by("v", true).unwrap()), vec![1, 4, 0, 5, 3, 2]);
+            assert_eq!(ids(&df.sort_by("v", false).unwrap()), vec![3, 0, 5, 4, 1, 2]);
+            assert_eq!(ids(&df.sort_by_asc("v").unwrap()), vec![1, 4, 0, 5, 3, 2]);
+            assert_eq!(ids(&df.sort_by_desc("v").unwrap()), vec![3, 0, 5, 4, 1, 2]);
+            // g ascending, then v descending: a has ids 5, 4, 1, then the
+            // null (2); b has 3, 0.
+            let by_g_then_v = df.sort_by_columns(&[("g", true), ("v", false)]).unwrap();
+            assert_eq!(ids(&by_g_then_v), vec![5, 4, 1, 2, 3, 0]);
+            // v ascending, the tie on 3 broken by g: "a" (5) before "b" (0).
+            let by_v_then_g = df.sort_by_columns(&[("v", true), ("g", true)]).unwrap();
+            assert_eq!(ids(&by_v_then_g), vec![1, 4, 5, 0, 3, 2]);
+            assert_eq!(ids(&df.top_k(&[("v", false)], 3).unwrap()), vec![3, 0, 5]);
+            assert_eq!(ids(&df.top_k(&[("v", true)], 2).unwrap()), vec![1, 4]);
+            assert_eq!(ids(&df.top_k(&[("g", true), ("v", true)], 4).unwrap()), vec![1, 4, 5, 2]);
+
+            // Long enough for the parallel sort.
+            let n = 70_000usize;
+            let vals: Vec<$ty> = (0..n).map(|i| ((i * 7919) % 100) as $ty).collect();
+            let big = DataFrame::new(vec![Series::from("v", vals.clone()), id_column(n)]).unwrap();
+            let mut expected: Vec<usize> = (0..n).collect();
+            expected.sort_by_key(|&i| vals[i]);
+            assert_eq!(ids(&big.sort_by("v", true).unwrap()), expected);
+        }
+    )*};
+}
+
+int_sort_tests!(
+    test_sort_int8: i8,
+    test_sort_int16: i16,
+    test_sort_uint8: u8,
+    test_sort_uint16: u16,
+    test_sort_uint32: u32,
+    test_sort_uint64: u64,
+);
