@@ -66,7 +66,7 @@ fn test_agg_matches_eager_for_every_option() {
                 .collect::<Vec<_>>();
             assert_eq!(valid.len(), aggs.len(), "{keys:?}");
             check(
-                |df| df.lazy().group_by_with(keys, options).agg(aggs.clone()),
+                |df| df.lazy().group_by_with(keys, options).agg(&aggs),
                 |df| df.group_by_with(keys, options)?.agg(&aggs),
             );
             // One at a time, with the default names.
@@ -150,7 +150,7 @@ fn test_sugar_is_agg_of_one() {
     ];
     for (sugar, agg) in pairs {
         let grouped = fixture().lazy().group_by_columns(&["s", "b"]);
-        let one = grouped.agg([agg]);
+        let one = grouped.agg(&[agg]);
         assert_eq!(sugar(&grouped).explain(), one.explain());
         assert_same(&sugar(&grouped), one.collect());
         // group_by(c) is group_by_columns(&[c]).
@@ -253,7 +253,7 @@ fn test_single_aggregates_fail_like_agg_of_one() {
 #[test]
 fn test_schema() {
     let df = fixture();
-    let lf = df.lazy().group_by("s").agg([
+    let lf = df.lazy().group_by("s").agg(&[
         AggExpr::sum("i32"),
         AggExpr::sum("u8"),
         AggExpr::sum("f32"),
@@ -328,14 +328,14 @@ fn test_errors_match_eager() {
         ),
         // No aggregate, two outputs with one name, an alias equal to a key.
         (
-            |df| df.lazy().group_by("s").agg([]),
+            |df| df.lazy().group_by("s").agg(&[]),
             |df| df.group_by("s")?.agg(&[]),
         ),
         (
             |df| {
                 df.lazy()
                     .group_by("s")
-                    .agg([AggExpr::count(), AggExpr::count()])
+                    .agg(&[AggExpr::count(), AggExpr::count()])
             },
             |df| df.group_by("s")?.agg(&[AggExpr::count(), AggExpr::count()]),
         ),
@@ -343,7 +343,7 @@ fn test_errors_match_eager() {
             |df| {
                 df.lazy()
                     .group_by("s")
-                    .agg([AggExpr::sum("i32").alias("s")])
+                    .agg(&[AggExpr::sum("i32").alias("s")])
             },
             |df| df.group_by("s")?.agg(&[AggExpr::sum("i32").alias("s")]),
         ),
@@ -378,7 +378,7 @@ fn test_chains_match_the_eager_chain() {
                 .with_columns([(col("f64") * (lit(1.0) - col("f64"))).alias("rev")])
                 .filter(col("i32").is_not_null())
                 .group_by_columns(&["b", "s"])
-                .agg(aggs.clone())
+                .agg(&aggs)
                 .filter(col("n").gt(lit(0)))
         },
         |df| {
@@ -407,7 +407,7 @@ fn test_explain() {
     assert_eq!(
         df.lazy()
             .group_by_columns(&["k", "j"])
-            .agg([
+            .agg(&[
                 AggExpr::sum_with("v", AggOptions::new().skipna(false)),
                 AggExpr::count(),
                 AggExpr::mean("v").alias("avg_v"),
@@ -438,7 +438,7 @@ fn test_explain() {
     );
     // Nothing is validated: no key, no aggregate, unknown names.
     assert_eq!(
-        df.lazy().group_by_columns(&[]).agg([]).explain(),
+        df.lazy().group_by_columns(&[]).agg(&[]).explain(),
         format!("AGGREGATE BY [] []\n{base}")
     );
     assert_eq!(

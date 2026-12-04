@@ -137,7 +137,7 @@ fn lazy_step(lf: &LazyFrame, op: &Op) -> LazyFrame {
             keys,
             options,
             aggs,
-        } => lf.group_by_with(&strs(keys), *options).agg(aggs.clone()),
+        } => lf.group_by_with(&strs(keys), *options).agg(aggs),
         Op::Sort { by, options } => lf.sort_by_columns_with(&pairs(by), *options),
         Op::TopK { by, k, options } => lf.top_k_with(&pairs(by), *k, *options),
         Op::Head(n) => lf.head(*n),

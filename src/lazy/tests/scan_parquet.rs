@@ -210,7 +210,7 @@ fn test_a_query_over_scans_matches_eager_over_read_parquet() {
             .with_columns([(col("i64") * lit(2)).alias("rev")])
             .join_inner(&pa, "i32", "key")
             .group_by_columns(&["kind", "b"])
-            .agg([
+            .agg(&[
                 AggExpr::sum("rev"),
                 AggExpr::mean("f64").alias("avg"),
                 AggExpr::count(),

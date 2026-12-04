@@ -412,7 +412,7 @@ let query = lineitem
     .with_columns([revenue])
     .join_inner(&orders.lazy(), "l_orderkey", "o_orderkey")
     .group_by("o_priority")
-    .agg([AggExpr::sum("revenue").alias("total"), AggExpr::count()])
+    .agg(&[AggExpr::sum("revenue").alias("total"), AggExpr::count()])
     .top_k(&[("total", false)], 10);
 
 let schema = query.schema().unwrap(); // o_priority: Utf8, total: Float64, count: Int64

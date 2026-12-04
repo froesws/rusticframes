@@ -279,7 +279,7 @@ impl LazyFrame {
     /// ])
     /// .unwrap();
     /// let aggs = [AggExpr::sum("v").alias("total"), AggExpr::count()];
-    /// let lf = df.lazy().group_by_columns(&["a", "b"]).agg(aggs.clone());
+    /// let lf = df.lazy().group_by_columns(&["a", "b"]).agg(&aggs);
     /// let eager = df.group_by_columns(&["a", "b"]).unwrap().agg(&aggs).unwrap();
     /// assert_eq!(lf.collect().unwrap(), eager);
     /// ```
@@ -759,61 +759,61 @@ impl LazyGroupBy {
     /// ])
     /// .unwrap();
     /// let aggs = [AggExpr::mean("q").alias("avg_q"), AggExpr::count()];
-    /// let lf = df.lazy().group_by("k").agg(aggs.clone());
+    /// let lf = df.lazy().group_by("k").agg(&aggs);
     /// assert_eq!(
     ///     lf.explain(),
     ///     "AGGREGATE BY [k] [mean(q) AS avg_q, count()]\n  DATAFRAME [k, q] (3 rows)\n"
     /// );
     /// assert_eq!(lf.collect().unwrap(), df.group_by("k").unwrap().agg(&aggs).unwrap());
     /// ```
-    pub fn agg<I: IntoIterator<Item = AggExpr>>(&self, aggs: I) -> LazyFrame {
+    pub fn agg(&self, aggs: &[AggExpr]) -> LazyFrame {
         LazyFrame::new(LogicalPlan::Aggregate {
             input: Arc::clone(&self.input.plan),
             keys: self.keys.clone(),
             options: self.options,
-            aggs: aggs.into_iter().collect(),
+            aggs: aggs.to_vec(),
         })
     }
 
     /// Rows per group, as
     /// [`GroupedDataFrame::count`](crate::dataframe::groupby::GroupedDataFrame::count).
     pub fn count(&self) -> LazyFrame {
-        self.agg([AggExpr::count()])
+        self.agg(&[AggExpr::count()])
     }
 
     /// The sum of `column` per group, as
     /// [`GroupedDataFrame::sum`](crate::dataframe::groupby::GroupedDataFrame::sum).
     pub fn sum(&self, column: &str) -> LazyFrame {
-        self.agg([AggExpr::sum(column)])
+        self.agg(&[AggExpr::sum(column)])
     }
 
     /// The sum of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with).
     pub fn sum_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        self.agg([AggExpr::sum_with(column, options)])
+        self.agg(&[AggExpr::sum_with(column, options)])
     }
 
     /// The mean of `column` per group, as
     /// [`GroupedDataFrame::mean`](crate::dataframe::groupby::GroupedDataFrame::mean).
     pub fn mean(&self, column: &str) -> LazyFrame {
-        self.agg([AggExpr::mean(column)])
+        self.agg(&[AggExpr::mean(column)])
     }
 
     /// The mean of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with).
     pub fn mean_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        self.agg([AggExpr::mean_with(column, options)])
+        self.agg(&[AggExpr::mean_with(column, options)])
     }
 
     /// The minimum of `column` per group, as
     /// [`GroupedDataFrame::min`](crate::dataframe::groupby::GroupedDataFrame::min).
     pub fn min(&self, column: &str) -> LazyFrame {
-        self.agg([AggExpr::min(column)])
+        self.agg(&[AggExpr::min(column)])
     }
 
     /// The maximum of `column` per group, as
     /// [`GroupedDataFrame::max`](crate::dataframe::groupby::GroupedDataFrame::max).
     pub fn max(&self, column: &str) -> LazyFrame {
-        self.agg([AggExpr::max(column)])
+        self.agg(&[AggExpr::max(column)])
     }
 }
