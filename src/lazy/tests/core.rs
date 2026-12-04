@@ -228,3 +228,70 @@ fn test_lazy_frame_is_send_sync_clone_and_reusable() {
     let handle = std::thread::spawn(move || copy.collect().unwrap());
     assert_bit_identical(&handle.join().unwrap(), &first);
 }
+
+// Runs `f` on a thread with a 256 KiB stack, far less than any recursion
+// over the plans below needs, so a walk that recurses once per node fails
+// here whatever the platform's default stack size.
+fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+#[ignore = "M2: deep plans not fixed yet"]
+fn test_deep_plans_collect_explain_and_drop() {
+    on_small_stack(|| {
+        let df = DataFrame::new(vec![Series::from("x", vec![3i32, 1, 2])]).unwrap();
+        // collect() and schema() of a 100_000-node chain.
+        let mut lf = df.lazy();
+        for _ in 0..100_000 {
+            lf = lf.head(10);
+        }
+        assert_same(&lf, Ok(df.head(10)));
+        // The first error is still the left (deepest, first run) one.
+        let mut left = df.lazy().filter(col("left"));
+        for _ in 0..100_000 {
+            left = left.head(10);
+        }
+        let joined = left.join_inner(&df.lazy().filter(col("right")), "x", "x");
+        assert_same(&joined, df.filter(col("left")));
+        // Dropping the plans frees every node.
+        drop((lf, left, joined));
+        // explain() of a 4_000-node chain: the indentation alone grows with
+        // the square of the depth, so the chain is shorter than above.
+        let mut lf = df.lazy();
+        for _ in 0..4_000 {
+            lf = lf.head(10);
+        }
+        let text = lf.explain();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4_001);
+        assert_eq!(lines[0], "HEAD 10");
+        assert_eq!(lines[1], "  HEAD 10");
+        assert_eq!(
+            lines[4_000],
+            format!("{}DATAFRAME [x] (3 rows)", "  ".repeat(4_000))
+        );
+        assert!(text.ends_with('\n'));
+    });
+}
+
+#[test]
+#[ignore = "M2: deep plans not fixed yet"]
+fn test_dropping_a_deep_plan() {
+    on_small_stack(|| {
+        let df = DataFrame::new(vec![Series::from("x", vec![1i32])]).unwrap();
+        let mut lf = df.lazy();
+        for _ in 0..1_000_000 {
+            lf = lf.head(1);
+        }
+        // A shared step is kept alive by its other owner.
+        let shared = lf.clone();
+        drop(lf);
+        drop(shared);
+    });
+}
