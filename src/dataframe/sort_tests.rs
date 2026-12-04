@@ -489,3 +489,151 @@ fn test_top_k_errors_match_sort_by_columns() {
         assert_eq!(format!("{got:?}"), expected);
     }
 }
+
+// ---- every sortable dtype, pinned before sort.rs is refactored ----
+
+// Sorts a frame holding `column` (named "c") and an `id` column in both
+// directions and checks, for each: the exact row order, that `sort_by`,
+// `sort_by_columns` and `top_k` all agree, and that `top_k(k)` is the head
+// of the full sort for every `k` (ties at every boundary included).
+fn check_sortable(column: Series, asc_ids: &[usize], desc_ids: &[usize]) -> Vec<String> {
+    let n = column.len();
+    let input: Vec<String> = (0..n).map(|i| column.value_at(i).unwrap()).collect();
+    let df = DataFrame::new(vec![column, id_column(n)]).unwrap();
+    for (ascending, want) in [(true, asc_ids), (false, desc_ids)] {
+        let sorted = df.sort_by("c", ascending).unwrap();
+        assert_eq!(ids(&sorted), want, "ascending = {ascending}");
+        assert_eq!(
+            sorted,
+            df.sort_by_columns(&[("c", ascending)]).unwrap(),
+            "ascending = {ascending}"
+        );
+        let values: Vec<String> = (0..n).map(|i| sorted.row(i).unwrap()[0].clone()).collect();
+        let expected: Vec<String> = want.iter().map(|&i| input[i].clone()).collect();
+        assert_eq!(values, expected, "ascending = {ascending}");
+        for k in 0..=n + 1 {
+            assert_eq!(
+                rows(&df.top_k(&[("c", ascending)], k).unwrap()),
+                head_of_full_sort(&df, &[("c", ascending)], k),
+                "ascending = {ascending}, k = {k}"
+            );
+        }
+    }
+    (0..n)
+        .map(|i| df.sort_by("c", true).unwrap().row(i).unwrap()[0].clone())
+        .collect()
+}
+
+// Row numbers of the integer-like pattern `[3, null, 1, 3, 2, 1, null]`:
+// nulls first, ties in row order.
+const INT_PATTERN: [Option<i64>; 7] = [Some(3), None, Some(1), Some(3), Some(2), Some(1), None];
+const INT_ASC: [usize; 7] = [1, 6, 2, 5, 4, 0, 3];
+const INT_DESC: [usize; 7] = [1, 6, 0, 3, 4, 2, 5];
+
+fn int_pattern<T>(convert: impl Fn(i64) -> T) -> Vec<Option<T>> {
+    INT_PATTERN.iter().map(|v| v.map(&convert)).collect()
+}
+
+#[test]
+fn test_sort_and_top_k_int32() {
+    let col = Series::from("c", int_pattern(|v| v as i32));
+    let asc = check_sortable(col, &INT_ASC, &INT_DESC);
+    assert_eq!(asc, ["null", "null", "1", "1", "2", "3", "3"]);
+}
+
+#[test]
+fn test_sort_and_top_k_int64() {
+    let col = Series::from("c", int_pattern(|v| v * 10_000_000_000));
+    let asc = check_sortable(col, &INT_ASC, &INT_DESC);
+    assert_eq!(asc[2], "10000000000");
+    assert_eq!(asc[6], "30000000000");
+}
+
+#[test]
+fn test_sort_and_top_k_float32_and_float64() {
+    // total_cmp: null first, -0.0 before 0.0, NaN after every number.
+    let f64s = vec![
+        Some(1.5f64),
+        Some(f64::NAN),
+        Some(-0.0),
+        Some(0.0),
+        None,
+        Some(-1.0),
+        Some(f64::NAN),
+        Some(0.0),
+    ];
+    let asc = [4, 5, 2, 3, 7, 0, 1, 6];
+    let desc = [4, 1, 6, 0, 3, 7, 2, 5];
+    let shown = check_sortable(Series::from("c", f64s.clone()), &asc, &desc);
+    assert_eq!(shown[1], "-1");
+    assert_eq!(shown[2], (-0.0f64).to_string());
+    assert_eq!(shown[3], 0.0f64.to_string());
+    assert_eq!(shown[7], f64::NAN.to_string());
+    let f32s: Vec<Option<f32>> = f64s.iter().map(|v| v.map(|x| x as f32)).collect();
+    check_sortable(Series::from("c", f32s), &asc, &desc);
+}
+
+#[test]
+fn test_sort_and_top_k_utf8() {
+    // Byte order: "" < "Zed" < "apple" < "fig" < "pear".
+    let col = Series::from(
+        "c",
+        vec![
+            Some("pear"),
+            Some("apple"),
+            None,
+            Some("fig"),
+            Some("apple"),
+            Some("Zed"),
+            Some("fig"),
+            Some(""),
+        ],
+    );
+    let asc = check_sortable(col, &[2, 7, 5, 1, 4, 3, 6, 0], &[2, 0, 3, 6, 1, 4, 5, 7]);
+    assert_eq!(asc[0], "null");
+    assert_eq!(asc[5], "fig");
+}
+
+#[test]
+fn test_sort_and_top_k_boolean() {
+    let col = Series::from(
+        "c",
+        vec![Some(true), None, Some(false), Some(true), Some(false), None],
+    );
+    let asc = check_sortable(col, &[1, 5, 2, 4, 0, 3], &[1, 5, 0, 3, 2, 4]);
+    assert_eq!(asc, ["null", "null", "false", "false", "true", "true"]);
+}
+
+#[test]
+fn test_sort_and_top_k_date32_and_date64() {
+    use arrow::array::{Date32Array, Date64Array};
+    use std::sync::Arc;
+    let date32 = Date32Array::from(int_pattern(|v| 19_000 + v as i32));
+    let asc = check_sortable(Series::new("c", Arc::new(date32)), &INT_ASC, &INT_DESC);
+    assert_eq!(asc[2], "2022-01-09");
+    let date64 = Date64Array::from(int_pattern(|v| 1_640_995_200_000 + v * 86_400_000));
+    let asc = check_sortable(Series::new("c", Arc::new(date64)), &INT_ASC, &INT_DESC);
+    assert_eq!(asc[2], "2022-01-02 00:00:00");
+}
+
+#[test]
+fn test_sort_and_top_k_timestamps_in_every_unit() {
+    use arrow::array::{
+        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+        TimestampSecondArray,
+    };
+    use std::sync::Arc;
+    let base = 1_700_000_000i64;
+    let sec = TimestampSecondArray::from(int_pattern(|v| base + v));
+    let ms = TimestampMillisecondArray::from(int_pattern(|v| base * 1_000 + v));
+    let us = TimestampMicrosecondArray::from(int_pattern(|v| base * 1_000_000 + v));
+    let ns = TimestampNanosecondArray::from(int_pattern(|v| base * 1_000_000_000 + v));
+    check_sortable(Series::new("c", Arc::new(sec)), &INT_ASC, &INT_DESC);
+    check_sortable(Series::new("c", Arc::new(ms)), &INT_ASC, &INT_DESC);
+    check_sortable(Series::new("c", Arc::new(us)), &INT_ASC, &INT_DESC);
+    check_sortable(Series::new("c", Arc::new(ns)), &INT_ASC, &INT_DESC);
+    // With a timezone: the instant decides, the zone does not.
+    let zoned =
+        TimestampMillisecondArray::from(int_pattern(|v| base * 1_000 + v)).with_timezone("UTC");
+    check_sortable(Series::new("c", Arc::new(zoned)), &INT_ASC, &INT_DESC);
+}
