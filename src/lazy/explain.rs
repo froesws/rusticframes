@@ -4,8 +4,9 @@
 //! exactly); options are printed only when they differ from the default.
 
 use super::plan::LogicalPlan;
-use crate::GroupByOptions;
+use crate::{GroupByOptions, SortOptions};
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// The plan as text, every line `'\n'`-terminated.
 pub(crate) fn explain(plan: &LogicalPlan) -> String {
@@ -56,7 +57,27 @@ fn line(plan: &LogicalPlan) -> String {
                 ])
             )
         }
+        LogicalPlan::Sort { by, options, .. } => {
+            format!("SORT BY [{}]{}", sort_keys(by), sort_options(*options))
+        }
+        LogicalPlan::Head { n, .. } => format!("HEAD {n}"),
     }
+}
+
+// `a ASC, b DESC`.
+fn sort_keys(by: &[(Arc<str>, bool)]) -> String {
+    by.iter()
+        .map(|(name, asc)| format!("{name} {}", if *asc { "ASC" } else { "DESC" }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn sort_options(options: SortOptions) -> String {
+    let default = SortOptions::default();
+    non_default(&[
+        ("nulls_last", options.nulls_last, default.nulls_last),
+        ("nan_is_null", options.nan_is_null, default.nan_is_null),
+    ])
 }
 
 // The options that differ from their default, as ` (name=value, ...)` in

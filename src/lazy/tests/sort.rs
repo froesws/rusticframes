@@ -34,7 +34,6 @@ fn every_sort_options() -> Vec<SortOptions> {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_sort_by_columns_matches_eager_for_every_option() {
     for by in BYS {
         assert!(fixture().sort_by_columns(by).is_ok(), "{by:?}");
@@ -52,7 +51,6 @@ fn test_sort_by_columns_matches_eager_for_every_option() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_single_column_sorts_match_eager() {
     for c in COLUMNS {
         check(|df| df.lazy().sort_by_asc(c), |df| df.sort_by_asc(c));
@@ -77,7 +75,6 @@ fn test_single_column_sorts_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_sort_is_stable_like_eager() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![2i32, 1, 2, 1, 2, 1]),
@@ -96,7 +93,6 @@ fn test_sort_is_stable_like_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_head_matches_eager() {
     for n in [0, 1, 3, 7, 8, 9, 100] {
         check(|df| df.lazy().head(n), |df| Ok(df.head(n)));
@@ -110,7 +106,6 @@ fn test_head_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_sort_then_head_is_top_k() {
     // What M3 will rewrite into a TopK node: the same rows in the same order.
     for by in BYS {
@@ -126,7 +121,6 @@ fn test_sort_then_head_is_top_k() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_errors_match_eager() {
     type Lazy = fn(&DataFrame) -> crate::LazyFrame;
     type Eager = fn(&DataFrame) -> Result<DataFrame, RusticFramesError>;
@@ -160,7 +154,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy sort and head not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3]),

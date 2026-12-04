@@ -263,35 +263,100 @@ impl LazyFrame {
     }
 
     /// Sorts by one column, as [`DataFrame::sort_by`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("v", vec![3i32, 1, 2])]).unwrap();
+    /// let lf = df.lazy().sort_by("v", false);
+    /// assert_eq!(lf.explain(), "SORT BY [v DESC]\n  DATAFRAME [v] (3 rows)\n");
+    /// assert_eq!(lf.collect().unwrap(), df.sort_by("v", false).unwrap());
+    /// ```
     pub fn sort_by(&self, column: &str, ascending: bool) -> LazyFrame {
-        todo!("M2: LazyFrame::sort_by {column:?} {ascending:?}")
+        self.sort_by_columns(&[(column, ascending)])
     }
 
     /// Sorts by one column, smallest first, as [`DataFrame::sort_by_asc`].
     pub fn sort_by_asc(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyFrame::sort_by_asc {column:?}")
+        self.sort_by(column, true)
     }
 
     /// Sorts by one column, largest first, as [`DataFrame::sort_by_desc`].
     pub fn sort_by_desc(&self, column: &str) -> LazyFrame {
-        todo!("M2: LazyFrame::sort_by_desc {column:?}")
+        self.sort_by(column, false)
     }
 
     /// Sorts by several columns, each `(name, ascending)`, as
     /// [`DataFrame::sort_by_columns`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("a", vec![1i32, 2, 1]),
+    ///     Series::from("b", vec!["x", "y", "z"]),
+    /// ])
+    /// .unwrap();
+    /// let by = [("a", true), ("b", false)];
+    /// let lf = df.lazy().sort_by_columns(&by);
+    /// assert_eq!(lf.explain(), "SORT BY [a ASC, b DESC]\n  DATAFRAME [a, b] (3 rows)\n");
+    /// assert_eq!(lf.collect().unwrap(), df.sort_by_columns(&by).unwrap());
+    /// ```
     pub fn sort_by_columns(&self, by: &[(&str, bool)]) -> LazyFrame {
-        todo!("M2: LazyFrame::sort_by_columns {by:?}")
+        self.sort_by_columns_with(by, SortOptions::default())
     }
 
     /// Sorts by several columns with [`SortOptions`], as
-    /// [`DataFrame::sort_by_columns_with`].
+    /// [`DataFrame::sort_by_columns_with`]. Options other than the default
+    /// show in [`explain`](LazyFrame::explain).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, SortOptions};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![Some(2.0), None, Some(f64::NAN)])]).unwrap();
+    /// let arrow = SortOptions::new().nulls_last(false).nan_is_null(false);
+    /// let lf = df.lazy().sort_by_columns_with(&[("x", true)], arrow);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "SORT BY [x ASC] (nulls_last=false, nan_is_null=false)\n  DATAFRAME [x] (3 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.sort_by_columns_with(&[("x", true)], arrow).unwrap());
+    /// ```
     pub fn sort_by_columns_with(&self, by: &[(&str, bool)], options: SortOptions) -> LazyFrame {
-        todo!("M2: LazyFrame::sort_by_columns_with {by:?} {options:?}")
+        LazyFrame::new(LogicalPlan::Sort {
+            input: Arc::clone(&self.plan),
+            by: owned_pairs(by),
+            options,
+        })
     }
 
-    /// The first `n` rows, as [`DataFrame::head`].
+    /// The first `n` rows (all of them when `n` is at least the row count),
+    /// as [`DataFrame::head`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("v", vec![3i32, 1, 2])]).unwrap();
+    /// let lf = df.lazy().sort_by_asc("v").head(2);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "HEAD 2\n  SORT BY [v ASC]\n    DATAFRAME [v] (3 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.sort_by_asc("v").unwrap().head(2));
+    /// ```
     pub fn head(&self, n: usize) -> LazyFrame {
-        todo!("M2: LazyFrame::head {n}")
+        LazyFrame::new(LogicalPlan::Head {
+            input: Arc::clone(&self.plan),
+            n,
+        })
     }
 
     /// The names and dtypes of the result, in order, without running the
@@ -356,6 +421,13 @@ impl LazyFrame {
     pub fn explain(&self) -> String {
         explain::explain(&self.plan)
     }
+}
+
+// `(column, ascending)` pairs as a plan node stores them.
+fn owned_pairs(by: &[(&str, bool)]) -> Vec<(Arc<str>, bool)> {
+    by.iter()
+        .map(|&(name, asc)| (Arc::from(name), asc))
+        .collect()
 }
 
 /// The groups of a [`LazyFrame`], from [`LazyFrame::group_by`] and its

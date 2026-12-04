@@ -71,6 +71,10 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
             aggs,
             ..
         } => inputs[0].group_by_with(&strs(keys), *options)?.agg(aggs),
+        LogicalPlan::Sort { by, options, .. } => {
+            inputs[0].sort_by_columns_with(&pairs(by), *options)
+        }
+        LogicalPlan::Head { n, .. } => Ok(inputs[0].head(*n)),
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }
@@ -80,4 +84,9 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
 // Column names as the eager methods take them.
 fn strs(names: &[Arc<str>]) -> Vec<&str> {
     names.iter().map(AsRef::as_ref).collect()
+}
+
+// `(column, ascending)` pairs as the eager sort methods take them.
+fn pairs(by: &[(Arc<str>, bool)]) -> Vec<(&str, bool)> {
+    by.iter().map(|(name, asc)| (name.as_ref(), *asc)).collect()
 }
