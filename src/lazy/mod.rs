@@ -109,6 +109,25 @@ impl DataFrame {
     }
 }
 
+/// A lazy query over the Parquet file at `path`, as [`read_parquet`]
+/// would read it when the query is collected.
+///
+/// The file's footer is read now, so the plan can be checked against its
+/// schema without reading data; the rows are read by each
+/// [`collect`](LazyFrame::collect).
+///
+/// # Errors
+///
+/// [`read_parquet`]'s errors for a file that cannot be opened, is empty or
+/// is not Parquet. [`collect`](LazyFrame::collect) gives
+/// [`RusticFramesError::SchemaMismatch`] if the file's schema has changed
+/// since.
+///
+/// [`read_parquet`]: crate::read_parquet
+pub fn scan_parquet(path: &str) -> Result<LazyFrame, RusticFramesError> {
+    todo!("M2: scan_parquet {path:?}")
+}
+
 impl From<DataFrame> for LazyFrame {
     fn from(df: DataFrame) -> LazyFrame {
         LazyFrame::new(LogicalPlan::DataFrameScan { df })
