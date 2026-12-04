@@ -63,6 +63,8 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
 fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, RusticFramesError> {
     match node {
         LogicalPlan::Filter { predicate, .. } => inputs[0].filter(predicate.clone()),
+        LogicalPlan::Select { exprs, .. } => inputs[0].select_exprs(exprs.iter().cloned()),
+        LogicalPlan::WithColumns { exprs, .. } => inputs[0].with_columns(exprs.iter().cloned()),
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")
         }

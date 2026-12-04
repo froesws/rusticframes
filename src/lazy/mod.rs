@@ -140,20 +140,56 @@ impl LazyFrame {
 
     /// A frame of exactly the evaluated expressions, in order, as
     /// [`DataFrame::select_exprs`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("price", vec![100.0, 200.0]),
+    ///     Series::from("disc", vec![0.1, 0.25]),
+    /// ])
+    /// .unwrap();
+    /// let revenue = (col("price") * (lit(1.0) - col("disc"))).alias("revenue");
+    /// let lf = df.lazy().select_exprs([revenue.clone()]);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "SELECT [price * (1.0 - disc) AS revenue]\n  DATAFRAME [price, disc] (2 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.select_exprs([revenue]).unwrap());
+    /// ```
     pub fn select_exprs<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
-        todo!(
-            "M2: LazyFrame::select_exprs {:?}",
-            exprs.into_iter().collect::<Vec<_>>()
-        )
+        LazyFrame::new(LogicalPlan::Select {
+            input: Arc::clone(&self.plan),
+            exprs: exprs.into_iter().collect(),
+        })
     }
 
     /// Adds or replaces columns with the evaluated expressions, as
-    /// [`DataFrame::with_columns`].
+    /// [`DataFrame::with_columns`]: every expression sees the input's
+    /// columns, and a result named like an existing column replaces it in
+    /// place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("a", vec![1i32, 2])]).unwrap();
+    /// let exprs = [(col("a") * lit(2)).alias("a"), (col("a") + lit(1)).alias("c")];
+    /// let lf = df.lazy().with_columns(exprs.clone());
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "WITH_COLUMNS [a * 2 AS a, a + 1 AS c]\n  DATAFRAME [a] (2 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.with_columns(exprs).unwrap());
+    /// ```
     pub fn with_columns<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
-        todo!(
-            "M2: LazyFrame::with_columns {:?}",
-            exprs.into_iter().collect::<Vec<_>>()
-        )
+        LazyFrame::new(LogicalPlan::WithColumns {
+            input: Arc::clone(&self.plan),
+            exprs: exprs.into_iter().collect(),
+        })
     }
 
     /// The names and dtypes of the result, in order, without running the

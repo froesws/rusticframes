@@ -36,5 +36,16 @@ fn line(plan: &LogicalPlan) -> String {
             )
         }
         LogicalPlan::Filter { predicate, .. } => format!("FILTER {predicate}"),
+        LogicalPlan::Select { exprs, .. } => format!("SELECT [{}]", list(exprs)),
+        LogicalPlan::WithColumns { exprs, .. } => format!("WITH_COLUMNS [{}]", list(exprs)),
     }
+}
+
+// The items' `Display`, separated by ", ".
+fn list<T: std::fmt::Display>(items: &[T]) -> String {
+    items
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

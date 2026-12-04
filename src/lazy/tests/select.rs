@@ -58,7 +58,6 @@ fn bad_lists() -> Vec<Vec<Expr>> {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_select_exprs_matches_eager() {
     for exprs in lists() {
         assert!(fixture().select_exprs(exprs.clone()).is_ok(), "{exprs:?}");
@@ -75,7 +74,6 @@ fn test_select_exprs_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_with_columns_matches_eager() {
     for exprs in lists() {
         assert!(fixture().with_columns(exprs.clone()).is_ok(), "{exprs:?}");
@@ -95,7 +93,6 @@ fn test_with_columns_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_errors_match_eager() {
     for exprs in bad_lists() {
         assert!(fixture().select_exprs(exprs.clone()).is_err(), "{exprs:?}");
@@ -124,7 +121,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_empty_lists() {
     // An empty selection is the (0, 0) frame, whatever the input.
     let out = fixture().lazy().select_exprs([]).collect().unwrap();
@@ -144,7 +140,6 @@ fn test_empty_lists() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_chains_match_the_eager_chain() {
     check(
         |df| {
@@ -176,7 +171,6 @@ fn test_chains_match_the_eager_chain() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_values_that_depend_on_data_fail_at_collect_like_eager() {
     let df = DataFrame::new(vec![Series::from("x", vec![1i32, i32::MAX])]).unwrap();
     let overflow = [(col("x") + lit(1)).alias("y")];
@@ -198,7 +192,6 @@ fn test_values_that_depend_on_data_fail_at_collect_like_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy select_exprs and with_columns not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3]),

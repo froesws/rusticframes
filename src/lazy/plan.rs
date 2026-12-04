@@ -20,6 +20,16 @@ pub(crate) enum LogicalPlan {
         input: Arc<LogicalPlan>,
         predicate: Expr,
     },
+    /// [`DataFrame::select_exprs`].
+    Select {
+        input: Arc<LogicalPlan>,
+        exprs: Vec<Expr>,
+    },
+    /// [`DataFrame::with_columns`].
+    WithColumns {
+        input: Arc<LogicalPlan>,
+        exprs: Vec<Expr>,
+    },
 }
 
 impl LogicalPlan {
@@ -28,7 +38,9 @@ impl LogicalPlan {
     pub(crate) fn inputs(&self) -> Vec<&Arc<LogicalPlan>> {
         match self {
             LogicalPlan::DataFrameScan { .. } => Vec::new(),
-            LogicalPlan::Filter { input, .. } => vec![input],
+            LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Select { input, .. }
+            | LogicalPlan::WithColumns { input, .. } => vec![input],
         }
     }
 }
