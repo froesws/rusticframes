@@ -120,6 +120,52 @@ fn test_file_rewritten_with_another_schema_is_a_schema_mismatch() {
     }
 }
 
+// A one-row frame with a list column `name` whose child field is named
+// `child`.
+fn list_frame(name: &str, child: &str) -> DataFrame {
+    use arrow::array::{Int32Array, ListArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::Field;
+    use std::sync::Arc;
+    let list = ListArray::new(
+        Arc::new(Field::new(child, arrow::datatypes::DataType::Int32, true)),
+        OffsetBuffer::from_lengths([1]),
+        Arc::new(Int32Array::from(vec![7])),
+        None,
+    );
+    DataFrame::new(vec![Series::new(name, Arc::new(list))]).unwrap()
+}
+
+#[test]
+#[ignore = "M2: changed Parquet schemas with the same text not fixed yet"]
+fn test_schema_change_with_the_same_text_is_a_schema_mismatch() {
+    // `DataType`'s `Display` does not escape a list's child field name, so
+    // two different schemas can print alike as "name: dtype": the change
+    // must be found on the names and dtypes themselves, not their text.
+    let before = list_frame("c", "R: List(Int32, field: 'Q");
+    let after = list_frame("c: List(Int32, field: 'R", "Q");
+    let text = |df: &DataFrame| {
+        let c = &df.columns()[0];
+        format!("{}: {}", c.name(), c.dtype())
+    };
+    assert_eq!(text(&before), text(&after));
+    let file = file_of(&before, "scan_same_text");
+    let lf = scan_parquet(path(&file)).unwrap();
+    assert_same(&lf, read_parquet(path(&file)));
+    write_parquet(&after, path(&file)).unwrap();
+    // The file really reads back with the other schema.
+    assert_eq!(
+        read_parquet(path(&file)).unwrap().column_names(),
+        after.column_names()
+    );
+    assert_eq!(text(&read_parquet(path(&file)).unwrap()), text(&before));
+    let err = lf.collect().unwrap_err();
+    assert!(
+        matches!(err, RusticFramesError::SchemaMismatch(_)),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn test_missing_and_empty_files_fail_at_scan_like_read_parquet() {
     let missing = "/nonexistent/rusticframes_scan_missing.parquet";
