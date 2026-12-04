@@ -10,13 +10,14 @@ mod concat;
 mod core;
 mod group_by;
 mod join;
+mod optimize;
 mod random_plans;
 mod scan_parquet;
 mod select;
 mod sort;
 mod top_k;
 
-use super::LazyFrame;
+use super::{LazyFrame, OptimizeOptions};
 use crate::test_util::assert_bit_identical;
 use crate::{DataFrame, RusticFramesError, Series};
 use std::sync::Arc;
@@ -180,4 +181,123 @@ pub(super) fn check(
     for df in inputs() {
         assert_same(&lazy(&df), eager(&df));
     }
+}
+
+/// The optimizer settings every optimized plan is compared under: the
+/// default (every rule), then each rule alone.
+pub(super) fn optimize_options() -> Vec<OptimizeOptions> {
+    let none = OptimizeOptions::none();
+    vec![
+        OptimizeOptions::default(),
+        none.predicate_pushdown(true),
+        none.filter_merge(true),
+        none.top_k(true),
+        none.projection_pushdown(true),
+    ]
+}
+
+/// The plan `lf` runs under `options`, as a `LazyFrame`.
+pub(super) fn optimized(lf: &LazyFrame, options: OptimizeOptions) -> LazyFrame {
+    LazyFrame {
+        plan: super::optimize::optimize(&lf.plan, options),
+    }
+}
+
+/// Asserts that `lf` as built ([`OptimizeOptions::none`]) gives `eager`
+/// as [`assert_same`] does, and that `collect()` and every one of
+/// [`optimize_options`] give exactly the same frame or error (by `Debug`,
+/// even for value errors such as an overflow). For a valid plan, also that
+/// every optimized plan has the plan's schema, that `explain_optimized_with`
+/// prints it, and that optimizing it again changes nothing.
+#[track_caller]
+pub(super) fn check_optimized(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
+    let as_built = lf.collect_with(OptimizeOptions::none());
+    match (&as_built, eager) {
+        (Ok(lazy), Ok(eager)) => {
+            assert_bit_identical(lazy, &eager);
+            assert_schema_matches(lf, lazy);
+        }
+        (Err(lazy), Err(eager)) => assert_eq!(format!("{lazy:?}"), format!("{eager:?}")),
+        (lazy, eager) => panic!(
+            "as built {lazy:?}\neager {eager:?}\nplan:\n{}",
+            lf.explain()
+        ),
+    }
+    let runs = std::iter::once((None, lf.collect())).chain(
+        optimize_options()
+            .into_iter()
+            .map(|o| (Some(o), lf.collect_with(o))),
+    );
+    for (options, result) in runs {
+        let plan = || {
+            let o = options.unwrap_or_default();
+            lf.explain_optimized_with(o)
+                .unwrap_or_else(|e| format!("explain_optimized_with failed: {e:?}\n"))
+        };
+        match (&result, &as_built) {
+            (Ok(got), Ok(want)) => {
+                let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    assert_bit_identical(got, want)
+                }));
+                assert!(
+                    same.is_ok(),
+                    "{options:?} changed the result (see above)\nplan:\n{}optimized:\n{}",
+                    lf.explain(),
+                    plan()
+                );
+            }
+            (Err(got), Err(want)) => assert_eq!(
+                format!("{got:?}"),
+                format!("{want:?}"),
+                "{options:?} changed the error\nplan:\n{}optimized:\n{}",
+                lf.explain(),
+                plan()
+            ),
+            (got, want) => panic!(
+                "{options:?} gives {got:?}, as built {want:?}\nplan:\n{}optimized:\n{}",
+                lf.explain(),
+                plan()
+            ),
+        }
+    }
+    let Ok(schema) = lf.schema() else { return };
+    assert_eq!(
+        lf.explain_optimized().unwrap(),
+        lf.explain_optimized_with(OptimizeOptions::default())
+            .unwrap()
+    );
+    for o in optimize_options() {
+        let once = optimized(lf, o);
+        assert_eq!(once.schema().unwrap(), schema, "{o:?} changed the schema");
+        assert_eq!(lf.explain_optimized_with(o).unwrap(), once.explain());
+        assert_eq!(
+            once.explain_optimized_with(o).unwrap(),
+            once.explain(),
+            "{o:?} is not idempotent"
+        );
+    }
+}
+
+/// [`check_optimized`] for the plan `lazy` builds over each of [`inputs`],
+/// against the eager chain `eager` over the same frame.
+#[track_caller]
+pub(super) fn check_all_optimized(
+    lazy: impl Fn(&DataFrame) -> LazyFrame,
+    eager: impl Fn(&DataFrame) -> Result<DataFrame, RusticFramesError>,
+) {
+    for df in inputs() {
+        check_optimized(&lazy(&df), eager(&df));
+    }
+}
+
+/// Runs `f` on a thread with a 256 KiB stack, far less than any recursion
+/// over the deep plans the tests build needs, so a walk that recurses once
+/// per node fails whatever the platform's default stack size.
+pub(super) fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }

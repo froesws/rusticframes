@@ -1,6 +1,6 @@
 //! `LazyFrame` core: sources, `filter`, `schema`, `collect`, `explain`.
 
-use super::{assert_same, assert_schema_matches, check, fixture, inputs};
+use super::{assert_same, assert_schema_matches, check, fixture, inputs, on_small_stack};
 use crate::lazy::LazyFrame;
 use crate::test_util::assert_bit_identical;
 use crate::{DataFrame, Expr, RusticFramesError, Series, col, lit, lit_date};
@@ -227,18 +227,6 @@ fn test_lazy_frame_is_send_sync_clone_and_reusable() {
     // Collected on another thread.
     let handle = std::thread::spawn(move || copy.collect().unwrap());
     assert_bit_identical(&handle.join().unwrap(), &first);
-}
-
-// Runs `f` on a thread with a 256 KiB stack, far less than any recursion
-// over the plans below needs, so a walk that recurses once per node fails
-// here whatever the platform's default stack size.
-fn on_small_stack(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(f)
-        .unwrap()
-        .join()
-        .unwrap();
 }
 
 #[test]

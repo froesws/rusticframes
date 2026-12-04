@@ -67,6 +67,7 @@
 
 mod execute;
 mod explain;
+mod optimize;
 mod plan;
 
 #[cfg(test)]
@@ -78,6 +79,7 @@ use crate::{
     SortOptions,
 };
 use arrow::datatypes::SchemaRef;
+pub use optimize::OptimizeOptions;
 use plan::LogicalPlan;
 use std::sync::Arc;
 
@@ -716,6 +718,46 @@ impl LazyFrame {
     /// ```
     pub fn explain(&self) -> String {
         explain::explain(&self.plan)
+    }
+
+    /// Runs the query with only the rewrites `options` turns on. The
+    /// result and the errors are [`collect`](LazyFrame::collect)'s for
+    /// every `options`; [`OptimizeOptions::none`] runs the plan as built.
+    ///
+    /// # Errors
+    ///
+    /// [`collect`](LazyFrame::collect)'s.
+    pub fn collect_with(&self, options: OptimizeOptions) -> Result<DataFrame, RusticFramesError> {
+        todo!(
+            "M3: LazyFrame::collect_with {options:?}\n{}",
+            self.explain()
+        )
+    }
+
+    /// The plan [`collect`](LazyFrame::collect) runs, after the default
+    /// rewrites, in [`explain`](LazyFrame::explain)'s format. Reads no data.
+    ///
+    /// # Errors
+    ///
+    /// [`schema`](LazyFrame::schema)'s, for a plan with a mistake in it.
+    pub fn explain_optimized(&self) -> Result<String, RusticFramesError> {
+        todo!("M3: LazyFrame::explain_optimized\n{}", self.explain())
+    }
+
+    /// The plan [`collect_with`](LazyFrame::collect_with) runs with
+    /// `options`, in [`explain`](LazyFrame::explain)'s format.
+    ///
+    /// # Errors
+    ///
+    /// [`schema`](LazyFrame::schema)'s, for a plan with a mistake in it.
+    pub fn explain_optimized_with(
+        &self,
+        options: OptimizeOptions,
+    ) -> Result<String, RusticFramesError> {
+        todo!(
+            "M3: LazyFrame::explain_optimized_with {options:?}\n{}",
+            self.explain()
+        )
     }
 }
 
