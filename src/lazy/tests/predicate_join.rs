@@ -369,3 +369,61 @@ fn test_an_outer_join_on_mixed_key_dtypes_may_fail() {
         );
     }
 }
+
+// An inner join hands its predicates on in one of two ways, by weight:
+// it moves the right side's predicates out when they read no more columns
+// than the left side's and the constant ones (which go left), and the
+// left side's otherwise. Either way each side gets its predicates in
+// their order, the constant ones go left, and mixed ones stay above.
+#[test]
+fn test_both_ways_of_splitting_at_an_inner_join() {
+    let (l1, l2, l3) = (
+        col("a").is_not_null(),
+        col("v").neq(lit("s")),
+        col("k").gt(lit(1)),
+    );
+    let (r1, r2, r3) = (
+        col("w").gt_eq(lit(0.0)),
+        col("v_right").neq(lit("y")),
+        col("w").is_not_null(),
+    );
+    let (constant, both) = (lit(true), col("a").lt(col("w")));
+    let cases = [
+        // Right side heavier (4 column reads, `both` included, against 2
+        // and 1 constant): the left side's predicates are moved out.
+        (
+            vec![
+                r1.clone(),
+                l1.clone(),
+                constant.clone(),
+                r2.clone(),
+                both.clone(),
+                r3.clone(),
+            ],
+            format!(
+                "FILTER a < w\n  JOIN INNER ON [k = k]\n    FILTER true\n      FILTER a is not null\n        \
+                 {LEFT}\n    FILTER w is not null\n      FILTER v != 'y'\n        FILTER w >= 0.0\n          \
+                 {RIGHT}\n"
+            ),
+        ),
+        // Left side heavier (4 reads and 1 constant against 2): the right
+        // side's predicates are moved out.
+        (
+            vec![l1, r1, constant, l2, both, l3],
+            format!(
+                "FILTER a < w\n  JOIN INNER ON [k = k]\n    FILTER k > 1\n      FILTER v != 's'\n        \
+                 FILTER true\n          FILTER a is not null\n            {LEFT}\n    \
+                 FILTER w >= 0.0\n      {RIGHT}\n"
+            ),
+        ),
+    ];
+    for (predicates, expected) in cases {
+        let mut lf = lazy_join(How::Inner, JoinOptions::new());
+        let mut eager = eager_join(How::Inner, JoinOptions::new());
+        for p in predicates {
+            lf = lf.filter(p.clone());
+            eager = eager.and_then(|d| d.filter(p));
+        }
+        assert_pushed(&lf, eager, &expected);
+    }
+}
