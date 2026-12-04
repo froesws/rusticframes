@@ -1,0 +1,382 @@
+//! Multi-column sorting. Conventions are those of `sort_by`: nulls first in
+//! both directions, floats by `total_cmp` (so `-0.0` before `0.0`, NaN after
+//! every number), and ties keep row order. Every frame carries a trailing
+//! `id` column holding the original row number, so tests can read back the
+//! resulting order.
+
+use crate::{DataFrame, RusticFramesError, Series};
+use std::cmp::Ordering;
+
+fn id_column(n: usize) -> Series {
+    Series::from("id", (0..n as i32).collect::<Vec<_>>())
+}
+
+// The `id` values of a frame, in its current row order.
+fn ids(df: &DataFrame) -> Vec<usize> {
+    let pos = df
+        .columns()
+        .iter()
+        .position(|c| c.name() == "id")
+        .expect("id column");
+    (0..df.shape().0)
+        .map(|i| df.row(i).unwrap()[pos].parse().unwrap())
+        .collect()
+}
+
+fn rows(df: &DataFrame) -> Vec<Vec<String>> {
+    (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_two_columns_mixed_directions() {
+    let df = DataFrame::new(vec![
+        Series::from("g", vec!["b", "a", "b", "a", "b"]),
+        Series::from("v", vec![1i32, 2, 3, 1, 1]),
+        id_column(5),
+    ])
+    .unwrap();
+    let sorted = df.sort_by_columns(&[("g", true), ("v", false)]).unwrap();
+    // a: v=2 (1), v=1 (3); b: v=3 (2), then the v=1 tie in row order (0, 4).
+    assert_eq!(ids(&sorted), vec![1, 3, 2, 0, 4]);
+    let sorted = df.sort_by_columns(&[("g", false), ("v", true)]).unwrap();
+    assert_eq!(ids(&sorted), vec![0, 4, 2, 3, 1]);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_nulls_in_each_column_sort_first_in_both_directions() {
+    let df = DataFrame::new(vec![
+        Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
+        Series::from("v", vec![Some(1i32), Some(5), None, Some(2), Some(0)]),
+        id_column(5),
+    ])
+    .unwrap();
+    let asc = df.sort_by_columns(&[("g", true), ("v", true)]).unwrap();
+    // Null g first (v 2 then 5), then "a" (null v first), then "b".
+    assert_eq!(ids(&asc), vec![3, 1, 2, 4, 0]);
+    let desc_v = df.sort_by_columns(&[("g", true), ("v", false)]).unwrap();
+    assert_eq!(ids(&desc_v), vec![1, 3, 2, 4, 0]);
+    // Descending g keeps null g first, then "b", then "a".
+    let desc_g = df.sort_by_columns(&[("g", false), ("v", true)]).unwrap();
+    assert_eq!(ids(&desc_g), vec![3, 1, 0, 2, 4]);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_nan_and_signed_zero_follow_total_cmp() {
+    let df = DataFrame::new(vec![
+        Series::from(
+            "x",
+            vec![1.0f64, f64::NAN, 1.0, f64::NAN, f64::NEG_INFINITY],
+        ),
+        Series::from("y", vec![2i32, 1, 1, 0, 5]),
+        id_column(5),
+    ])
+    .unwrap();
+    let asc = df.sort_by_columns(&[("x", true), ("y", true)]).unwrap();
+    assert_eq!(ids(&asc), vec![4, 2, 0, 3, 1]);
+    let desc = df.sort_by_columns(&[("x", false), ("y", true)]).unwrap();
+    assert_eq!(ids(&desc), vec![3, 1, 2, 0, 4]);
+
+    let zeros = DataFrame::new(vec![
+        Series::from("x", vec![0.0f64, -0.0, 0.0, -0.0]),
+        id_column(4),
+    ])
+    .unwrap();
+    let asc = zeros.sort_by_columns(&[("x", true)]).unwrap();
+    assert_eq!(ids(&asc), vec![1, 3, 0, 2]);
+    let desc = zeros.sort_by_columns(&[("x", false)]).unwrap();
+    assert_eq!(ids(&desc), vec![0, 2, 1, 3]);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_ties_keep_row_order() {
+    let n = 100;
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![7i32; n]),
+        Series::from("b", vec!["k"; n]),
+        id_column(n),
+    ])
+    .unwrap();
+    for dirs in [(true, true), (true, false), (false, true), (false, false)] {
+        let sorted = df.sort_by_columns(&[("a", dirs.0), ("b", dirs.1)]).unwrap();
+        assert_eq!(ids(&sorted), (0..n).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_three_columns() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 1, 1, 1]),
+        Series::from("b", vec!["x", "x", "y", "x"]),
+        Series::from("c", vec![3i32, 1, 1, 1]),
+        id_column(4),
+    ])
+    .unwrap();
+    let sorted = df
+        .sort_by_columns(&[("a", true), ("b", false), ("c", true)])
+        .unwrap();
+    assert_eq!(ids(&sorted), vec![2, 1, 3, 0]);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_empty_frame_keeps_schema() {
+    let df = DataFrame::new(vec![
+        Series::from("a", Vec::<i32>::new()),
+        Series::from("b", Vec::<&str>::new()),
+    ])
+    .unwrap();
+    let sorted = df.sort_by_columns(&[("a", true), ("b", false)]).unwrap();
+    assert_eq!(sorted.shape(), (0, 2));
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_all_columns_are_reordered_together() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![2i32, 1, 2, 1]),
+        Series::from("s", vec!["p", "q", "r", "t"]),
+        id_column(4),
+    ])
+    .unwrap();
+    let sorted = df.sort_by_columns(&[("k", true)]).unwrap();
+    assert_eq!(
+        rows(&sorted),
+        vec![
+            vec!["1", "q", "1"],
+            vec!["1", "t", "3"],
+            vec!["2", "p", "0"],
+            vec!["2", "r", "2"],
+        ]
+    );
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_errors() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 2]),
+        Series::from("u", vec![1u32, 2]),
+    ])
+    .unwrap();
+    assert!(matches!(
+        df.sort_by_columns(&[]),
+        Err(RusticFramesError::OperationNotSupported(_))
+    ));
+    assert!(matches!(
+        df.sort_by_columns(&[("a", true), ("nope", true)]),
+        Err(RusticFramesError::ColumnNotFound(_))
+    ));
+    // Unsupported dtypes fail exactly like sort_by, in any key position.
+    let expected = format!("{:?}", df.sort_by("u", true).unwrap_err());
+    let single = df.sort_by_columns(&[("u", true)]).unwrap_err();
+    let second = df.sort_by_columns(&[("a", true), ("u", true)]).unwrap_err();
+    assert_eq!(format!("{single:?}"), expected);
+    assert_eq!(format!("{second:?}"), expected);
+}
+
+// Deterministic pseudo-random numbers (no dependency needed).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+}
+
+fn gen_ints(rng: &mut Lcg, n: usize, domain: u64) -> Vec<Option<i32>> {
+    (0..n)
+        .map(|_| {
+            let r = rng.next();
+            (!r.is_multiple_of(7)).then(|| ((r >> 4) % domain) as i32 - (domain / 2) as i32)
+        })
+        .collect()
+}
+
+fn gen_floats(rng: &mut Lcg, n: usize) -> Vec<Option<f64>> {
+    let pool = [
+        f64::NAN,
+        -f64::NAN,
+        -0.0,
+        0.0,
+        1.5,
+        -2.5,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        3.0,
+    ];
+    (0..n)
+        .map(|_| {
+            let r = rng.next();
+            (!r.is_multiple_of(6)).then(|| pool[((r >> 4) % pool.len() as u64) as usize])
+        })
+        .collect()
+}
+
+fn gen_strings(rng: &mut Lcg, n: usize) -> Vec<Option<&'static str>> {
+    let pool = ["", "a", "ab", "b", "B", "zz"];
+    (0..n)
+        .map(|_| {
+            let r = rng.next();
+            (!r.is_multiple_of(5)).then(|| pool[((r >> 4) % pool.len() as u64) as usize])
+        })
+        .collect()
+}
+
+fn gen_bools(rng: &mut Lcg, n: usize) -> Vec<Option<bool>> {
+    (0..n)
+        .map(|_| {
+            let r = rng.next();
+            (!r.is_multiple_of(4)).then_some((r >> 4) & 1 == 0)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_sort_by_equals_single_column_sort_by_columns() {
+    let n = 300;
+    let mut rng = Lcg(42);
+    let ints = gen_ints(&mut rng, n, 12);
+    let cols = vec![
+        Series::from("i32", ints.clone()),
+        Series::from(
+            "i64",
+            ints.iter().map(|v| v.map(i64::from)).collect::<Vec<_>>(),
+        ),
+        Series::from("f64", gen_floats(&mut rng, n)),
+        Series::from(
+            "f32",
+            gen_floats(&mut rng, n)
+                .into_iter()
+                .map(|v| v.map(|x| x as f32))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("s", gen_strings(&mut rng, n)),
+        Series::from("b", gen_bools(&mut rng, n)),
+        id_column(n),
+    ];
+    let df = DataFrame::new(cols).unwrap();
+    for name in ["i32", "i64", "f64", "f32", "s", "b"] {
+        for asc in [true, false] {
+            let a = df.sort_by(name, asc).unwrap();
+            let b = df.sort_by_columns(&[(name, asc)]).unwrap();
+            assert_eq!(rows(&a), rows(&b), "{name} ascending={asc}");
+        }
+    }
+}
+
+// Reference implementation: stable sort of the row numbers with the
+// sort_by conventions, written independently of the library.
+fn naive_order(n: usize, keys: &[(Vec<Option<f64>>, bool)]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.sort_by(|&a, &b| {
+        for (col, asc) in keys {
+            let o = match (col[a], col[b]) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(x), Some(y)) if *asc => x.total_cmp(&y),
+                (Some(x), Some(y)) => y.total_cmp(&x),
+            };
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    });
+    idx
+}
+
+fn check_against_naive(n_cols: usize, domain: u64) {
+    let n = 200;
+    let mut rng = Lcg(7 + n_cols as u64);
+    let data: Vec<Vec<Option<i32>>> = (0..n_cols).map(|_| gen_ints(&mut rng, n, domain)).collect();
+    let mut cols: Vec<Series> = data
+        .iter()
+        .enumerate()
+        .map(|(i, d)| Series::from(&format!("c{i}"), d.clone()))
+        .collect();
+    cols.push(id_column(n));
+    let df = DataFrame::new(cols).unwrap();
+    for pattern in 0..4u32 {
+        let dirs: Vec<bool> = (0..n_cols).map(|i| (pattern >> (i % 2)) & 1 == 0).collect();
+        let names: Vec<String> = (0..n_cols).map(|i| format!("c{i}")).collect();
+        let by: Vec<(&str, bool)> = names
+            .iter()
+            .zip(&dirs)
+            .map(|(n, d)| (n.as_str(), *d))
+            .collect();
+        let keys: Vec<(Vec<Option<f64>>, bool)> = data
+            .iter()
+            .zip(&dirs)
+            .map(|(d, asc)| (d.iter().map(|v| v.map(f64::from)).collect(), *asc))
+            .collect();
+        let got = df.sort_by_columns(&by).unwrap();
+        assert_eq!(ids(&got), naive_order(n, &keys), "{n_cols} cols, {dirs:?}");
+    }
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_matches_naive_reference_for_few_columns() {
+    check_against_naive(2, 5);
+    check_against_naive(3, 4);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_matches_naive_reference_for_many_columns() {
+    // Enough columns that the rank tuples no longer fit in 64, then 128 bits.
+    check_against_naive(9, 3);
+    check_against_naive(17, 2);
+}
+
+#[test]
+#[ignore = "M0: sort_by_columns not implemented yet"]
+fn test_mixed_dtypes_match_naive_reference() {
+    let n = 200;
+    let mut rng = Lcg(99);
+    let s = gen_strings(&mut rng, n);
+    let f = gen_floats(&mut rng, n);
+    let b = gen_bools(&mut rng, n);
+    let df = DataFrame::new(vec![
+        Series::from("s", s.clone()),
+        Series::from("f", f.clone()),
+        Series::from("b", b.clone()),
+        id_column(n),
+    ])
+    .unwrap();
+    // Strings and bools are mapped to f64 ranks that preserve their order.
+    let sk: Vec<Option<f64>> = s
+        .iter()
+        .map(|v| {
+            v.map(|x| {
+                ["", "B", "a", "ab", "b", "zz"]
+                    .iter()
+                    .position(|p| *p == x)
+                    .unwrap() as f64
+            })
+        })
+        .collect();
+    let bk: Vec<Option<f64>> = b.iter().map(|v| v.map(|x| x as u8 as f64)).collect();
+    for (ds, df_, db) in [
+        (true, false, true),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let got = df
+            .sort_by_columns(&[("s", ds), ("f", df_), ("b", db)])
+            .unwrap();
+        let want = naive_order(n, &[(sk.clone(), ds), (f.clone(), df_), (bk.clone(), db)]);
+        assert_eq!(ids(&got), want);
+    }
+}

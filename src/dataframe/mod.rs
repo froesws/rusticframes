@@ -27,6 +27,9 @@ mod groupby_tests;
 #[cfg(test)]
 mod join_tests;
 
+#[cfg(test)]
+mod sort_tests;
+
 /// A tabular collection of named, equal-length columns ([`Series`]).
 ///
 /// Use [`DataFrame::new`] to construct one from `Vec<Series>`.

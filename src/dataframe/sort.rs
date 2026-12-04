@@ -324,4 +324,24 @@ impl DataFrame {
     pub fn sort_by_desc(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.sort_by(column_name, false)
     }
+
+    /// Sorts the `DataFrame` by several columns at once.
+    ///
+    /// `by` lists `(column, ascending)` pairs. The first pair decides the
+    /// order, later pairs break ties, and rows equal on every key keep
+    /// their original order (the sort is stable). Each column follows the
+    /// same conventions as [`DataFrame::sort_by`]: nulls sort first in both
+    /// directions (pandas' default is `na_position="last"`; this is a known
+    /// deviation), and floats are ordered with `total_cmp`, so `-0.0` sorts
+    /// before `0.0` and NaN after every number.
+    ///
+    /// `sort_by(c, asc)` is equivalent to `sort_by_columns(&[(c, asc)])`.
+    ///
+    /// Returns an error if `by` is empty
+    /// ([`RusticFramesError::OperationNotSupported`]), names a column that
+    /// does not exist ([`RusticFramesError::ColumnNotFound`]), or names a
+    /// column of a type `sort_by` does not support.
+    pub fn sort_by_columns(&self, _by: &[(&str, bool)]) -> Result<DataFrame, RusticFramesError> {
+        todo!("M0: multi-column sort")
+    }
 }
