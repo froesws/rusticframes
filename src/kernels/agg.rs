@@ -319,6 +319,32 @@ fn sq_dev_masked<T: Elem>(v: &[T], mean: f64, valid: &[u64]) -> f64 {
     reduce_f64(acc)
 }
 
+// Like `sq_dev`, but a NaN row adds `0.0` (like an invalid row in
+// `sq_dev_masked`). Without NaN this is exactly `sq_dev`.
+#[inline(always)]
+fn sq_dev_skipnan<T: Elem>(v: &[T], mean: f64) -> f64 {
+    let mut acc = [0.0f64; LANES];
+    for_each_lane(v, |j, x| {
+        let d = if x.is_nan() { 0.0 } else { x.to_f64() - mean };
+        acc[j] += d * d;
+    });
+    reduce_f64(acc)
+}
+
+#[inline(always)]
+fn sq_dev_skipnan_masked<T: Elem>(v: &[T], mean: f64, valid: &[u64]) -> f64 {
+    let mut acc = [0.0f64; LANES];
+    for_each_lane_masked(v, valid, |j, x, keep| {
+        let d = if keep && !x.is_nan() {
+            x.to_f64() - mean
+        } else {
+            0.0
+        };
+        acc[j] += d * d;
+    });
+    reduce_f64(acc)
+}
+
 // ------------------------------------------------ per-type instances --
 
 /// Per-type entry points of the reduction kernels (one compiled copy per
@@ -338,6 +364,8 @@ pub(crate) trait FloatSum: Kernels {
     fn sum_masked(level: SimdLevel, v: &[Self], valid: &[u64]) -> f64;
     fn sum_skipnan(level: SimdLevel, v: &[Self]) -> (f64, usize);
     fn sum_skipnan_masked(level: SimdLevel, v: &[Self], valid: &[u64]) -> (f64, usize);
+    fn sq_dev_skipnan(level: SimdLevel, v: &[Self], mean: f64) -> f64;
+    fn sq_dev_skipnan_masked(level: SimdLevel, v: &[Self], mean: f64, valid: &[u64]) -> f64;
 }
 
 /// Exact integer sum kernels.
@@ -405,6 +433,14 @@ macro_rules! float_sum_for {
             fn sum_skipnan_masked(level: SimdLevel, v: &[$t], valid: &[u64]) -> (f64, usize) {
                 multiversion!(fn k(v: &[$t], valid: &[u64]) -> (f64, usize) = float_sum_skipnan_masked::<$t>;);
                 k(level, v, valid)
+            }
+            fn sq_dev_skipnan(level: SimdLevel, v: &[$t], mean: f64) -> f64 {
+                multiversion!(fn k(v: &[$t], mean: f64) -> f64 = sq_dev_skipnan::<$t>;);
+                k(level, v, mean)
+            }
+            fn sq_dev_skipnan_masked(level: SimdLevel, v: &[$t], mean: f64, valid: &[u64]) -> f64 {
+                multiversion!(fn k(v: &[$t], mean: f64, valid: &[u64]) -> f64 = sq_dev_skipnan_masked::<$t>;);
+                k(level, v, mean, valid)
             }
         }
     };
@@ -589,6 +625,41 @@ where
         arr,
         |v| T::Native::sq_dev(level, v, mean),
         |v, w| T::Native::sq_dev_masked(level, v, mean, w),
+    )
+    .into_iter()
+    .fold(0.0, |a, b| a + b)
+}
+
+/// Sum of squared deviations from `mean` over the valid, non-NaN values of
+/// a float column.
+///
+/// As in [`sum_float_skipnan`], each block goes through [`sum_sq_dev`]'s
+/// kernel first and is kept unless its result is NaN; only then is it
+/// summed again with every NaN row adding `0.0`, as an invalid row does.
+/// The result is bit-identical to the same column with every NaN made null.
+pub(crate) fn sum_sq_dev_skipnan<T>(level: SimdLevel, arr: &PrimitiveArray<T>, mean: f64) -> f64
+where
+    T: ArrowPrimitiveType,
+    T::Native: FloatSum,
+{
+    per_block(
+        arr,
+        |v| {
+            let s = T::Native::sq_dev(level, v, mean);
+            if s.is_nan() {
+                T::Native::sq_dev_skipnan(level, v, mean)
+            } else {
+                s
+            }
+        },
+        |v, w| {
+            let s = T::Native::sq_dev_masked(level, v, mean, w);
+            if s.is_nan() {
+                T::Native::sq_dev_skipnan_masked(level, v, mean, w)
+            } else {
+                s
+            }
+        },
     )
     .into_iter()
     .fold(0.0, |a, b| a + b)

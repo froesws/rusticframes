@@ -2458,7 +2458,6 @@ fn test_var_float64_chunk_boundaries() {
 }
 
 #[test]
-#[ignore = "followups: std and var skipna not implemented yet"]
 fn test_var_float64_nan_propagates_without_skipna() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0, 4.0]);
     let arrow = crate::AggOptions::new().skipna(false);
@@ -3821,7 +3820,6 @@ fn test_sum_mean_without_skipna_propagate_nan() {
 // pandas' `skipna=True`: NaN is skipped like a null by `std` and `var`; it
 // counts neither for the mean nor for the n-1 divisor.
 #[test]
-#[ignore = "followups: std and var skipna not implemented yet"]
 fn test_std_var_skip_nan_like_pandas() {
     // pd.Series([1.0, nan, 3.0]).var() == 2.0, .std() == sqrt(2)
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
@@ -3876,7 +3874,6 @@ fn test_std_var_skip_nan_like_pandas() {
 // that NaN made null, at every length (lanes, words, blocks and the parallel
 // path), with and without nulls; columns without NaN are left untouched.
 #[test]
-#[ignore = "followups: std and var skipna not implemented yet"]
 fn test_std_var_skipna_match_nan_as_null_bitwise() {
     use crate::AggOptions;
     let arrow = AggOptions::new().skipna(false);
@@ -3947,7 +3944,6 @@ fn test_std_var_skipna_match_nan_as_null_bitwise() {
 // Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates into std
 // and var; nulls are still skipped, and integer columns are unaffected.
 #[test]
-#[ignore = "followups: std and var skipna not implemented yet"]
 fn test_std_var_without_skipna_propagate_nan() {
     use crate::AggOptions;
     let arrow = AggOptions::new().skipna(false);

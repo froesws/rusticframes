@@ -1,8 +1,8 @@
 //! # Aggregation and statistical operations on `Series`.
 //!
-//! All functions ignore null values, and `sum` and `mean` also skip NaN, like
-//! pandas' default `skipna=True` ([`AggOptions`] lets NaN propagate
-//! instead, as in Arrow). Standard deviation and variance use
+//! All functions ignore null values, and `sum`, `mean`, `std` and `var` also
+//! skip NaN, like pandas' default `skipna=True` ([`AggOptions`] lets NaN
+//! propagate instead, as in Arrow). Standard deviation and variance use
 //! the **sample** formula (n-1 denominator), computed in two passes (mean,
 //! then squared deviations) like pandas.
 //!
@@ -53,9 +53,10 @@ use arrow::datatypes::{
 pub struct AggOptions {
     /// Skip NaN values in float columns, as if they were null (the default,
     /// as in pandas' `skipna=True`): they add nothing to a sum and do not
-    /// count for a mean, so a column (or group) holding only NaN and nulls
-    /// sums to `0.0` and has a NaN mean. When `false`, NaN is a value that
-    /// propagates, as in Arrow: a sum or mean with any valid NaN is NaN.
+    /// count for a mean, a standard deviation or a variance, so a column
+    /// (or group) holding only NaN and nulls sums to `0.0` and has a NaN
+    /// mean. When `false`, NaN is a value that propagates, as in Arrow: a
+    /// sum, mean, standard deviation or variance with any valid NaN is NaN.
     /// Nulls are skipped either way.
     pub skipna: bool,
 }
@@ -408,8 +409,10 @@ impl Series {
         self.len() - self.data.null_count()
     }
 
-    /// Sample standard deviation (n-1 divisor). Returns `f64::NAN` if fewer
-    /// than 2 non-null values.
+    /// Sample standard deviation (n-1 divisor). NaN values in float columns
+    /// are skipped like nulls, as in pandas: they count neither for the mean
+    /// nor for the divisor. Returns `f64::NAN` if fewer than 2 values remain.
+    /// Use [`Series::std_with`] to let NaN propagate instead.
     ///
     /// Supports every integer width, `Float32` and `Float64` columns.
     /// Integer values are converted to `f64` for the deviations, as pandas
@@ -425,15 +428,40 @@ impl Series {
     /// assert!(stddev > 0.0);
     /// ```
     pub fn std(&self) -> Result<f64, RusticFramesError> {
-        let (variance, count) = self.variance_sum()?;
+        self.std_with(AggOptions::new())
+    }
+
+    /// Like [`Series::std`], with [`AggOptions`].
+    ///
+    /// `std()` is `std_with(AggOptions::default())`. With `skipna: false`
+    /// NaN propagates, as in Arrow: the standard deviation of a float column
+    /// holding a NaN (outside the nulls) is NaN.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::std`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, Series};
+    ///
+    /// let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
+    /// assert_eq!(s.std().unwrap(), 2.0f64.sqrt());
+    /// assert!(s.std_with(AggOptions::new().skipna(false)).unwrap().is_nan());
+    /// ```
+    pub fn std_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
+        let (variance, count) = self.variance_sum(options.skipna)?;
         if count < 2 {
             return Ok(f64::NAN);
         }
         Ok((variance / (count - 1) as f64).sqrt())
     }
 
-    /// Sample variance (n-1 divisor). Returns `f64::NAN` if fewer than
-    /// 2 non-null values.
+    /// Sample variance (n-1 divisor). NaN values in float columns are
+    /// skipped like nulls, as in pandas: they count neither for the mean nor
+    /// for the divisor. Returns `f64::NAN` if fewer than 2 values remain.
+    /// Use [`Series::var_with`] to let NaN propagate instead.
     ///
     /// Supports every integer width, `Float32` and `Float64` columns.
     /// Integer values are converted to `f64` for the deviations, as pandas
@@ -452,50 +480,65 @@ impl Series {
     /// assert_eq!(bytes.var().unwrap(), 32.0 / 7.0);
     /// ```
     pub fn var(&self) -> Result<f64, RusticFramesError> {
-        let (variance, count) = self.variance_sum()?;
+        self.var_with(AggOptions::new())
+    }
+
+    /// Like [`Series::var`], with [`AggOptions`].
+    ///
+    /// `var()` is `var_with(AggOptions::default())`. With `skipna: false`
+    /// NaN propagates, as in Arrow: the variance of a float column holding a
+    /// NaN (outside the nulls) is NaN.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::var`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, Series};
+    ///
+    /// let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(3.0)]);
+    /// assert_eq!(s.var().unwrap(), 2.0);
+    /// assert!(s.var_with(AggOptions::new().skipna(false)).unwrap().is_nan());
+    /// ```
+    pub fn var_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
+        let (variance, count) = self.variance_sum(options.skipna)?;
         if count < 2 {
             return Ok(f64::NAN);
         }
         Ok(variance / (count - 1) as f64)
     }
 
-    /// Like [`Series::std`], with [`AggOptions`]: with `skipna: false`, NaN
-    /// propagates, as in Arrow.
-    ///
-    /// # Errors
-    ///
-    /// As [`Series::std`].
-    pub fn std_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
-        todo!(
-            "followups: Series::std_with({options:?}) for '{}'",
-            self.name()
-        )
-    }
-
-    /// Like [`Series::var`], with [`AggOptions`]: with `skipna: false`, NaN
-    /// propagates, as in Arrow.
-    ///
-    /// # Errors
-    ///
-    /// As [`Series::var`].
-    pub fn var_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
-        todo!(
-            "followups: Series::var_with({options:?}) for '{}'",
-            self.name()
-        )
-    }
-
     // Returns the sum of squared deviations from the mean and the number of
-    // valid values, for variance/std.
-    fn variance_sum(&self) -> Result<(f64, usize), RusticFramesError> {
+    // values it covers, for variance/std: the valid values, without NaN when
+    // `skipna` (with NaN, and so a NaN result, otherwise).
+    fn variance_sum(&self, skipna: bool) -> Result<(f64, usize), RusticFramesError> {
         let count = self.count_non_null();
         if count < 2 {
             return Ok((0.0, 0));
         }
+        let level = simd_level();
         // Two passes, like pandas: the mean first, then the sum of squared
         // deviations from it. Each pass is a vectorized, blocked reduction.
+        // A float column without NaN takes the same kernels whether or not
+        // NaN is skipped (see `agg::sum_float_skipnan`), so its result does
+        // not depend on `skipna`.
+        if skipna && matches!(self.dtype(), DataType::Float32 | DataType::Float64) {
+            let (sum, skipped) = self.float_sum(true)?;
+            let count = count - skipped;
+            if count < 2 {
+                return Ok((0.0, 0));
+            }
+            let mean = sum / count as f64;
+            let m2 = if self.dtype() == &DataType::Float32 {
+                agg::sum_sq_dev_skipnan(level, self.primitive::<Float32Type>()?, mean)
+            } else {
+                agg::sum_sq_dev_skipnan(level, self.primitive::<Float64Type>()?, mean)
+            };
+            return Ok((m2, count));
+        }
         let mean = self.sum_f64()? / count as f64;
-        let level = simd_level();
         let m2 = match self.dtype() {
             DataType::Int8 => agg::sum_sq_dev(level, self.primitive::<Int8Type>()?, mean),
             DataType::Int16 => agg::sum_sq_dev(level, self.primitive::<Int16Type>()?, mean),
