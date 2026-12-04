@@ -16,87 +16,110 @@ use arrow::array::ArrayAccessor;
 use arrow::datatypes::{DataType, TimeUnit};
 use std::cmp::Ordering;
 
-// A value that can be a sort key. Integers, dates, strings and booleans
-// compare with `Ord`; floats compare numerically, so `-0.0` equals `0.0`
-// (they tie and keep row order) and NaN is above `+inf`. With
-// `SortOptions::nan_is_null` NaN is a missing value, like null, and never
-// reaches `cmp_key` (see `key_at`).
+// A value that can be a sort key. `sort_key` turns it into a key compared
+// with `Ord`, once, when the keys are extracted, so the comparisons of the
+// sort itself are plain integer (or string) comparisons. Integers, dates,
+// strings and booleans are their own keys. Floats are normalised first:
+// `-0.0` gets the key of `0.0` (they tie and keep row order) and every NaN
+// the key of one positive NaN, so the order of the keys is the numeric order
+// with NaN equal to NaN and above `+inf`. With `SortOptions::nan_is_null`
+// NaN is a missing value, like null, and has no key.
 trait SortKey: Copy + Send + Sync {
-    fn cmp_key(&self, other: &Self) -> Ordering;
-    // NaN, for floats.
-    #[inline]
-    fn is_nan_key(&self) -> bool {
-        false
-    }
+    type Key: Ord + Copy + Send + Sync;
+    // The key, or `None` for a missing value.
+    fn sort_key(self, nan_is_null: bool) -> Option<Self::Key>;
+    // The order of the keys of two values, when both are numbers (not NaN)
+    // and it can be found without computing them. Used by `top_k`, which
+    // compares rows without extracting their keys first.
+    fn quick_cmp(self, other: Self) -> Option<Ordering>;
 }
 
-macro_rules! sort_key_by {
-    ($cmp:path => $($t:ty),*) => {
-        $(impl SortKey for $t {
-            #[inline]
-            fn cmp_key(&self, other: &Self) -> Ordering {
-                $cmp(self, other)
-            }
-        })*
-    };
-}
-sort_key_by!(Ord::cmp => i8, i16, i32, i64, u8, u16, u32, u64, bool, &str);
-
-macro_rules! float_sort_key {
+macro_rules! sort_key_by_ord {
     ($($t:ty),*) => {
         $(impl SortKey for $t {
+            type Key = Self;
             #[inline]
-            fn cmp_key(&self, other: &Self) -> Ordering {
-                // Numeric order (so `-0.0 == 0.0`), with every NaN equal to
-                // the others and above `+inf`.
-                match (self.is_nan(), other.is_nan()) {
-                    (false, false) => self.partial_cmp(other).unwrap_or(Ordering::Equal),
-                    (a, b) => a.cmp(&b),
-                }
+            fn sort_key(self, _nan_is_null: bool) -> Option<Self> {
+                Some(self)
             }
             #[inline]
-            fn is_nan_key(&self) -> bool {
-                self.is_nan()
+            fn quick_cmp(self, other: Self) -> Option<Ordering> {
+                Some(self.cmp(&other))
             }
         })*
     };
 }
-float_sort_key!(f32, f64);
+sort_key_by_ord!(i8, i16, i32, i64, u8, u16, u32, u64, bool, &str);
 
-// Missing values sort last (or first) in both directions, whatever the
-// direction of `cmp`, which orders the present values.
+macro_rules! float_sort_key {
+    ($($t:ty => $bits:ty, $ubits:ty, $shift:expr);*) => {
+        $(impl SortKey for $t {
+            type Key = $bits;
+            #[inline]
+            fn sort_key(self, nan_is_null: bool) -> Option<$bits> {
+                if self.is_nan() {
+                    // Every NaN gets the key of the same positive NaN, which
+                    // is its bit pattern.
+                    return (!nan_is_null).then_some(<$t>::NAN.to_bits() as $bits);
+                }
+                // The integer `total_cmp` compares: flipping the magnitude
+                // bits of negative numbers makes signed integer order the
+                // IEEE total order. That order puts `-0.0` (key -1) just
+                // below `0.0` (key 0); adding 1 to every negative key folds
+                // `-0.0` into `0.0` and keeps the other keys in order.
+                let b = self.to_bits() as $bits;
+                let t = b ^ ((((b >> $shift) as $ubits) >> 1) as $bits);
+                Some(t - (t >> $shift))
+            }
+            #[inline]
+            fn quick_cmp(self, other: Self) -> Option<Ordering> {
+                if self.is_nan() || other.is_nan() {
+                    return None;
+                }
+                // Numeric order (`-0.0 == 0.0`, as with the keys), computed
+                // from two flags rather than by branching on the values,
+                // whose order is unpredictable.
+                Some((self > other).cmp(&(self < other)))
+            }
+        })*
+    };
+}
+float_sort_key!(f32 => i32, u32, 31; f64 => i64, u64, 63);
+
+// Orders two optional keys: present keys ascending (`ASC`) or descending,
+// missing ones last (`NULLS_LAST`) or first in both directions. The options
+// are const parameters so each combination is its own comparator, with no
+// branch on them per comparison.
 #[inline]
-fn missing_cmp<K>(
-    a: &Option<K>,
-    b: &Option<K>,
-    nulls_last: bool,
-    cmp: impl Fn(&K, &K) -> Ordering,
+fn missing_cmp<K: Ord, const ASC: bool, const NULLS_LAST: bool>(
+    a: Option<K>,
+    b: Option<K>,
 ) -> Ordering {
     match (a, b) {
+        (Some(x), Some(y)) if ASC => x.cmp(&y),
+        (Some(x), Some(y)) => y.cmp(&x),
         (None, None) => Ordering::Equal,
-        (None, Some(_)) if nulls_last => Ordering::Greater,
+        (None, Some(_)) if NULLS_LAST => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
-        (Some(_), None) if nulls_last => Ordering::Less,
+        (Some(_), None) if NULLS_LAST => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
-        (Some(x), Some(y)) => cmp(x, y),
     }
 }
 
-// Descending order of present values (missing ones stay put via
-// `missing_cmp`).
 #[inline]
-fn cmp_desc<K: SortKey>(a: &K, b: &K) -> Ordering {
-    b.cmp_key(a)
-}
-
-#[inline]
-fn key_at<A: ArrayAccessor>(arr: A, i: usize, nan_is_null: bool) -> Option<A::Item>
+fn key_at<A: ArrayAccessor>(
+    arr: A,
+    i: usize,
+    nan_is_null: bool,
+) -> Option<<A::Item as SortKey>::Key>
 where
     A::Item: SortKey,
 {
-    arr.is_valid(i)
-        .then(|| arr.value(i))
-        .filter(|v| !(nan_is_null && v.is_nan_key()))
+    if arr.is_valid(i) {
+        arr.value(i).sort_key(nan_is_null)
+    } else {
+        None
+    }
 }
 
 // Something done with a typed sortable array. `with_sort_keys` downcasts a
@@ -171,47 +194,12 @@ struct Sorted {
     ranks: Vec<u32>,
 }
 
-// Sorts `(key, row)` pairs with `cmp` on the keys. Rows with equal keys are
-// ordered by row number, which makes the order total and the sort stable.
-// The keys are extracted in a single O(n) pass, so the O(n log n)
-// comparisons never touch the source array.
-fn sort_keyed_by<K: Send + Sync>(
-    mut keyed: Vec<(Option<K>, usize)>,
-    cmp: impl Fn(&Option<K>, &Option<K>) -> Ordering + Sync,
-    want_ranks: bool,
-    nulls_last: bool,
-) -> Sorted {
-    par_sort_by(&mut keyed, |a, b| cmp(&a.0, &b.0).then(a.1.cmp(&b.1)));
-    let mut ranks = Vec::new();
-    if want_ranks {
-        ranks = vec![0u32; keyed.len()];
-        let mut rank = 0u32;
-        for (j, (key, row)) in keyed.iter().enumerate() {
-            if key.is_some() {
-                if j == 0 || cmp(&keyed[j - 1].0, key) != Ordering::Equal {
-                    rank += 1;
-                }
-                ranks[*row] = rank;
-            }
-        }
-        // Missing values rank 0 (first), or one above every present key
-        // (last). There are at most `n - 1` present ranks when any value is
-        // missing, so this still fits the bits `order_by_ranks` reserves.
-        if nulls_last {
-            for (key, row) in &keyed {
-                if key.is_none() {
-                    ranks[*row] = rank + 1;
-                }
-            }
-        }
-    }
-    Sorted {
-        order: keyed.into_iter().map(|(_, i)| i).collect(),
-        ranks,
-    }
-}
-
 // Sorts one column, with row order breaking ties.
+//
+// The present keys are extracted in a single O(n) pass, so the O(n log n)
+// comparisons never touch the source array. Missing values all tie, so they
+// are set aside in row order and placed before or after the sorted present
+// keys, which leaves only present keys for the sort to compare.
 struct SortColumn {
     ascending: bool,
     ranks: bool,
@@ -229,19 +217,51 @@ impl SortKeyVisitor<'_> for SortColumn {
             nulls_last,
             nan_is_null,
         } = self.options;
-        let keyed: Vec<_> = (0..arr.len())
-            .map(|i| (key_at(arr, i, nan_is_null), i))
-            .collect();
-        if self.ascending {
-            let cmp = |a: &Option<A::Item>, b: &Option<A::Item>| {
-                missing_cmp(a, b, nulls_last, A::Item::cmp_key)
-            };
-            sort_keyed_by(keyed, cmp, self.ranks, nulls_last)
-        } else {
-            let cmp =
-                |a: &Option<A::Item>, b: &Option<A::Item>| missing_cmp(a, b, nulls_last, cmp_desc);
-            sort_keyed_by(keyed, cmp, self.ranks, nulls_last)
+        let n = arr.len();
+        let mut present = Vec::with_capacity(n);
+        let mut missing = Vec::new();
+        for i in 0..n {
+            match key_at(arr, i, nan_is_null) {
+                Some(key) => present.push((key, i)),
+                None => missing.push(i),
+            }
         }
+        // Rows with equal keys are ordered by row number, which makes the
+        // order total and the sort stable.
+        if self.ascending {
+            par_sort_by(&mut present, |a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        } else {
+            par_sort_by(&mut present, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        }
+
+        let mut ranks = Vec::new();
+        if self.ranks {
+            ranks = vec![0u32; n];
+            let mut rank = 0u32;
+            for (j, (key, row)) in present.iter().enumerate() {
+                if j == 0 || present[j - 1].0 != *key {
+                    rank += 1;
+                }
+                ranks[*row] = rank;
+            }
+            // Missing values rank 0 (first), or one above every present key
+            // (last). There are at most `n - 1` present ranks when any value
+            // is missing, so this still fits the bits `order_by_ranks`
+            // reserves.
+            if nulls_last {
+                for &row in &missing {
+                    ranks[row] = rank + 1;
+                }
+            }
+        }
+
+        let present = present.into_iter().map(|(_, i)| i);
+        let order = if nulls_last {
+            present.chain(missing).collect()
+        } else {
+            missing.into_iter().chain(present).collect()
+        };
+        Sorted { order, ranks }
     }
 }
 
@@ -271,6 +291,29 @@ struct RowCmpVisitor {
     options: SortOptions,
 }
 
+// The comparator for one combination of direction and missing-value
+// placement, chosen once per column.
+fn row_cmp_for<'a, A, const ASC: bool, const NULLS_LAST: bool>(
+    arr: A,
+    nan_is_null: bool,
+) -> RowCmp<'a>
+where
+    A: ArrayAccessor + Copy + 'a,
+    A::Item: SortKey,
+{
+    Box::new(move |a, b| {
+        // Two valid numbers are compared directly; nulls and NaN go
+        // through their keys.
+        if arr.is_valid(a)
+            && arr.is_valid(b)
+            && let Some(o) = arr.value(a).quick_cmp(arr.value(b))
+        {
+            return if ASC { o } else { o.reverse() };
+        }
+        missing_cmp::<_, ASC, NULLS_LAST>(key_at(arr, a, nan_is_null), key_at(arr, b, nan_is_null))
+    })
+}
+
 impl<'a> SortKeyVisitor<'a> for RowCmpVisitor {
     type Output = RowCmp<'a>;
     fn visit<A>(self, arr: A) -> RowCmp<'a>
@@ -282,16 +325,11 @@ impl<'a> SortKeyVisitor<'a> for RowCmpVisitor {
             nulls_last,
             nan_is_null,
         } = self.options;
-        if self.ascending {
-            Box::new(move |a, b| {
-                let (a, b) = (key_at(arr, a, nan_is_null), key_at(arr, b, nan_is_null));
-                missing_cmp(&a, &b, nulls_last, A::Item::cmp_key)
-            })
-        } else {
-            Box::new(move |a, b| {
-                let (a, b) = (key_at(arr, a, nan_is_null), key_at(arr, b, nan_is_null));
-                missing_cmp(&a, &b, nulls_last, cmp_desc)
-            })
+        match (self.ascending, nulls_last) {
+            (true, true) => row_cmp_for::<A, true, true>(arr, nan_is_null),
+            (true, false) => row_cmp_for::<A, true, false>(arr, nan_is_null),
+            (false, true) => row_cmp_for::<A, false, true>(arr, nan_is_null),
+            (false, false) => row_cmp_for::<A, false, false>(arr, nan_is_null),
         }
     }
 }
