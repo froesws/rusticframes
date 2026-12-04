@@ -600,7 +600,6 @@ fn strs(rows: &[[&str; 3]]) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[ignore = "parity: join options not implemented yet"]
 fn test_default_join_options_are_pandas() {
     let o = JoinOptions::default();
     assert!(o.nulls_equal && o.nan_is_null);
@@ -622,7 +621,6 @@ fn test_default_join_options_are_pandas() {
 // Float keys with null, NaN and numbers on both sides, single-key and
 // composite (the key repeated), for every combination of the options.
 #[test]
-#[ignore = "parity: join options not implemented yet"]
 fn test_join_options_in_every_combination_on_float_keys() {
     let (l, r) = float_key_frames();
     // Output rows are (key, l, r): inner matches in left order, then (left,
@@ -719,7 +717,6 @@ fn copy_as(df: &DataFrame, from: &str, to: &str) -> DataFrame {
 }
 
 #[test]
-#[ignore = "parity: join options not implemented yet"]
 fn test_nulls_equal_false_applies_per_key_column_and_to_strings() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1)]),
@@ -793,7 +790,6 @@ fn test_nulls_equal_false_applies_per_key_column_and_to_strings() {
 }
 
 #[test]
-#[ignore = "parity: join options not implemented yet"]
 fn test_join_options_errors_match_the_plain_joins() {
     let (l, r) = (left(), right());
     for (nulls_equal, nan_is_null) in ALL_OPTIONS {

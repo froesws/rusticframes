@@ -179,18 +179,6 @@ pub(crate) fn nan_key() -> NumKey {
     f64_key(f64::NAN)
 }
 
-/// Replaces missing keys (nulls, and NaN: one missing value, as in pandas)
-/// with [`NA_KEY`], so missing values compare equal to each other and
-/// differ from every value.
-pub(crate) fn missing_to_na(keys: &mut [Option<NumKey>]) {
-    let nan = nan_key();
-    for key in keys {
-        if key.is_none_or(|k| k == nan) {
-            *key = Some(NA_KEY);
-        }
-    }
-}
-
 // Fills `keys` with the `NumKey`s of one primitive array type, converting
 // each value with `convert`. Columns longer than `PAR_MIN_LEN` take the
 // parallel path when the `rayon` feature is enabled.

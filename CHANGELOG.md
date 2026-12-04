@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `DataFrame::join_inner_with`, `join_left_with`, `join_outer_with` and `JoinOptions { nulls_equal, nan_is_null }`: `nulls_equal: false` makes null keys match nothing, `nan_is_null: false` makes NaN a value that matches only NaN. The defaults are pandas `merge`.
 - `DataFrame::sort_by_columns_with`, `DataFrame::top_k_with` and `SortOptions { nulls_last, nan_is_null }`: missing values first instead of last, and NaN sorted as a number above `+inf` instead of as null. The defaults are pandas' behaviour.
 - `DataFrame::group_by_with` and `GroupByOptions { dropna }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default.
 - `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).

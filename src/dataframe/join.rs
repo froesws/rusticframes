@@ -23,6 +23,10 @@
 //! are equal or both are missing. Left and outer joins still keep rows
 //! without a match.
 //!
+//! [`JoinOptions`] (with the `join_*_with` methods) changes this:
+//! `nulls_equal: false` makes a null key match nothing, and
+//! `nan_is_null: false` makes NaN a value that matches only NaN.
+//!
 //! # Examples
 //!
 //! ```
@@ -43,7 +47,7 @@
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
 use crate::utils::{
-    KeyColumn, KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, missing_to_na,
+    KeyColumn, KeyDomain, NA_KEY, NumKey, indices_to_u32_with_sentinel, key_domain, nan_key,
     opt_indices_to_u32, take_rows,
 };
 use crate::{DataFrame, RusticFramesError, Series};
@@ -117,8 +121,8 @@ impl JoinMap {
         }
     }
 
-    fn build(col: &Series) -> Result<Self, RusticFramesError> {
-        match join_keys(col)? {
+    fn build(col: &Series, options: JoinOptions) -> Result<Self, RusticFramesError> {
+        match join_keys(col, options)? {
             KeyColumn::Str(arr) => {
                 // Borrow the &str keys from the array and materialize owned
                 // Strings only for the distinct keys.
@@ -127,7 +131,7 @@ impl JoinMap {
                 for i in 0..arr.len() {
                     if arr.is_valid(i) {
                         borrowed.entry(arr.value(i)).or_default().push(i);
-                    } else {
+                    } else if options.nulls_equal {
                         na.push(i);
                     }
                 }
@@ -156,13 +160,22 @@ impl JoinMap {
     }
 }
 
-// The keys of one join column. Numeric keys have missing values (null and
-// NaN) mapped to one `NA_KEY`, so they match each other and nothing else;
-// string nulls are handled by `JoinMap` and `pair_ids`.
-fn join_keys(col: &Series) -> Result<KeyColumn<'_>, RusticFramesError> {
+// The keys of one join column. In numeric keys, NaN becomes null when
+// `nan_is_null`; then nulls become one `NA_KEY` when `nulls_equal` (so they
+// match each other and nothing else) and stay `None`, which matches nothing,
+// otherwise. String nulls are handled by `JoinMap` and `pair_ids`.
+fn join_keys(col: &Series, options: JoinOptions) -> Result<KeyColumn<'_>, RusticFramesError> {
     Ok(match KeyColumn::from_series(col)? {
         KeyColumn::Num(mut keys) => {
-            missing_to_na(&mut keys);
+            let nan = nan_key();
+            for key in &mut keys {
+                if options.nan_is_null && *key == Some(nan) {
+                    *key = None;
+                }
+                if options.nulls_equal && key.is_none() {
+                    *key = Some(NA_KEY);
+                }
+            }
             KeyColumn::Num(keys)
         }
         str_keys => str_keys,
@@ -468,6 +481,7 @@ fn join_impl(
     left_on: &[&str],
     right_on: &[&str],
     join_type: JoinType,
+    options: JoinOptions,
 ) -> Result<DataFrame, RusticFramesError> {
     if left_on.is_empty() || left_on.len() != right_on.len() {
         return Err(RusticFramesError::OperationNotSupported(format!(
@@ -505,9 +519,12 @@ fn join_impl(
     // One key pair joins on the columns directly; several are first folded
     // into one composite id per row.
     let (left_keys, right_map) = match key_pairs[..] {
-        [(left_col, right_col)] => (join_keys(left_col)?, JoinMap::build(right_col)?),
+        [(left_col, right_col)] => (
+            join_keys(left_col, options)?,
+            JoinMap::build(right_col, options)?,
+        ),
         _ => {
-            let (left_ids, right_ids) = composite_ids(&key_pairs)?;
+            let (left_ids, right_ids) = composite_ids(&key_pairs, options)?;
             (KeyColumn::Num(left_ids), JoinMap::from_num_keys(&right_ids))
         }
     };
@@ -562,8 +579,8 @@ fn join_impl(
 
 // Ids of the distinct values of one key pair, shared by both sides so equal
 // values (under the join's exact comparison) get the same id. Null keys share
-// one id of their own. Returns the left ids, the right ids and the number of
-// ids.
+// one id of their own when `nulls_equal`, and get none (they match nothing)
+// otherwise. Returns the left ids, the right ids and the number of ids.
 type PairIds = (Vec<Option<u32>>, Vec<Option<u32>>, u64);
 
 // Numbers the distinct keys of both sides in order of appearance.
@@ -571,12 +588,16 @@ fn assign_ids<K: std::hash::Hash + Eq>(
     left: impl IntoIterator<Item = Option<K>>,
     right: impl IntoIterator<Item = Option<K>>,
     capacity: usize,
+    nulls_equal: bool,
 ) -> PairIds {
-    // `None` (a null key) is a key like any other here.
+    // With `nulls_equal`, `None` (a null key) is a key like any other here.
     let mut seen: HashMap<Option<K>, u32> = HashMap::with_capacity(capacity);
     let mut ids = |keys: Vec<Option<K>>| -> Vec<Option<u32>> {
         keys.into_iter()
             .map(|key| {
+                if key.is_none() && !nulls_equal {
+                    return None;
+                }
                 let next = seen.len() as u32;
                 Some(*seen.entry(key).or_insert(next))
             })
@@ -587,11 +608,16 @@ fn assign_ids<K: std::hash::Hash + Eq>(
     (left_ids, right_ids, seen.len() as u64)
 }
 
-fn pair_ids(left: &Series, right: &Series) -> Result<PairIds, RusticFramesError> {
+fn pair_ids(
+    left: &Series,
+    right: &Series,
+    options: JoinOptions,
+) -> Result<PairIds, RusticFramesError> {
     let capacity = left.len() + right.len();
-    match (join_keys(left)?, join_keys(right)?) {
-        (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity)),
-        (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity)),
+    let eq = options.nulls_equal;
+    match (join_keys(left, options)?, join_keys(right, options)?) {
+        (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity, eq)),
+        (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity, eq)),
         _ => Err(crate::expected_array("matching key columns")),
     }
 }
@@ -605,7 +631,10 @@ type CompositeKeys = (Vec<Option<NumKey>>, Vec<Option<NumKey>>);
 // with the running composite as `composite * n_ids + id`, and the composite
 // is renumbered densely before the next pair, so the arithmetic stays below
 // 2^64 however many keys there are.
-fn composite_ids(pairs: &[(&Series, &Series)]) -> Result<CompositeKeys, RusticFramesError> {
+fn composite_ids(
+    pairs: &[(&Series, &Series)],
+    options: JoinOptions,
+) -> Result<CompositeKeys, RusticFramesError> {
     let total = pairs[0].0.len() + pairs[0].1.len();
     if total >= u32::MAX as usize {
         return Err(RusticFramesError::OperationNotSupported(format!(
@@ -613,9 +642,9 @@ fn composite_ids(pairs: &[(&Series, &Series)]) -> Result<CompositeKeys, RusticFr
             u32::MAX
         )));
     }
-    let (mut left_ids, mut right_ids, _) = pair_ids(pairs[0].0, pairs[0].1)?;
+    let (mut left_ids, mut right_ids, _) = pair_ids(pairs[0].0, pairs[0].1, options)?;
     for (k, &(left_col, right_col)) in pairs.iter().enumerate().skip(1) {
-        let (l, r, n) = pair_ids(left_col, right_col)?;
+        let (l, r, n) = pair_ids(left_col, right_col, options)?;
         let combine = |acc: &[Option<u32>], ids: &[Option<u32>]| -> Vec<Option<u64>> {
             acc.iter()
                 .zip(ids)
@@ -628,48 +657,13 @@ fn composite_ids(pairs: &[(&Series, &Series)]) -> Result<CompositeKeys, RusticFr
             return Ok((widen(cl), widen(cr)));
         }
         let capacity = cl.len() + cr.len();
-        (left_ids, right_ids, _) = assign_ids(cl, cr, capacity);
+        // A `None` here is a row that cannot match: it stays `None`.
+        (left_ids, right_ids, _) = assign_ids(cl, cr, capacity, false);
     }
     unreachable!("composite_ids needs at least two key pairs")
 }
 
 impl DataFrame {
-    /// Inner join on several key columns per side, with [`JoinOptions`].
-    pub fn join_inner_with(
-        &self,
-        right: &DataFrame,
-        left_on: &[&str],
-        right_on: &[&str],
-        options: JoinOptions,
-    ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (right, left_on, right_on, options);
-        todo!("parity: join options")
-    }
-
-    /// Left join on several key columns per side, with [`JoinOptions`].
-    pub fn join_left_with(
-        &self,
-        right: &DataFrame,
-        left_on: &[&str],
-        right_on: &[&str],
-        options: JoinOptions,
-    ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (right, left_on, right_on, options);
-        todo!("parity: join options")
-    }
-
-    /// Outer join on several key columns per side, with [`JoinOptions`].
-    pub fn join_outer_with(
-        &self,
-        right: &DataFrame,
-        left_on: &[&str],
-        right_on: &[&str],
-        options: JoinOptions,
-    ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (right, left_on, right_on, options);
-        todo!("parity: join options")
-    }
-
     /// Inner join: returns only rows where the join key matches in both DataFrames.
     ///
     /// # Examples
@@ -788,7 +782,42 @@ impl DataFrame {
         left_on: &[&str],
         right_on: &[&str],
     ) -> Result<DataFrame, RusticFramesError> {
-        join_impl(self, right, left_on, right_on, JoinType::Inner)
+        self.join_inner_with(right, left_on, right_on, JoinOptions::default())
+    }
+
+    /// Inner join on several key columns per side, with [`JoinOptions`].
+    ///
+    /// [`DataFrame::join_inner_on`] is this with `JoinOptions::default()`.
+    /// With `nulls_equal: false` a null key matches nothing; with
+    /// `nan_is_null: false` NaN is a value that matches NaN and never null.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, JoinOptions, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("k", vec![Some(1i32), None]),
+    ///     Series::from("l", vec![10i32, 20]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("k", vec![None, Some(1i32)]),
+    ///     Series::from("r", vec![100i32, 200]),
+    /// ]).unwrap();
+    /// let default = left.join_inner_with(&right, &["k"], &["k"], JoinOptions::default()).unwrap();
+    /// assert_eq!(default.shape().0, 2); // 1 matches 1, null matches null
+    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let joined = left.join_inner_with(&right, &["k"], &["k"], strict).unwrap();
+    /// assert_eq!(joined.shape().0, 1);
+    /// ```
+    pub fn join_inner_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, right, left_on, right_on, JoinType::Inner, options)
     }
 
     /// Left join on several key columns per side; see
@@ -819,7 +848,40 @@ impl DataFrame {
         left_on: &[&str],
         right_on: &[&str],
     ) -> Result<DataFrame, RusticFramesError> {
-        join_impl(self, right, left_on, right_on, JoinType::Left)
+        self.join_left_with(right, left_on, right_on, JoinOptions::default())
+    }
+
+    /// Left join on several key columns per side, with [`JoinOptions`]; see
+    /// [`DataFrame::join_inner_with`] for the options. Left rows without a
+    /// match (including null-key rows when `nulls_equal` is `false`) are
+    /// kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, JoinOptions, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("k", vec![Some(1i32), None]),
+    ///     Series::from("l", vec![10i32, 20]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("k", vec![None, Some(1i32)]),
+    ///     Series::from("r", vec![100i32, 200]),
+    /// ]).unwrap();
+    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let joined = left.join_left_with(&right, &["k"], &["k"], strict).unwrap();
+    /// assert_eq!(joined.shape().0, 2);
+    /// assert_eq!(joined.row(1).unwrap(), ["null", "20", "null"]);
+    /// ```
+    pub fn join_left_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, right, left_on, right_on, JoinType::Left, options)
     }
 
     /// Outer join on several key columns per side; see
@@ -851,6 +913,37 @@ impl DataFrame {
         left_on: &[&str],
         right_on: &[&str],
     ) -> Result<DataFrame, RusticFramesError> {
-        join_impl(self, right, left_on, right_on, JoinType::Outer)
+        self.join_outer_with(right, left_on, right_on, JoinOptions::default())
+    }
+
+    /// Outer join on several key columns per side, with [`JoinOptions`]; see
+    /// [`DataFrame::join_inner_with`] for the options. Unmatched rows of
+    /// both sides are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, JoinOptions, Series};
+    ///
+    /// let left = DataFrame::new(vec![
+    ///     Series::from("k", vec![Some(1i32), None]),
+    ///     Series::from("l", vec![10i32, 20]),
+    /// ]).unwrap();
+    /// let right = DataFrame::new(vec![
+    ///     Series::from("k", vec![None, Some(1i32)]),
+    ///     Series::from("r", vec![100i32, 200]),
+    /// ]).unwrap();
+    /// let strict = JoinOptions { nulls_equal: false, ..JoinOptions::default() };
+    /// let joined = left.join_outer_with(&right, &["k"], &["k"], strict).unwrap();
+    /// assert_eq!(joined.shape().0, 3); // 1/1, left null, right null
+    /// ```
+    pub fn join_outer_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        join_impl(self, right, left_on, right_on, JoinType::Outer, options)
     }
 }
