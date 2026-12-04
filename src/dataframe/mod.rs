@@ -28,6 +28,9 @@ mod groupby_tests;
 mod agg_tests;
 
 #[cfg(test)]
+mod zero_row_tests;
+
+#[cfg(test)]
 mod join_tests;
 
 #[cfg(test)]
