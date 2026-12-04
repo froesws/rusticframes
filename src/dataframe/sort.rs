@@ -3,6 +3,9 @@
 //! With the `rayon` feature enabled, sorting key sets longer than
 //! `PAR_MIN_LEN` (65 536 elements) uses a parallel sort.
 //!
+//! Every integer width (`Int8` to `Int64`, `UInt8` to `UInt64`), `Float32`/`Float64`,
+//! strings, booleans, dates and timestamps can be sorted.
+//!
 //! By default missing values (null, and NaN in float columns) sort last in
 //! both directions, like pandas; [`SortOptions`] moves them first and can
 //! sort NaN as a number above `+inf` instead.
@@ -37,7 +40,7 @@ macro_rules! sort_key_by {
         })*
     };
 }
-sort_key_by!(Ord::cmp => i32, i64, bool, &str);
+sort_key_by!(Ord::cmp => i8, i16, i32, i64, u8, u16, u32, u64, bool, &str);
 
 macro_rules! float_sort_key {
     ($($t:ty),*) => {
@@ -112,8 +115,14 @@ fn with_sort_keys<'a, V: SortKeyVisitor<'a>>(
 ) -> Result<V::Output, RusticFramesError> {
     use arrow::array::*;
     Ok(match col.dtype() {
+        DataType::Int8 => visitor.visit(col.downcast::<Int8Array>()?),
+        DataType::Int16 => visitor.visit(col.downcast::<Int16Array>()?),
         DataType::Int32 => visitor.visit(col.downcast::<Int32Array>()?),
         DataType::Int64 => visitor.visit(col.downcast::<Int64Array>()?),
+        DataType::UInt8 => visitor.visit(col.downcast::<UInt8Array>()?),
+        DataType::UInt16 => visitor.visit(col.downcast::<UInt16Array>()?),
+        DataType::UInt32 => visitor.visit(col.downcast::<UInt32Array>()?),
+        DataType::UInt64 => visitor.visit(col.downcast::<UInt64Array>()?),
         DataType::Float32 => visitor.visit(col.downcast::<Float32Array>()?),
         DataType::Float64 => visitor.visit(col.downcast::<Float64Array>()?),
         DataType::Utf8 => visitor.visit(col.downcast::<StringArray>()?),
@@ -421,6 +430,10 @@ impl DataFrame {
     /// let sorted = df.sort_by("val", true).unwrap();
     /// let row = sorted.row(0).unwrap();
     /// assert_eq!(row[0], "1");
+    ///
+    /// // Any integer width sorts, unsigned ones included.
+    /// let bytes = DataFrame::new(vec![Series::from("b", vec![200u8, 7, 90])]).unwrap();
+    /// assert_eq!(bytes.sort_by("b", false).unwrap().row(0).unwrap()[0], "200");
     /// ```
     pub fn sort_by(
         &self,

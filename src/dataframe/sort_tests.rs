@@ -1043,7 +1043,6 @@ fn test_sort_options_errors_match_sort_by_columns() {
 macro_rules! int_sort_tests {
     ($($name:ident: $ty:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: sorting every integer type not implemented yet"]
         fn $name() {
             let df = DataFrame::new(vec![
                 Series::from(
