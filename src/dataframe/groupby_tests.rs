@@ -746,7 +746,6 @@ fn test_default_group_by_options() {
 }
 
 #[test]
-#[ignore = "parity: nan_is_null for group_by not implemented yet"]
 fn test_single_float_key_in_every_option_combination() {
     let df = nan_frame();
     let cases: [Case; 4] = [
@@ -781,7 +780,6 @@ fn test_single_float_key_in_every_option_combination() {
 }
 
 #[test]
-#[ignore = "parity: nan_is_null for group_by not implemented yet"]
 fn test_composite_float_key_in_every_option_combination() {
     let df = nan_frame();
     let cases: [Case; 4] = [
@@ -831,7 +829,6 @@ fn test_composite_float_key_in_every_option_combination() {
 // NaN-ness is decided per key column, and the key of the null group is null
 // whichever row came first.
 #[test]
-#[ignore = "parity: nan_is_null for group_by not implemented yet"]
 fn test_two_float_key_columns_with_nan_and_null() {
     let df = DataFrame::new(vec![
         Series::from(

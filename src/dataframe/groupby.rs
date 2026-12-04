@@ -20,7 +20,9 @@
 //! all the others, and its key in the result is null. In float columns null
 //! and NaN are the same missing value. [`GroupByOptions`] with
 //! `dropna = true` drops every row with a missing key in any key column
-//! instead (pandas' own default).
+//! instead (pandas' own default); with `nan_is_null = false` NaN is a value
+//! of its own (after every number, before the null group) and only nulls
+//! are missing.
 //!
 //! Values are accumulated in row order within each group, so results do not
 //! depend on the number of groups or threads. `sum` and `mean` return
@@ -103,12 +105,16 @@ where
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
 }
 
-// Whether `col` holds a missing key at `row`: null, or NaN in a float column.
-fn is_missing_key(col: &Series, row: usize) -> bool {
+// Whether `col` holds a missing key at `row`: null, or (with `nan_is_null`)
+// NaN in a float column.
+fn is_missing_key(col: &Series, row: usize, nan_is_null: bool) -> bool {
     use arrow::array::{Array, Float32Array, Float64Array};
     let data = col.data();
     if data.is_null(row) {
         return true;
+    }
+    if !nan_is_null {
+        return false;
     }
     match data.data_type() {
         DataType::Float64 => data
@@ -224,6 +230,9 @@ impl DataFrame {
     /// column) in any key column belongs to no group, as in pandas'
     /// default; with `dropna: false` missing keys form groups, ordered last
     /// in their column, and the key of such a group is null.
+    /// With `nan_is_null: false`, NaN keys in float columns are values
+    /// instead: they form their own group, ordered after every number and
+    /// before the null group, and `dropna` drops only null keys.
     ///
     /// # Errors
     ///
@@ -246,6 +255,14 @@ impl DataFrame {
     /// let drop = GroupByOptions { dropna: true, ..GroupByOptions::default() };
     /// let dropped = df.group_by_with(&["k"], drop).unwrap();
     /// assert_eq!(dropped.count().unwrap().shape(), (1, 2));
+    ///
+    /// // NaN as a value: its own group before the null group.
+    /// let x = Series::from("x", vec![Some(1.0f64), Some(f64::NAN), None]);
+    /// let df = DataFrame::new(vec![x]).unwrap();
+    /// let nan_value = GroupByOptions { nan_is_null: false, ..GroupByOptions::default() };
+    /// let counts = df.group_by_with(&["x"], nan_value).unwrap().count().unwrap();
+    /// assert_eq!(counts.row(1).unwrap(), ["NaN", "1"]);
+    /// assert_eq!(counts.row(2).unwrap(), ["null", "1"]);
     /// ```
     pub fn group_by_with(
         &self,
@@ -264,7 +281,7 @@ impl DataFrame {
                 )));
             }
         }
-        let ids = |name: &str| dense_ids(self.select(name)?, options.dropna, true);
+        let ids = |name: &str| dense_ids(self.select(name)?, options.dropna, options.nan_is_null);
         let mut groups = ids(first)?;
         for name in rest {
             groups = combine_ids(&groups, &ids(name)?)?;
@@ -273,6 +290,7 @@ impl DataFrame {
             dataframe: self.clone(),
             group_columns: columns.iter().map(|c| c.to_string()).collect(),
             groups,
+            nan_is_null: options.nan_is_null,
         })
     }
 }
@@ -302,6 +320,8 @@ pub struct GroupedDataFrame {
     group_columns: Vec<String>,
     /// Dense group id of every row, in key order.
     groups: Groups,
+    /// Whether NaN keys were treated as null (their group is keyed by null).
+    nan_is_null: bool,
 }
 
 // Aggregation kind for the shared group aggregation implementation.
@@ -338,8 +358,8 @@ impl GroupedDataFrame {
     // row of each group from the original grouping columns, preserving
     // their data types (and therefore their value formatting).
     //
-    // A group whose key is missing in a column (null, or NaN) shows null
-    // there, whichever row came first.
+    // A group whose key is missing in a column (null, or NaN when it counts
+    // as null) shows null there, whichever row came first.
     fn key_series(&self) -> Result<Vec<Series>, RusticFramesError> {
         self.group_columns
             .iter()
@@ -349,7 +369,7 @@ impl GroupedDataFrame {
                     .groups
                     .firsts
                     .iter()
-                    .map(|&row| (!is_missing_key(col, row)).then_some(row))
+                    .map(|&row| (!is_missing_key(col, row, self.nan_is_null)).then_some(row))
                     .collect();
                 let idx = crate::utils::opt_indices_to_u32(&firsts)?;
                 let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
