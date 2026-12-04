@@ -322,3 +322,29 @@ pub(super) fn on_small_stack(f: impl FnOnce() + Send + 'static) {
         .join()
         .unwrap();
 }
+
+/// Runs `f` on a thread with a stack of `stack` bytes and fails if it has
+/// not finished after `limit`, without waiting for it: for the cost of the
+/// optimizer on long plans, with a limit far above the linear cost and far
+/// below a quadratic one, so that the test neither flakes nor waits minutes
+/// for a slow rewrite.
+pub(super) fn within(limit: std::time::Duration, stack: usize, f: impl FnOnce() + Send + 'static) {
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            f();
+            done.send(()).unwrap();
+        })
+        .unwrap();
+    match finished.recv_timeout(limit) {
+        Ok(()) => thread.join().unwrap(),
+        // `f` panicked: its panic is the failure.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic)
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("not done after {limit:?}"),
+    }
+}

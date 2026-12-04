@@ -3,7 +3,8 @@
 //! do not change the expected text; results are checked under every
 //! setting.
 
-use super::{check_all_optimized, check_optimized, on_small_stack};
+use super::{check_all_optimized, check_optimized, on_small_stack, within};
+use crate::lazy::plan::LogicalPlan;
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{DataFrame, Expr, RusticFramesError, Series, col, lit, lit_date};
 use arrow::array::Date32Array;
@@ -430,5 +431,58 @@ fn test_a_deep_chain_pushes_down_on_a_small_stack() {
             &**node,
             crate::lazy::plan::LogicalPlan::Filter { .. }
         ));
+    });
+}
+
+#[test]
+#[ignore = "M3: predicate pushdown is quadratic in chain length"]
+fn test_predicate_pushdown_is_linear_in_chain_length() {
+    // 20_000 selects that swap `a` and `b`, each followed by a filter on
+    // `a`: every filter passes every select below it, renamed at each.
+    // In a debug build, the whole test takes about 1.5 s with a linear
+    // rewrite and about two minutes with a quadratic one.
+    within(std::time::Duration::from_secs(15), 256 * 1024, || {
+        const N: usize = 20_000;
+        let df = DataFrame::new(vec![
+            Series::from("a", vec![1i32, 5, 3]),
+            Series::from("b", vec![4i32, 2, 6]),
+            Series::from("c", vec!["x", "y", "z"]),
+        ])
+        .unwrap();
+        let swap = || [col("b").alias("a"), col("a").alias("b"), col("c")];
+        // Thresholds below every value: every row stays.
+        let threshold = |i: usize| i64::try_from(i).unwrap() - 100_000;
+        let mut lf = df.lazy();
+        for i in 0..N {
+            lf = lf
+                .select_exprs(swap())
+                .filter(col("a").gt(lit(threshold(i))));
+        }
+        let o = OptimizeOptions::none().predicate_pushdown(true);
+        let plan = super::optimized(&lf, o).plan;
+        // The selects on top, then the filters, then the frame.
+        let mut node = &plan;
+        for _ in 0..N {
+            let LogicalPlan::Select { input, .. } = &**node else {
+                panic!("not a select");
+            };
+            node = input;
+        }
+        // The last filter is on top; the one after `i` selects reads `a`
+        // as `b` if `i` is odd.
+        for i in (0..N).rev() {
+            let LogicalPlan::Filter { input, predicate } = &**node else {
+                panic!("not a filter");
+            };
+            let column = if (i + 1) % 2 == 0 { "a" } else { "b" };
+            assert_eq!(
+                predicate.to_string(),
+                format!("{column} > {}", threshold(i))
+            );
+            node = input;
+        }
+        assert!(matches!(&**node, LogicalPlan::DataFrameScan { .. }));
+        // An even number of swaps.
+        crate::test_util::assert_bit_identical(&lf.collect_with(o).unwrap(), &df);
     });
 }
