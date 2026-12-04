@@ -270,7 +270,6 @@ fn test_sort_above_parallel_threshold_asc() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_above_parallel_threshold_desc_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
@@ -1405,7 +1404,6 @@ fn test_sort_float32_with_nan() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_float64_with_nan() {
     let s = Series::from("x", vec![1.0f64, f64::NAN, 2.0f64, f64::NAN, 0.5f64]);
     let df = DataFrame::new(vec![s]).unwrap();
@@ -1447,7 +1445,6 @@ fn test_sort_int64_descending() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_nulls_last_ascending_int() {
     let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
     let df = DataFrame::new(vec![s]).unwrap();
@@ -1458,7 +1455,6 @@ fn test_sort_nulls_last_ascending_int() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_nulls_last_descending_int() {
     let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
     let df = DataFrame::new(vec![s]).unwrap();
@@ -1469,7 +1465,6 @@ fn test_sort_nulls_last_descending_int() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_nulls_last_ascending_float() {
     let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
     let df = DataFrame::new(vec![s]).unwrap();
@@ -1480,7 +1475,6 @@ fn test_sort_nulls_last_ascending_float() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_nulls_last_descending_float() {
     let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
     let df = DataFrame::new(vec![s]).unwrap();
@@ -1491,7 +1485,6 @@ fn test_sort_nulls_last_descending_float() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_nulls_last_string() {
     let s = Series::from("x", vec![Some("b"), None, Some("a")]);
     let df = DataFrame::new(vec![s]).unwrap();

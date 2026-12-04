@@ -43,7 +43,6 @@ fn test_two_columns_mixed_directions() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_nulls_in_each_column_sort_last_in_both_directions() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
@@ -62,7 +61,6 @@ fn test_nulls_in_each_column_sort_last_in_both_directions() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_nan_is_missing_and_sorts_last_in_both_directions() {
     let df = DataFrame::new(vec![
         Series::from(
@@ -94,7 +92,6 @@ fn test_signed_zero_follows_total_cmp() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_null_and_nan_are_one_missing_value_in_float_keys() {
     // Rows 1 (NaN), 2 (null), 4 (NaN) are all missing: last, in row order,
     // whatever the direction; the second key never splits them apart.
@@ -361,14 +358,12 @@ fn check_against_naive(n_cols: usize, domain: u64) {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_matches_naive_reference_for_few_columns() {
     check_against_naive(2, 5);
     check_against_naive(3, 4);
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_matches_naive_reference_for_many_columns() {
     // Enough columns that the rank tuples no longer fit in 64, then 128 bits.
     check_against_naive(9, 3);
@@ -376,7 +371,6 @@ fn test_matches_naive_reference_for_many_columns() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_mixed_dtypes_match_naive_reference() {
     let n = 200;
     let mut rng = Lcg(99);
@@ -437,7 +431,6 @@ fn test_top_k_ties_straddling_the_boundary_keep_row_order() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_top_k_multi_column_with_nulls_and_nan() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
@@ -584,7 +577,6 @@ fn int_pattern<T>(convert: impl Fn(i64) -> T) -> Vec<Option<T>> {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_int32() {
     let col = Series::from("c", int_pattern(|v| v as i32));
     let asc = check_sortable(col, &INT_ASC, &INT_DESC);
@@ -592,7 +584,6 @@ fn test_sort_and_top_k_int32() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_int64() {
     let col = Series::from("c", int_pattern(|v| v * 10_000_000_000));
     let asc = check_sortable(col, &INT_ASC, &INT_DESC);
@@ -601,7 +592,6 @@ fn test_sort_and_top_k_int64() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_float32_and_float64() {
     // Null and NaN are one missing value, last in both directions; -0.0
     // before 0.0 under total_cmp.
@@ -629,7 +619,6 @@ fn test_sort_and_top_k_float32_and_float64() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_utf8() {
     // Byte order: "" < "Zed" < "apple" < "fig" < "pear".
     let col = Series::from(
@@ -651,7 +640,6 @@ fn test_sort_and_top_k_utf8() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_boolean() {
     let col = Series::from(
         "c",
@@ -662,7 +650,6 @@ fn test_sort_and_top_k_boolean() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_date32_and_date64() {
     use arrow::array::{Date32Array, Date64Array};
     use std::sync::Arc;
@@ -675,7 +662,6 @@ fn test_sort_and_top_k_date32_and_date64() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_sort_and_top_k_timestamps_in_every_unit() {
     use arrow::array::{
         TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
@@ -733,7 +719,6 @@ fn cmp_opt<T: Ord>(a: &Option<T>, b: &Option<T>, asc: bool) -> Ordering {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_large_four_key_sort_and_top_k_match_a_stable_reference() {
     let n = 70_000usize;
     let a: Vec<Option<i32>> = (0..n)

@@ -10,10 +10,15 @@ use arrow::datatypes::{DataType, TimeUnit};
 use std::cmp::Ordering;
 
 // A value that can be a sort key. Integers, dates, strings and booleans
-// compare with `Ord`; floats use `total_cmp`, which gives NaN a deterministic
-// position after every number and puts `-0.0` before `0.0`.
+// compare with `Ord`; floats use `total_cmp`, which puts `-0.0` before
+// `0.0`. NaN is a missing value, like null (see `key_at`).
 trait SortKey: Copy + Send + Sync {
     fn cmp_key(&self, other: &Self) -> Ordering;
+    // Missing values are sorted like nulls: last, in both directions.
+    #[inline]
+    fn is_missing(&self) -> bool {
+        false
+    }
 }
 
 macro_rules! sort_key_by {
@@ -27,29 +32,50 @@ macro_rules! sort_key_by {
     };
 }
 sort_key_by!(Ord::cmp => i32, i64, bool, &str);
-sort_key_by!(f32::total_cmp => f32);
-sort_key_by!(f64::total_cmp => f64);
 
-// Nulls sort first in both directions; `cmp` orders the non-null values.
+macro_rules! float_sort_key {
+    ($($t:ty),*) => {
+        $(impl SortKey for $t {
+            #[inline]
+            fn cmp_key(&self, other: &Self) -> Ordering {
+                self.total_cmp(other)
+            }
+            #[inline]
+            fn is_missing(&self) -> bool {
+                self.is_nan()
+            }
+        })*
+    };
+}
+float_sort_key!(f32, f64);
+
+// Missing values sort last in both directions (pandas `na_position="last"`);
+// `cmp` orders the present values.
 #[inline]
-fn nulls_first<K>(a: &Option<K>, b: &Option<K>, cmp: impl Fn(&K, &K) -> Ordering) -> Ordering {
+fn nulls_last<K>(a: &Option<K>, b: &Option<K>, cmp: impl Fn(&K, &K) -> Ordering) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Less,
-        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
         (Some(x), Some(y)) => cmp(x, y),
     }
 }
 
-// Descending order of non-null values (nulls stay first via `nulls_first`).
+// Descending order of present values (missing ones stay last via
+// `nulls_last`).
 #[inline]
 fn cmp_desc<K: SortKey>(a: &K, b: &K) -> Ordering {
     b.cmp_key(a)
 }
 
 #[inline]
-fn key_at<A: ArrayAccessor>(arr: A, i: usize) -> Option<A::Item> {
-    arr.is_valid(i).then(|| arr.value(i))
+fn key_at<A: ArrayAccessor>(arr: A, i: usize) -> Option<A::Item>
+where
+    A::Item: SortKey,
+{
+    arr.is_valid(i)
+        .then(|| arr.value(i))
+        .filter(|v| !v.is_missing())
 }
 
 // Something done with a typed sortable array. `with_sort_keys` downcasts a
@@ -109,9 +135,10 @@ fn par_sort_by<T: Send>(items: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync
 }
 
 // The result of sorting one column: the row order, and optionally a rank per
-// row (`ranks[row]`). Ranks are 0 for nulls and otherwise count the distinct
-// keys below the row's key, starting at 1, so equal keys share a rank and
-// ranks compare exactly like the keys in the requested direction.
+// row (`ranks[row]`). Ranks count the distinct present keys below the row's
+// key, starting at 1, so equal keys share a rank; missing values get the
+// rank above all of them. Ranks compare exactly like the keys in the
+// requested direction.
 struct Sorted {
     order: Vec<usize>,
     ranks: Vec<u32>,
@@ -139,6 +166,14 @@ fn sort_keyed_by<K: Send + Sync>(
                 ranks[*row] = rank;
             }
         }
+        // Missing values are last: one rank above every present key. There
+        // are at most `n - 1` present ranks when any value is missing, so
+        // this still fits the bits `order_by_ranks` reserves.
+        for (key, row) in &keyed {
+            if key.is_none() {
+                ranks[*row] = rank + 1;
+            }
+        }
     }
     Sorted {
         order: keyed.into_iter().map(|(_, i)| i).collect(),
@@ -146,7 +181,7 @@ fn sort_keyed_by<K: Send + Sync>(
     }
 }
 
-// Sorts one column, nulls first, with row order breaking ties.
+// Sorts one column, missing values last, with row order breaking ties.
 struct SortColumn {
     ascending: bool,
     ranks: bool,
@@ -161,13 +196,9 @@ impl SortKeyVisitor<'_> for SortColumn {
     {
         let keyed: Vec<_> = (0..arr.len()).map(|i| (key_at(arr, i), i)).collect();
         if self.ascending {
-            sort_keyed_by(
-                keyed,
-                |a, b| nulls_first(a, b, A::Item::cmp_key),
-                self.ranks,
-            )
+            sort_keyed_by(keyed, |a, b| nulls_last(a, b, A::Item::cmp_key), self.ranks)
         } else {
-            sort_keyed_by(keyed, |a, b| nulls_first(a, b, cmp_desc), self.ranks)
+            sort_keyed_by(keyed, |a, b| nulls_last(a, b, cmp_desc), self.ranks)
         }
     }
 }
@@ -193,9 +224,9 @@ impl<'a> SortKeyVisitor<'a> for RowCmpVisitor {
         A::Item: SortKey,
     {
         if self.ascending {
-            Box::new(move |a, b| nulls_first(&key_at(arr, a), &key_at(arr, b), A::Item::cmp_key))
+            Box::new(move |a, b| nulls_last(&key_at(arr, a), &key_at(arr, b), A::Item::cmp_key))
         } else {
-            Box::new(move |a, b| nulls_first(&key_at(arr, a), &key_at(arr, b), cmp_desc))
+            Box::new(move |a, b| nulls_last(&key_at(arr, a), &key_at(arr, b), cmp_desc))
         }
     }
 }
@@ -256,8 +287,9 @@ const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 
 impl DataFrame {
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
-    /// smallest-first, `false` for largest-first. Null values always sort
-    /// first, regardless of direction. Rows with equal keys keep their
+    /// smallest-first, `false` for largest-first. Missing values (nulls, and
+    /// NaN in float columns) always sort last, regardless of direction, like
+    /// pandas' `na_position="last"`. Rows with equal keys keep their
     /// original order.
     ///
     /// # Examples
@@ -280,7 +312,7 @@ impl DataFrame {
     }
 
     /// Sorts the `DataFrame` by a column in ascending order (smallest first).
-    /// Null values always sort first, regardless of direction.
+    /// Missing values (nulls, and NaN in float columns) always sort last.
     ///
     /// # Examples
     ///
@@ -298,7 +330,7 @@ impl DataFrame {
     }
 
     /// Sorts the `DataFrame` by a column in descending order (largest first).
-    /// Null values always sort first, regardless of direction.
+    /// Missing values (nulls, and NaN in float columns) still sort last.
     ///
     /// # Examples
     ///
@@ -320,10 +352,10 @@ impl DataFrame {
     /// `by` lists `(column, ascending)` pairs. The first pair decides the
     /// order, later pairs break ties, and rows equal on every key keep
     /// their original order (the sort is stable). Each column follows the
-    /// same conventions as [`DataFrame::sort_by`]: nulls sort first in both
-    /// directions (pandas' default is `na_position="last"`; this is a known
-    /// deviation), and floats are ordered with `total_cmp`, so `-0.0` sorts
-    /// before `0.0` and NaN after every number.
+    /// same conventions as [`DataFrame::sort_by`]: missing values (nulls, and
+    /// NaN in float columns, as in pandas) sort last in both directions,
+    /// within the group of rows tied on the earlier keys, and floats are
+    /// ordered with `total_cmp`, so `-0.0` sorts before `0.0`.
     ///
     /// `sort_by(c, asc)` is equivalent to `sort_by_columns(&[(c, asc)])`.
     ///
@@ -403,9 +435,9 @@ impl DataFrame {
     /// the `k` smallest rows are fully sorted, which is much cheaper for
     /// small `k`. A `k` larger than the frame gives the whole sorted frame;
     /// `k == 0` gives an empty frame with the same columns. The ordering
-    /// conventions are those of `sort_by_columns`: nulls first in both
-    /// directions (pandas' default is `na_position="last"`; this is a known
-    /// deviation) and floats by `total_cmp`.
+    /// conventions are those of `sort_by_columns`: missing values last in both
+    /// directions for nulls and NaN (pandas' `na_position="last"`) and
+    /// floats by `total_cmp`.
     ///
     /// # Examples
     ///

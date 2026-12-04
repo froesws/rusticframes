@@ -668,7 +668,6 @@ fn test_date_all_null_drop_null() {
 }
 
 #[test]
-#[ignore = "parity: nulls sort last not implemented yet"]
 fn test_date_sort_with_nulls() {
     // ascending by date, then nulls last
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(vec![
