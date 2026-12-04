@@ -3,8 +3,14 @@
 //! the [`lazy` module documentation](super#optimization) for the rewrites
 //! and the guarantees.
 
+mod analysis;
+mod projection;
+mod schemas;
+mod walk;
+
 use super::plan::LogicalPlan;
 use super::{execute, explain};
+use crate::RusticFramesError;
 use std::sync::Arc;
 
 /// Which rewrites [`LazyFrame::collect_with`](super::LazyFrame::collect_with)
@@ -97,14 +103,17 @@ impl Default for OptimizeOptions {
 /// [`verify`].
 pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc<LogicalPlan> {
     // One pass per rule, each once, in a fixed order; each pass binds its
-    // field here, so a new field cannot be forgotten. None exists yet.
+    // field here, so a new field cannot be forgotten.
     let OptimizeOptions {
         predicate_pushdown: _,
         filter_merge: _,
         top_k: _,
-        projection_pushdown: _,
+        projection_pushdown,
     } = options;
-    let optimized = Arc::clone(plan);
+    let mut optimized = Arc::clone(plan);
+    if projection_pushdown {
+        optimized = pass(&optimized, projection::pushdown);
+    }
     // A pass that changes nothing returns its input, so an unchanged plan
     // needs no check.
     if Arc::ptr_eq(&optimized, plan) {
@@ -112,6 +121,18 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
     } else {
         verify(plan, optimized)
     }
+}
+
+// `rule` applied to `plan`, or `plan` itself if the rule fails, which it
+// does only on an invalid plan: a bug, since `collect` validates first.
+fn pass(
+    plan: &Arc<LogicalPlan>,
+    rule: fn(&Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, RusticFramesError>,
+) -> Arc<LogicalPlan> {
+    rule(plan).unwrap_or_else(|e| {
+        debug_assert!(false, "an optimizer pass failed: {e:?}");
+        Arc::clone(plan)
+    })
 }
 
 /// `optimized` when its zero-row result has `plan`'s names and dtypes, else

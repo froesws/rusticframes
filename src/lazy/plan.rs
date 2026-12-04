@@ -90,6 +90,82 @@ impl LogicalPlan {
         }
     }
 
+    /// A copy of this node over `inputs`, which replace its own inputs in
+    /// [`inputs`](LogicalPlan::inputs) order (one each); a leaf takes none.
+    /// The node's own arguments are cloned (frames and expressions share
+    /// their data).
+    pub(crate) fn with_inputs(&self, inputs: Vec<Arc<LogicalPlan>>) -> LogicalPlan {
+        assert_eq!(
+            inputs.len(),
+            self.inputs().len(),
+            "one new input per input of the node"
+        );
+        let mut inputs = inputs.into_iter();
+        let mut input = || inputs.next().expect("counted above");
+        match self {
+            LogicalPlan::DataFrameScan { df } => LogicalPlan::DataFrameScan { df: df.clone() },
+            LogicalPlan::ParquetScan { path, schema } => LogicalPlan::ParquetScan {
+                path: Arc::clone(path),
+                schema: Arc::clone(schema),
+            },
+            LogicalPlan::Filter { predicate, .. } => LogicalPlan::Filter {
+                input: input(),
+                predicate: predicate.clone(),
+            },
+            LogicalPlan::Select { exprs, .. } => LogicalPlan::Select {
+                input: input(),
+                exprs: exprs.clone(),
+            },
+            LogicalPlan::WithColumns { exprs, .. } => LogicalPlan::WithColumns {
+                input: input(),
+                exprs: exprs.clone(),
+            },
+            LogicalPlan::Aggregate {
+                keys,
+                options,
+                aggs,
+                ..
+            } => LogicalPlan::Aggregate {
+                input: input(),
+                keys: keys.clone(),
+                options: *options,
+                aggs: aggs.clone(),
+            },
+            LogicalPlan::Sort { by, options, .. } => LogicalPlan::Sort {
+                input: input(),
+                by: by.clone(),
+                options: *options,
+            },
+            LogicalPlan::TopK { by, k, options, .. } => LogicalPlan::TopK {
+                input: input(),
+                by: by.clone(),
+                k: *k,
+                options: *options,
+            },
+            LogicalPlan::Head { n, .. } => LogicalPlan::Head {
+                input: input(),
+                n: *n,
+            },
+            LogicalPlan::Join {
+                left_on,
+                right_on,
+                how,
+                options,
+                ..
+            } => LogicalPlan::Join {
+                left: input(),
+                right: input(),
+                left_on: left_on.clone(),
+                right_on: right_on.clone(),
+                how: *how,
+                options: *options,
+            },
+            LogicalPlan::Concat { inputs: old } => LogicalPlan::Concat {
+                inputs: (0..old.len()).map(|_| input()).collect(),
+            },
+        }
+    }
+
     // Moves the node's inputs out, leaving an empty `Concat` in each `Arc`
     // slot (`Concat` with no inputs has nothing to drop).
     fn take_inputs(&mut self) -> Vec<Arc<LogicalPlan>> {

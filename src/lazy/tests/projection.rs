@@ -46,7 +46,6 @@ fn assert_pruned(
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_a_frame_source_keeps_only_the_needed_columns() {
     let df = df();
     for df in [df.clone(), df.head(1), df.head(0)] {
@@ -66,7 +65,6 @@ fn test_a_frame_source_keeps_only_the_needed_columns() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_filter_sort_top_k_and_head_need_their_own_columns() {
     let df = df();
     assert_pruned(
@@ -92,7 +90,6 @@ fn test_filter_sort_top_k_and_head_need_their_own_columns() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_identity_selects_are_removed() {
     let df = df();
     // Exactly the input's columns, in order: gone.
@@ -141,7 +138,6 @@ fn test_identity_selects_are_removed() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_with_columns_keeps_replaced_columns_in_place() {
     let df = df();
     let exprs = [
@@ -174,7 +170,6 @@ fn test_with_columns_keeps_replaced_columns_in_place() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_an_unused_failing_expression_still_runs_on_its_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, i32::MAX]),
@@ -198,7 +193,6 @@ fn test_an_unused_failing_expression_still_runs_on_its_columns() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_group_by_needs_its_keys_and_aggregated_columns() {
     let df = df();
     assert_pruned(
@@ -222,7 +216,6 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_joins_prune_both_sides() {
     let (df, right) = (df(), right());
     let lazies = [
@@ -268,7 +261,6 @@ fn test_joins_prune_both_sides() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_a_join_is_not_pruned_where_that_would_rename_a_column() {
     // The right `v` is `v_right` because the left side has a `v`.
     let left = DataFrame::new(vec![
@@ -310,7 +302,6 @@ fn test_a_join_is_not_pruned_where_that_would_rename_a_column() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_concat_inputs_give_exactly_the_needed_columns() {
     let df = df();
     // The filter needs `a` too, so its input gets a select of `b`.
@@ -346,7 +337,6 @@ fn test_concat_inputs_give_exactly_the_needed_columns() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_a_source_needed_only_for_its_row_count_keeps_its_first_column() {
     let (df, right) = (df(), right());
     for df in [df.clone(), df.head(1), df.head(0)] {
@@ -384,7 +374,6 @@ fn test_a_source_needed_only_for_its_row_count_keeps_its_first_column() {
 // TPC-H Q3's shape over in-memory tables: three filtered sources, two
 // joins, a computed revenue, a group-by, then sort and head.
 #[test]
-#[ignore = "M3: projection pushdown not implemented yet"]
 fn test_tpch_q3_shape_reads_only_the_needed_columns() {
     let customer = DataFrame::new(vec![
         Series::from("c_custkey", vec![1i64, 2, 3]),

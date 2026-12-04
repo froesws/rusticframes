@@ -51,6 +51,32 @@
 //! [`collect_with`](LazyFrame::collect_with);
 //! `collect_with(OptimizeOptions::none())` runs the plan as built.
 //!
+//! The rewrites:
+//!
+//! - **Projection pushdown**: every step gets only the columns the steps
+//!   after it need, so in-memory sources are narrowed to those columns
+//!   (their arrays are shared, not copied), and a `select_exprs` that
+//!   would only repeat its input's columns is removed.
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series, col, lit};
+//!
+//! let df = DataFrame::new(vec![
+//!     Series::from("a", vec![1i32, 2, 3]),
+//!     Series::from("b", vec![0.5, 1.5, 2.5]),
+//!     Series::from("c", vec!["x", "y", "z"]),
+//! ])
+//! .unwrap();
+//! let lf = df.lazy().filter(col("a").gt(lit(1))).select_exprs([col("b")]);
+//! // `c` is never carried.
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "SELECT [b]\n  FILTER a > 1\n    DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! let eager = df.filter(col("a").gt(lit(1))).unwrap().select_exprs([col("b")]).unwrap();
+//! assert_eq!(lf.collect().unwrap(), eager);
+//! ```
+//!
 //! No rewrite changes what a query returns or how it fails, for any
 //! options:
 //!

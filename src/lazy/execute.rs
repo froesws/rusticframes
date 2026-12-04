@@ -61,16 +61,7 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
     let mut results: Vec<DataFrame> = Vec::new();
     while let Some(step) = todo.pop() {
         match step {
-            Step::Visit(LogicalPlan::DataFrameScan { df }) => results.push(match mode {
-                Mode::Data => df.clone(),
-                Mode::Schema => df.head(0),
-            }),
-            Step::Visit(LogicalPlan::ParquetScan { path, schema }) => results.push(match mode {
-                Mode::Data => read_scanned(path, schema)?,
-                Mode::Schema => {
-                    batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema)))?
-                }
-            }),
+            Step::Visit(node) if node.inputs().is_empty() => results.push(leaf(node, mode)?),
             Step::Visit(node) => {
                 todo.push(Step::Apply(node));
                 // Pushed in reverse, so the leftmost input runs first.
@@ -83,6 +74,36 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
+}
+
+// What a leaf gives the walk in `mode`.
+fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
+    match node {
+        LogicalPlan::DataFrameScan { df } => Ok(match mode {
+            Mode::Data => df.clone(),
+            Mode::Schema => df.head(0),
+        }),
+        LogicalPlan::ParquetScan { path, schema } => match mode {
+            Mode::Data => read_scanned(path, schema),
+            Mode::Schema => batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema))),
+        },
+        // An empty concat is the only inner node without inputs.
+        _ => apply(node, Vec::new()),
+    }
+}
+
+/// The zero-row result of `node` given the zero-row results of its inputs
+/// (in [`LogicalPlan::inputs`] order): one step of [`schema`]'s walk, for
+/// the optimizer.
+pub(super) fn zero_rows(
+    node: &LogicalPlan,
+    inputs: Vec<DataFrame>,
+) -> Result<DataFrame, RusticFramesError> {
+    if node.inputs().is_empty() {
+        leaf(node, Mode::Schema)
+    } else {
+        apply(node, inputs)
+    }
 }
 
 // The one eager call of an inner node, over its inputs' results (in

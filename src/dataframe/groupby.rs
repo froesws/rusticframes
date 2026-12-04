@@ -569,6 +569,11 @@ impl AggExpr {
         self
     }
 
+    /// The aggregated column (`None` for `count`).
+    pub(crate) fn column(&self) -> Option<&Arc<str>> {
+        self.column.as_ref()
+    }
+
     // The default name, before the `_agg` suffix for a clash with a key.
     fn base_name(&self) -> String {
         match &self.column {
