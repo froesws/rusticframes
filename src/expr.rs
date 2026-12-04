@@ -2734,6 +2734,38 @@ mod tests {
     }
 
     #[test]
+    fn test_is_in_mixed_kinds_error_message() {
+        let df = set_frame();
+        let int = Literal::Int64(1);
+        let float = Literal::Float64(1.0);
+        let text = Literal::Utf8("a".into());
+        let flag = Literal::Boolean(true);
+        let date = Literal::Date32(0);
+        let cases = [
+            vec![int.clone(), text.clone()],
+            vec![float.clone(), flag.clone()],
+            vec![int.clone(), float.clone(), date.clone()],
+            vec![text.clone(), int.clone()],
+            vec![text.clone(), flag.clone()],
+            vec![flag.clone(), float.clone()],
+            vec![flag.clone(), text.clone()],
+            vec![date.clone(), int.clone()],
+            vec![date.clone(), text.clone()],
+        ];
+        for values in cases {
+            let err = col("i").is_in(values.clone()).evaluate(&df).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    RusticFramesError::TypeMismatch(m)
+                        if m == "is_in values must be of one kind (Int64 and Float64 may be mixed)"
+                ),
+                "{values:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn test_is_null_and_is_not_null() {
         let df = set_frame();
         let s = col("a32").is_null().evaluate(&df).unwrap();
