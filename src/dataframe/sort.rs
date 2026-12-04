@@ -396,7 +396,7 @@ const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 /// [`DataFrame::top_k_with`].
 ///
 /// The default is pandas' behaviour: missing values last, NaN missing.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SortOptions {
     /// Put missing values last (the default) or first, in both directions.
     pub nulls_last: bool,
@@ -413,6 +413,29 @@ impl Default for SortOptions {
             nulls_last: true,
             nan_is_null: true,
         }
+    }
+}
+
+impl SortOptions {
+    /// The default options (pandas' behaviour); the same as
+    /// [`SortOptions::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        todo!("followups: SortOptions::new")
+    }
+
+    /// Sets [`SortOptions::nulls_last`]: put missing values last (`true`, the
+    /// default) or first.
+    #[must_use]
+    pub fn nulls_last(self, nulls_last: bool) -> Self {
+        todo!("followups: SortOptions::nulls_last({self:?}, {nulls_last})")
+    }
+
+    /// Sets [`SortOptions::nan_is_null`]: treat NaN as missing (`true`, the
+    /// default) or as a number above `+inf` (`false`, Arrow's order).
+    #[must_use]
+    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
+        todo!("followups: SortOptions::nan_is_null({self:?}, {nan_is_null})")
     }
 }
 

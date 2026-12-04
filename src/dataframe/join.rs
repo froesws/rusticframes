@@ -60,7 +60,7 @@ use arrow::datatypes::DataType;
 ///
 /// The default is pandas `merge`: missing keys match each other, and NaN is
 /// the same missing value as null.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JoinOptions {
     /// A null key matches the null keys of the other side (the default).
     /// When `false` a null key matches nothing, not even another null; left
@@ -78,6 +78,29 @@ impl Default for JoinOptions {
             nulls_equal: true,
             nan_is_null: true,
         }
+    }
+}
+
+impl JoinOptions {
+    /// The default options (pandas' behaviour); the same as
+    /// [`JoinOptions::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        todo!("followups: JoinOptions::new")
+    }
+
+    /// Sets [`JoinOptions::nulls_equal`]: whether a missing key matches the
+    /// missing keys of the other side (`true`, the default, as in pandas).
+    #[must_use]
+    pub fn nulls_equal(self, nulls_equal: bool) -> Self {
+        todo!("followups: JoinOptions::nulls_equal({self:?}, {nulls_equal})")
+    }
+
+    /// Sets [`JoinOptions::nan_is_null`]: treat NaN keys as missing (`true`,
+    /// the default) or as a value that only matches NaN (`false`).
+    #[must_use]
+    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
+        todo!("followups: JoinOptions::nan_is_null({self:?}, {nan_is_null})")
     }
 }
 

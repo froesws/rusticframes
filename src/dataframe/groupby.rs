@@ -175,7 +175,7 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
 ///
 /// The default matches [`DataFrame::group_by`]: missing keys form groups,
 /// and NaN is a missing key like null.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GroupByOptions {
     /// Drop the rows that have a missing key (null, or NaN in a float
     /// column) in any key column, like pandas' default `dropna=True`. When
@@ -195,6 +195,29 @@ impl Default for GroupByOptions {
             dropna: false,
             nan_is_null: true,
         }
+    }
+}
+
+impl GroupByOptions {
+    /// The default options (pandas' behaviour); the same as
+    /// [`GroupByOptions::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        todo!("followups: GroupByOptions::new")
+    }
+
+    /// Sets [`GroupByOptions::dropna`]: drop rows with a missing key (`true`)
+    /// or keep them as a group of their own (`false`, the default).
+    #[must_use]
+    pub fn dropna(self, dropna: bool) -> Self {
+        todo!("followups: GroupByOptions::dropna({self:?}, {dropna})")
+    }
+
+    /// Sets [`GroupByOptions::nan_is_null`]: treat NaN keys as missing
+    /// (`true`, the default) or as a group of their own (`false`).
+    #[must_use]
+    pub fn nan_is_null(self, nan_is_null: bool) -> Self {
+        todo!("followups: GroupByOptions::nan_is_null({self:?}, {nan_is_null})")
     }
 }
 
