@@ -124,19 +124,20 @@ fn float_sum_masked<T: Elem>(v: &[T], valid: &[u64]) -> f64 {
     reduce_f64(acc)
 }
 
-// Exact: a block holds at most 2^14 rows, so i64 lanes cannot overflow.
+// Exact for every integer type up to 32 bits: a block holds at most 2^14
+// rows, so i64 lanes cannot overflow (2^14 * 2^32 = 2^46).
 #[inline(always)]
-fn i32_sum(v: &[i32]) -> i128 {
+fn wide_sum<T: Copy + Into<i64>>(v: &[T]) -> i128 {
     let mut acc = [0i64; LANES];
-    for_each_lane(v, |j, x| acc[j] += i64::from(x));
+    for_each_lane(v, |j, x| acc[j] += x.into());
     acc.iter().map(|&a| i128::from(a)).sum()
 }
 
 #[inline(always)]
-fn i32_sum_masked(v: &[i32], valid: &[u64]) -> i128 {
+fn wide_sum_masked<T: Copy + Into<i64>>(v: &[T], valid: &[u64]) -> i128 {
     let mut acc = [0i64; LANES];
     for_each_lane_masked(v, valid, |j, x, keep| {
-        acc[j] += if keep { i64::from(x) } else { 0 };
+        acc[j] += if keep { x.into() } else { 0 };
     });
     acc.iter().map(|&a| i128::from(a)).sum()
 }
@@ -163,6 +164,23 @@ fn i64_sum_masked(v: &[i64], valid: &[u64]) -> i128 {
     parts.total()
 }
 
+// `u64` needs no sign part: `x = hi * 2^32 + lo`, summed in 64-bit lanes.
+#[inline(always)]
+fn u64_sum(v: &[u64]) -> i128 {
+    let mut parts = SplitSum::default();
+    for_each_lane(v, |j, x| parts.add(j, x as i64));
+    parts.total_unsigned()
+}
+
+#[inline(always)]
+fn u64_sum_masked(v: &[u64], valid: &[u64]) -> i128 {
+    let mut parts = SplitSum::default();
+    for_each_lane_masked(v, valid, |j, x, keep| {
+        parts.add(j, if keep { x as i64 } else { 0 })
+    });
+    parts.total_unsigned()
+}
+
 #[derive(Default)]
 struct SplitSum {
     lo: [u64; LANES],
@@ -180,9 +198,20 @@ impl SplitSum {
     }
 
     #[inline(always)]
+    fn sum(a: &[u64; LANES]) -> i128 {
+        a.iter().map(|&x| i128::from(x)).sum::<i128>()
+    }
+
+    // The values were signed (`x as i64` of the bit pattern).
+    #[inline(always)]
     fn total(&self) -> i128 {
-        let sum = |a: &[u64; LANES]| a.iter().map(|&x| i128::from(x)).sum::<i128>();
-        (sum(&self.hi) << 32) + sum(&self.lo) - (sum(&self.neg) << 64)
+        (Self::sum(&self.hi) << 32) + Self::sum(&self.lo) - (Self::sum(&self.neg) << 64)
+    }
+
+    // The values were unsigned: the sign bits are part of `hi`.
+    #[inline(always)]
+    fn total_unsigned(&self) -> i128 {
+        (Self::sum(&self.hi) << 32) + Self::sum(&self.lo)
     }
 }
 
@@ -333,41 +362,30 @@ macro_rules! float_sum_for {
 float_sum_for!(f64);
 float_sum_for!(f32);
 
-impl IntSum for i32 {
-    fn sum(level: SimdLevel, v: &[i32]) -> i128 {
-        multiversion!(fn k(v: &[i32]) -> i128 = i32_sum;);
-        k(level, v)
-    }
-    fn sum_masked(level: SimdLevel, v: &[i32], valid: &[u64]) -> i128 {
-        multiversion!(fn k(v: &[i32], valid: &[u64]) -> i128 = i32_sum_masked;);
-        k(level, v, valid)
-    }
-}
-
-impl IntSum for i64 {
-    fn sum(level: SimdLevel, v: &[i64]) -> i128 {
-        multiversion!(fn k(v: &[i64]) -> i128 = i64_sum;);
-        k(level, v)
-    }
-    fn sum_masked(level: SimdLevel, v: &[i64], valid: &[u64]) -> i128 {
-        multiversion!(fn k(v: &[i64], valid: &[u64]) -> i128 = i64_sum_masked;);
-        k(level, v, valid)
-    }
-}
-
-macro_rules! int_sum_stub {
-    ($($t:ty),*) => {$(
+macro_rules! int_sum_for {
+    ($($t:ty => $sum:path, $masked:path;)*) => {$(
         impl IntSum for $t {
-            fn sum(_: SimdLevel, _: &[$t]) -> i128 {
-                todo!("parity: Series sum and mean for every integer type")
+            fn sum(level: SimdLevel, v: &[$t]) -> i128 {
+                multiversion!(fn k(v: &[$t]) -> i128 = $sum;);
+                k(level, v)
             }
-            fn sum_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> i128 {
-                todo!("parity: Series sum and mean for every integer type")
+            fn sum_masked(level: SimdLevel, v: &[$t], valid: &[u64]) -> i128 {
+                multiversion!(fn k(v: &[$t], valid: &[u64]) -> i128 = $masked;);
+                k(level, v, valid)
             }
         }
     )*};
 }
-int_sum_stub!(i8, i16, u8, u16, u32, u64);
+int_sum_for! {
+    i8 => wide_sum::<i8>, wide_sum_masked::<i8>;
+    i16 => wide_sum::<i16>, wide_sum_masked::<i16>;
+    i32 => wide_sum::<i32>, wide_sum_masked::<i32>;
+    u8 => wide_sum::<u8>, wide_sum_masked::<u8>;
+    u16 => wide_sum::<u16>, wide_sum_masked::<u16>;
+    u32 => wide_sum::<u32>, wide_sum_masked::<u32>;
+    i64 => i64_sum, i64_sum_masked;
+    u64 => u64_sum, u64_sum_masked;
+}
 
 // ------------------------------------------------------------- drivers --
 
@@ -632,7 +650,6 @@ mod tests {
     macro_rules! int_width_sum_tests {
         ($($name:ident: $arr:ident, $ty:ty),* $(,)?) => {$(
             #[test]
-            #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
             fn $name() {
                 for len in LENS {
                     for nulls in [false, true] {

@@ -15,16 +15,20 @@ use crate::kernels::simd_level;
 use crate::series::Series;
 use arrow::array::{Array, PrimitiveArray};
 use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int32Type,
-    Int64Type, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType,
+    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int8Type,
+    Int16Type, Int32Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 
 impl Series {
     /// Sum of all non-null values. Returns `0.0` if all values are null.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
-    /// Always returns `f64`.
+    /// Supports every integer width (`Int8` to `Int64`, `UInt8` to `UInt64`),
+    /// `Float32` and `Float64` columns. Always returns `f64`.
+    ///
+    /// Integer sums are exact and never wrap or overflow (pandas wraps an
+    /// `int64`/`uint64` sum past its range); the exact total is rounded to
+    /// `f64` once, at the end, so totals above 2^53 may be rounded.
     ///
     /// # Examples
     ///
@@ -36,12 +40,21 @@ impl Series {
     ///
     /// let s2 = Series::from("y", vec![1i64, 2, 3]);
     /// assert_eq!(s2.sum().unwrap(), 6.0);
+    ///
+    /// let s3 = Series::from("z", vec![200u8, 100]);
+    /// assert_eq!(s3.sum().unwrap(), 300.0);
     /// ```
     pub fn sum(&self) -> Result<f64, RusticFramesError> {
         let level = simd_level();
         match self.dtype() {
+            DataType::Int8 => Ok(agg::sum_int(level, self.primitive::<Int8Type>()?) as f64),
+            DataType::Int16 => Ok(agg::sum_int(level, self.primitive::<Int16Type>()?) as f64),
             DataType::Int32 => Ok(agg::sum_int(level, self.primitive::<Int32Type>()?) as f64),
             DataType::Int64 => Ok(agg::sum_int(level, self.primitive::<Int64Type>()?) as f64),
+            DataType::UInt8 => Ok(agg::sum_int(level, self.primitive::<UInt8Type>()?) as f64),
+            DataType::UInt16 => Ok(agg::sum_int(level, self.primitive::<UInt16Type>()?) as f64),
+            DataType::UInt32 => Ok(agg::sum_int(level, self.primitive::<UInt32Type>()?) as f64),
+            DataType::UInt64 => Ok(agg::sum_int(level, self.primitive::<UInt64Type>()?) as f64),
             DataType::Float32 => Ok(agg::sum_float(level, self.primitive::<Float32Type>()?)),
             DataType::Float64 => Ok(agg::sum_float(level, self.primitive::<Float64Type>()?)),
             _ => Err(RusticFramesError::OperationNotSupported(format!(
@@ -54,7 +67,8 @@ impl Series {
     /// Arithmetic mean of all non-null values. Returns `f64::NAN` if the
     /// `Series` is empty or all values are null (mean of empty set is undefined).
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// Supports every integer width, `Float32` and `Float64` columns. Always
+    /// returns `f64`, like pandas.
     ///
     /// # Examples
     ///
@@ -66,7 +80,16 @@ impl Series {
     /// ```
     pub fn mean(&self) -> Result<f64, RusticFramesError> {
         match self.dtype() {
-            DataType::Int32 | DataType::Int64 | DataType::Float32 | DataType::Float64 => {
+            DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64 => {
                 let sum = self.sum()?;
                 let count = self.count_non_null();
                 if count == 0 {

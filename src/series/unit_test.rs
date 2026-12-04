@@ -3187,24 +3187,17 @@ macro_rules! int_sum_mean_tests {
 }
 
 int_sum_mean_tests!(
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_int8: i8,
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_int16: i16,
     test_sum_mean_int32_exact: i32,
     test_sum_mean_int64_exact: i64,
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_uint8: u8,
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_uint16: u16,
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_uint32: u32,
-    #[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
     test_sum_mean_uint64: u64,
 );
 
 #[test]
-#[ignore = "parity: Series sum and mean for every integer type not implemented yet"]
 fn test_sum_uint64_does_not_wrap() {
     // pandas wraps a uint64 sum past 2^64 - 1 (four times 2^63 gives 0);
     // the sum here is exact and only rounded to f64 at the end.
