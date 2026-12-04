@@ -12,7 +12,7 @@ const BYS: [&[(&str, bool)]; 6] = [
     &[("d", true), ("s", false), ("f32", true), ("i32", false)],
 ];
 
-fn every_sort_options() -> Vec<SortOptions> {
+pub(super) fn every_sort_options() -> Vec<SortOptions> {
     let mut out = Vec::new();
     for nulls_last in [true, false] {
         for nan_is_null in [true, false] {
@@ -29,7 +29,7 @@ fn every_sort_options() -> Vec<SortOptions> {
 // 80 rows: the fixture in several row orders, so the eager top_k has both
 // paths to take (selection for k < 80 / 8, a full sort above), with ties
 // between copies.
-fn big() -> DataFrame {
+pub(super) fn big() -> DataFrame {
     let df = fixture();
     let mut parts = vec![df.clone()];
     for c in ["i32", "s", "f64", "d", "u8", "b", "i64", "f32", "i32"] {

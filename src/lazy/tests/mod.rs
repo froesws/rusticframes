@@ -22,6 +22,7 @@ mod scan_parquet;
 mod select;
 mod sort;
 mod top_k;
+mod top_k_rewrite;
 
 use super::{LazyFrame, OptimizeOptions};
 use crate::test_util::assert_bit_identical;
