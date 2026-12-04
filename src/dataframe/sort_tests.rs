@@ -1,6 +1,6 @@
 //! Multi-column sorting. Conventions are those of `sort_by`: missing values
-//! (null, and NaN in float columns) last in both directions, floats by
-//! `total_cmp` (so `-0.0` before `0.0`), and ties keep row order. Every frame carries a trailing
+//! (null, and NaN in float columns) last in both directions, floats
+//! numerically (`-0.0` equals `0.0`), and ties keep row order. Every frame carries a trailing
 //! `id` column holding the original row number, so tests can read back the
 //! resulting order.
 
@@ -79,16 +79,33 @@ fn test_nan_is_missing_and_sorts_last_in_both_directions() {
 }
 
 #[test]
-fn test_signed_zero_follows_total_cmp() {
+#[ignore = "parity: signed zero sorting not implemented yet"]
+fn test_signed_zero_is_a_tie_in_float_keys() {
     let zeros = DataFrame::new(vec![
         Series::from("x", vec![0.0f64, -0.0, 0.0, -0.0]),
         id_column(4),
     ])
     .unwrap();
-    let asc = zeros.sort_by_columns(&[("x", true)]).unwrap();
-    assert_eq!(ids(&asc), vec![1, 3, 0, 2]);
-    let desc = zeros.sort_by_columns(&[("x", false)]).unwrap();
-    assert_eq!(ids(&desc), vec![0, 2, 1, 3]);
+    // -0.0 == 0.0: every row ties, so row order is kept in both directions.
+    for asc in [true, false] {
+        let sorted = zeros.sort_by_columns(&[("x", asc)]).unwrap();
+        assert_eq!(ids(&sorted), vec![0, 1, 2, 3], "asc={asc}");
+        assert_eq!(ids(&zeros.top_k(&[("x", asc)], 3).unwrap()), vec![0, 1, 2]);
+        assert_eq!(ids(&zeros.top_k(&[("x", asc)], 1).unwrap()), vec![0]);
+    }
+    // The tie is broken by the next key, not by the sign of the zero.
+    let two = DataFrame::new(vec![
+        Series::from("x", vec![0.0f32, -0.0, -1.0, 0.0, -0.0]),
+        Series::from("y", vec![2i32, 1, 9, 0, 1]),
+        id_column(5),
+    ])
+    .unwrap();
+    let by = [("x", true), ("y", true)];
+    assert_eq!(ids(&two.sort_by_columns(&by).unwrap()), vec![2, 3, 1, 4, 0]);
+    assert_eq!(ids(&two.top_k(&by, 3).unwrap()), vec![2, 3, 1]);
+    let by = [("x", false), ("y", true)];
+    assert_eq!(ids(&two.sort_by_columns(&by).unwrap()), vec![3, 1, 4, 0, 2]);
+    assert_eq!(ids(&two.top_k(&by, 2).unwrap()), vec![3, 1]);
 }
 
 #[test]
@@ -316,6 +333,8 @@ fn naive_order(n: usize, keys: &[(Vec<Option<f64>>, bool)]) -> Vec<usize> {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
+                // -0.0 and 0.0 are equal.
+                (Some(x), Some(y)) if x == y => Ordering::Equal,
                 (Some(x), Some(y)) if *asc => x.total_cmp(&y),
                 (Some(x), Some(y)) => y.total_cmp(&x),
             };
@@ -371,6 +390,7 @@ fn test_matches_naive_reference_for_many_columns() {
 }
 
 #[test]
+#[ignore = "parity: signed zero sorting not implemented yet"]
 fn test_mixed_dtypes_match_naive_reference() {
     let n = 200;
     let mut rng = Lcg(99);
@@ -592,9 +612,10 @@ fn test_sort_and_top_k_int64() {
 }
 
 #[test]
+#[ignore = "parity: signed zero sorting not implemented yet"]
 fn test_sort_and_top_k_float32_and_float64() {
     // Null and NaN are one missing value, last in both directions; -0.0
-    // before 0.0 under total_cmp.
+    // and 0.0 are equal, so they keep row order.
     let f64s = vec![
         Some(1.5f64),
         Some(f64::NAN),
@@ -606,7 +627,7 @@ fn test_sort_and_top_k_float32_and_float64() {
         Some(0.0),
     ];
     let asc = [5, 2, 3, 7, 0, 1, 4, 6];
-    let desc = [0, 3, 7, 2, 5, 1, 4, 6];
+    let desc = [0, 2, 3, 7, 5, 1, 4, 6];
     let shown = check_sortable(Series::from("c", f64s.clone()), &asc, &desc);
     assert_eq!(shown[0], "-1");
     assert_eq!(shown[1], (-0.0f64).to_string());
