@@ -658,13 +658,18 @@ fn evaluate_binary(
         BinaryOp::Rem => l.modulo(&r),
         _ => unreachable!("comparisons and logic are evaluated separately"),
     }?;
-    let name = format!(
+    let name = binary_name(op, left, right);
+    Ok(result.derived(name, result.data().clone()))
+}
+
+// The result name of `left op right`, e.g. `price * (1.0 - disc)`.
+fn binary_name(op: BinaryOp, left: &Expr, right: &Expr) -> String {
+    format!(
         "{} {} {}",
         operand_name(left),
         op.symbol(),
         operand_name(right)
-    );
-    Ok(result.derived(name, result.data().clone()))
+    )
 }
 
 // Evaluates a comparison `left op right` into a boolean mask.
@@ -682,12 +687,7 @@ fn evaluate_comparison(
         (None, Some(b)) => compare_with_literal(op, &left.evaluate(df)?, b)?,
         (None, None) => compare_columns(op, &left.evaluate(df)?, &right.evaluate(df)?)?,
     };
-    let name = format!(
-        "{} {} {}",
-        operand_name(left),
-        op.symbol(),
-        operand_name(right)
-    );
+    let name = binary_name(op, left, right);
     Ok(Series::new(name, Arc::new(mask)))
 }
 
@@ -806,12 +806,7 @@ fn evaluate_logic(
         BinaryOp::Or => l.or(&r),
         _ => unreachable!("only logical operators reach here"),
     }?;
-    let name = format!(
-        "{} {} {}",
-        operand_name(left),
-        op.symbol(),
-        operand_name(right)
-    );
+    let name = binary_name(op, left, right);
     Ok(result.derived(name, result.data().clone()))
 }
 
@@ -837,11 +832,6 @@ fn evaluate_is_in(
 // The literals of an `is_in` list as one series: one kind, except that
 // Int64 and Float64 mix into Float64.
 fn literal_list(values: &[Literal]) -> Result<Series, RusticFramesError> {
-    let mixed = || {
-        RusticFramesError::TypeMismatch(
-            "is_in values must be of one kind (Int64 and Float64 may be mixed)".to_string(),
-        )
-    };
     let data: ArrayRef = match &values[0] {
         Literal::Int64(_) | Literal::Float64(_) => {
             if values.iter().all(|v| matches!(v, Literal::Int64(_))) {
@@ -859,44 +849,49 @@ fn literal_list(values: &[Literal]) -> Result<Series, RusticFramesError> {
                             let one = literal_series(v, Some(&DataType::Float64), 1)?;
                             one.data().as_primitive::<Float64Type>().value(0)
                         }
-                        _ => return Err(mixed()),
+                        _ => return Err(mixed_kinds()),
                     });
                 }
                 Arc::new(Float64Array::from(floats))
             }
         }
-        Literal::Utf8(_) => {
-            let strings: Option<Vec<&str>> = values
-                .iter()
-                .map(|v| match v {
-                    Literal::Utf8(s) => Some(s.as_str()),
-                    _ => None,
-                })
-                .collect();
-            Arc::new(StringArray::from_iter_values(strings.ok_or_else(mixed)?))
-        }
-        Literal::Boolean(_) => {
-            let bools: Option<Vec<bool>> = values
-                .iter()
-                .map(|v| match v {
-                    Literal::Boolean(b) => Some(*b),
-                    _ => None,
-                })
-                .collect();
-            Arc::new(BooleanArray::from(bools.ok_or_else(mixed)?))
-        }
-        Literal::Date32(_) => {
-            let dates: Option<Vec<i32>> = values
-                .iter()
-                .map(|v| match v {
-                    Literal::Date32(d) => Some(*d),
-                    _ => None,
-                })
-                .collect();
-            Arc::new(Date32Array::from(dates.ok_or_else(mixed)?))
-        }
+        Literal::Utf8(_) => Arc::new(StringArray::from_iter_values(all_of(
+            values,
+            |v| match v {
+                Literal::Utf8(s) => Some(s.as_str()),
+                _ => None,
+            },
+        )?)),
+        Literal::Boolean(_) => Arc::new(BooleanArray::from(all_of(values, |v| match v {
+            Literal::Boolean(b) => Some(*b),
+            _ => None,
+        })?)),
+        Literal::Date32(_) => Arc::new(Date32Array::from(all_of(values, |v| match v {
+            Literal::Date32(d) => Some(*d),
+            _ => None,
+        })?)),
     };
     Ok(Series::new("values", data))
+}
+
+// `pick` of every literal of an `is_in` list, or the mixed-kinds error if
+// it rejects one.
+fn all_of<'a, T>(
+    values: &'a [Literal],
+    pick: impl Fn(&'a Literal) -> Option<T>,
+) -> Result<Vec<T>, RusticFramesError> {
+    values
+        .iter()
+        .map(pick)
+        .collect::<Option<_>>()
+        .ok_or_else(mixed_kinds)
+}
+
+// The error of an `is_in` list mixing kinds (other than Int64 with Float64).
+fn mixed_kinds() -> RusticFramesError {
+    RusticFramesError::TypeMismatch(
+        "is_in values must be of one kind (Int64 and Float64 may be mixed)".to_string(),
+    )
 }
 
 // Evaluates `inner is null` (or `is not null` if `null` is false).
