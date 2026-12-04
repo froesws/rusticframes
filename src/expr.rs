@@ -546,10 +546,75 @@ impl Not for Expr {
 /// aliases show as `AS name` instead of replacing the expression, and an
 /// operand that is itself arithmetic, a comparison, a logical combination
 /// or an alias is wrapped in parentheses.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{col, lit, lit_date};
+///
+/// let revenue = (col("price") * (lit(1.0) - col("disc"))).alias("revenue");
+/// assert_eq!(revenue.to_string(), "price * (1.0 - disc) AS revenue");
+/// let late = col("shipped").gt(lit_date(1995, 3, 15)) & col("name").eq(lit("O'Brien"));
+/// assert_eq!(late.to_string(), "(shipped > 1995-03-15) & (name == 'O''Brien')");
+/// assert_eq!((!col("x").is_null()).to_string(), "!(x is null)");
+/// ```
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("M2: Display for Expr {self:?} (width {:?})", f.width())
+        match self {
+            Expr::Column(name) => f.write_str(name),
+            Expr::Literal(value) => f.write_str(&literal_text(value)),
+            Expr::Alias { expr, name } => write!(f, "{expr} AS {name}"),
+            Expr::Binary { op, left, right } => {
+                write!(f, "{} {} {}", Operand(left), op.symbol(), Operand(right))
+            }
+            Expr::Not(inner) => match inner.as_ref() {
+                Expr::Column(_) | Expr::Literal(_) | Expr::Not(_) => write!(f, "!{inner}"),
+                _ => write!(f, "!({inner})"),
+            },
+            Expr::IsIn { expr, values } => {
+                write!(f, "{} in (", Operand(expr))?;
+                for (i, value) in values.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(&literal_text(value))?;
+                }
+                f.write_str(")")
+            }
+            Expr::IsNull(inner) => write!(f, "{} is null", Operand(inner)),
+            Expr::IsNotNull(inner) => write!(f, "{} is not null", Operand(inner)),
+            Expr::StartsWith { expr, prefix } => {
+                write!(f, "{} starts with {}", Operand(expr), quoted(prefix))
+            }
+        }
     }
+}
+
+// An operand of a binary or postfix expression as `Display` prints it:
+// wrapped in parentheses when it is itself binary or an alias.
+struct Operand<'a>(&'a Expr);
+
+impl fmt::Display for Operand<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Expr::Binary { .. } | Expr::Alias { .. } => write!(f, "({})", self.0),
+            other => write!(f, "{other}"),
+        }
+    }
+}
+
+// A literal as `Display` prints it: like `literal_display`, with strings in
+// single quotes.
+fn literal_text(value: &Literal) -> String {
+    match value {
+        Literal::Utf8(v) => quoted(v),
+        other => literal_display(other),
+    }
+}
+
+// `text` in single quotes, with each `'` inside doubled (SQL style).
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 // Evaluates `left op right` against `df`, applying literal coercion.
@@ -2834,7 +2899,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_columns_and_literals() {
         shows(col("l_shipdate"), "l_shipdate");
         shows(col("col A"), "col A");
@@ -2854,7 +2918,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_quotes_strings_and_doubles_quotes() {
         shows(lit("BUILDING"), "'BUILDING'");
         shows(lit("O'Brien"), "'O''Brien'");
@@ -2867,7 +2930,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_binary_operators() {
         shows(col("a") + col("b"), "a + b");
         shows(col("a") - lit(1), "a - 1");
@@ -2889,7 +2951,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_wraps_nested_operands_in_parentheses() {
         // The top level has no parentheses; a binary operand always has them.
         shows(
@@ -2910,7 +2971,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_aliases() {
         // At the top level the aliased expression is not wrapped.
         shows(
@@ -2932,7 +2992,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_not() {
         shows(!col("flag"), "!flag");
         shows(!lit(true), "!true");
@@ -2950,7 +3009,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_membership_nulls_and_prefixes() {
         shows(col("x").is_in([1, 2]), "x in (1, 2)");
         shows(col("x").is_in([1.0, 2.5]), "x in (1.0, 2.5)");
@@ -2984,7 +3042,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M2: Display for expressions not implemented yet"]
     fn test_display_is_not_the_result_name() {
         // `Display` is a separate printer: result names stay as they were.
         let df = DataFrame::new(vec![
