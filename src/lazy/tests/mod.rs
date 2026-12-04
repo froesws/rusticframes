@@ -9,6 +9,7 @@
 mod core;
 mod group_by;
 mod select;
+mod sort;
 
 use super::LazyFrame;
 use crate::test_util::assert_bit_identical;

@@ -64,7 +64,7 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use crate::{AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError};
+use crate::{AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError, SortOptions};
 use arrow::datatypes::SchemaRef;
 use plan::LogicalPlan;
 use std::sync::Arc;
@@ -260,6 +260,38 @@ impl LazyFrame {
             keys: columns.iter().map(|&c| Arc::from(c)).collect(),
             options,
         }
+    }
+
+    /// Sorts by one column, as [`DataFrame::sort_by`].
+    pub fn sort_by(&self, column: &str, ascending: bool) -> LazyFrame {
+        todo!("M2: LazyFrame::sort_by {column:?} {ascending:?}")
+    }
+
+    /// Sorts by one column, smallest first, as [`DataFrame::sort_by_asc`].
+    pub fn sort_by_asc(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyFrame::sort_by_asc {column:?}")
+    }
+
+    /// Sorts by one column, largest first, as [`DataFrame::sort_by_desc`].
+    pub fn sort_by_desc(&self, column: &str) -> LazyFrame {
+        todo!("M2: LazyFrame::sort_by_desc {column:?}")
+    }
+
+    /// Sorts by several columns, each `(name, ascending)`, as
+    /// [`DataFrame::sort_by_columns`].
+    pub fn sort_by_columns(&self, by: &[(&str, bool)]) -> LazyFrame {
+        todo!("M2: LazyFrame::sort_by_columns {by:?}")
+    }
+
+    /// Sorts by several columns with [`SortOptions`], as
+    /// [`DataFrame::sort_by_columns_with`].
+    pub fn sort_by_columns_with(&self, by: &[(&str, bool)], options: SortOptions) -> LazyFrame {
+        todo!("M2: LazyFrame::sort_by_columns_with {by:?} {options:?}")
+    }
+
+    /// The first `n` rows, as [`DataFrame::head`].
+    pub fn head(&self, n: usize) -> LazyFrame {
+        todo!("M2: LazyFrame::head {n}")
     }
 
     /// The names and dtypes of the result, in order, without running the
