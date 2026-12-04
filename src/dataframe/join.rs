@@ -74,6 +74,7 @@ use arrow::datatypes::DataType;
 /// assert_eq!(JoinOptions::new(), JoinOptions::default());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct JoinOptions {
     /// A null key matches the null keys of the other side (the default).
     /// When `false` a null key matches nothing, not even another null; left

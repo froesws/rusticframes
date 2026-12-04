@@ -410,6 +410,7 @@ const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 /// assert_eq!(SortOptions::new(), SortOptions::default());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SortOptions {
     /// Put missing values last (the default) or first, in both directions.
     pub nulls_last: bool,

@@ -189,6 +189,7 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
 /// assert_eq!(GroupByOptions::new(), GroupByOptions::default());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct GroupByOptions {
     /// Drop the rows that have a missing key (null, or NaN in a float
     /// column) in any key column, like pandas' default `dropna=True`. When
