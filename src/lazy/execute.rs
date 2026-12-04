@@ -129,19 +129,28 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
 // promises (`schema()`, and the validation `collect` did).
 fn read_scanned(path: &str, schema: &SchemaRef) -> Result<DataFrame, RusticFramesError> {
     let df = read_parquet(path)?;
-    let now: Vec<String> = df
-        .columns()
-        .iter()
-        .map(|s| format!("{}: {}", s.name(), s.dtype()))
-        .collect();
-    let then: Vec<String> = schema
-        .fields()
-        .iter()
-        .map(|f| format!("{}: {}", f.name(), f.data_type()))
-        .collect();
-    if now == then {
+    // Compared as names and `DataType`s, not as text: `DataType`'s
+    // `Display` does not escape nested field names, so different schemas
+    // can print alike.
+    let unchanged = df.columns().len() == schema.fields().len()
+        && df
+            .columns()
+            .iter()
+            .zip(schema.fields())
+            .all(|(s, f)| s.name() == f.name() && s.dtype() == f.data_type());
+    if unchanged {
         Ok(df)
     } else {
+        let then: Vec<String> = schema
+            .fields()
+            .iter()
+            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .collect();
+        let now: Vec<String> = df
+            .columns()
+            .iter()
+            .map(|s| format!("{}: {}", s.name(), s.dtype()))
+            .collect();
         Err(RusticFramesError::SchemaMismatch(format!(
             "{path:?} changed after scan_parquet: its columns were [{}], now [{}]",
             then.join(", "),

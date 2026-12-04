@@ -137,7 +137,6 @@ fn list_frame(name: &str, child: &str) -> DataFrame {
 }
 
 #[test]
-#[ignore = "M2: changed Parquet schemas with the same text not fixed yet"]
 fn test_schema_change_with_the_same_text_is_a_schema_mismatch() {
     // `DataType`'s `Display` does not escape a list's child field name, so
     // two different schemas can print alike as "name: dtype": the change
