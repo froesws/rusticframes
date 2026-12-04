@@ -6,13 +6,13 @@ use crate::lazy::{LazyFrame, scan_parquet};
 use crate::{AggExpr, DataFrame, RusticFramesError, Series, col, lit, read_parquet, write_parquet};
 
 // `df` written to a fresh temporary file, removed when the guard drops.
-fn file_of(df: &DataFrame, stem: &str) -> TempFile {
+pub(super) fn file_of(df: &DataFrame, stem: &str) -> TempFile {
     let file = TempFile::new(stem, "parquet");
     write_parquet(df, path(&file)).unwrap();
     file
 }
 
-fn path(file: &TempFile) -> &str {
+pub(super) fn path(file: &TempFile) -> &str {
     file.path.to_str().unwrap()
 }
 

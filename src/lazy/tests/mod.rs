@@ -12,6 +12,7 @@ mod group_by;
 mod join;
 mod optimize;
 mod projection;
+mod projection_parquet;
 mod random_plans;
 mod scan_parquet;
 mod select;
