@@ -82,10 +82,14 @@
 //!   change which rows it keeps, toward the sources, so those steps
 //!   process fewer rows: sorts, other filters, and `select_exprs` and
 //!   `with_columns` when the filter reads none of the columns they
-//!   compute (a renamed column is read under its old name). Filters,
-//!   `select_exprs` and `with_columns` that can fail on values (integer
-//!   `+`, `-`, `*` and `%`) stop it: they always see the rows they see as
-//!   built. `head` and `top_k` stop it too.
+//!   compute (a renamed column is read under its old name). A filter that
+//!   reads one side of an inner join goes into that side (a `_right`
+//!   column is read under the right side's name); below a left join only
+//!   one that reads the left side does, and none goes below an outer
+//!   join, since filtering first would change which rows get nulls.
+//!   Filters, `select_exprs` and `with_columns` that can fail on values
+//!   (integer `+`, `-`, `*` and `%`) stop it: they always see the rows
+//!   they see as built. `head` and `top_k` stop it too.
 //!
 //! ```
 //! use rusticframes::{DataFrame, Series, col, lit};
@@ -103,6 +107,16 @@
 //! assert_eq!(
 //!     lf.explain_optimized().unwrap(),
 //!     "SORT BY [x ASC]\n  SELECT [a AS x, b]\n    FILTER a > 1\n      DATAFRAME [a, b] (3 rows)\n"
+//! );
+//! let right = DataFrame::new(vec![
+//!     Series::from("a", vec![1i32, 2]),
+//!     Series::from("b", vec![9.5, 0.5]),
+//! ])
+//! .unwrap();
+//! let lf = df.lazy().join_inner(&right.lazy(), "a", "a").filter(col("b_right").gt(lit(1.0)));
+//! assert_eq!(
+//!     lf.explain_optimized().unwrap(),
+//!     "JOIN INNER ON [a = a]\n  DATAFRAME [a, b] (3 rows)\n  FILTER b > 1.0\n    DATAFRAME [a, b] (2 rows)\n"
 //! );
 //! ```
 //!

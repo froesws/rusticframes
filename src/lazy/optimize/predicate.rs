@@ -22,8 +22,12 @@
 //! - `WithColumns` whose expressions cannot fail: a predicate passes when
 //!   it reads none of the columns the expressions produce.
 //! - `Sort`: every predicate passes (the sort is stable).
-//! - Anything else (`Head`, `TopK`, `Aggregate`, `Join`, `Concat`,
-//!   sources, a step that can fail): every predicate stays.
+//! - `Join`, inner: a predicate that reads only left columns goes to the
+//!   left input, one that reads only right columns to the right input
+//!   (renamed back from `_right` names). Left join: only the left-side
+//!   predicates go down. Outer join: none.
+//! - Anything else (`Head`, `TopK`, `Aggregate`, `Concat`, sources, a step
+//!   that can fail): every predicate stays.
 //!
 //! Predicates that stay are put back as one filter each, in the order
 //! they apply, right above the step that stopped them; merging them is
@@ -32,8 +36,9 @@
 use super::analysis::{column_refs, may_fail, node_may_fail, rename_columns};
 use super::schemas::Schemas;
 use super::walk::{DownUp, rebuilt, transform_down_up};
+use crate::dataframe::join::JoinType;
 use crate::lazy::plan::LogicalPlan;
-use crate::{Expr, RusticFramesError};
+use crate::{DataFrame, Expr, RusticFramesError};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -135,6 +140,41 @@ impl DownUp for Predicates {
                     pending.split(|p| column_refs(p).iter().all(|c| !outputs.contains(c)));
                 (State::keep(stay), vec![pass])
             }
+            LogicalPlan::Join {
+                left,
+                right,
+                right_on,
+                how,
+                ..
+            } if *how != JoinType::Outer => {
+                let (left_frame, right_frame) = (self.schemas.of(left)?, self.schemas.of(right)?);
+                let out = self.schemas.of(node)?;
+                let Some(origins) = origins(&left_frame, &right_frame, right_on, &out) else {
+                    return Ok(stop(pending));
+                };
+                // Whether every column `p` reads comes from the left input
+                // (`true`) or from the right one (`false`).
+                let only = |p: &Expr, left: bool| {
+                    column_refs(p).iter().all(|c| match origins.get(c) {
+                        Some(Side::Left) => left,
+                        Some(Side::Right(_)) => !left,
+                        None => false,
+                    })
+                };
+                let (to_left, rest) = pending.split(|p| only(p, true));
+                let (to_right, stay) = if *how == JoinType::Inner {
+                    rest.split(|p| only(p, false))
+                } else {
+                    (Pending::default(), rest)
+                };
+                let to_right = to_right.map(|p| {
+                    rename_columns(p, &|c| match &origins[c] {
+                        Side::Right(name) => Arc::clone(name),
+                        Side::Left => unreachable!("a right-side predicate"),
+                    })
+                });
+                (State::keep(stay), vec![to_left, to_right])
+            }
             LogicalPlan::DataFrameScan { .. }
             | LogicalPlan::ParquetScan { .. }
             | LogicalPlan::Aggregate { .. }
@@ -190,4 +230,48 @@ fn bare_column(expr: &Expr) -> Option<&Arc<str>> {
             _ => return None,
         }
     }
+}
+
+// Where a join's output column comes from.
+enum Side {
+    // The left input's column of the same name.
+    Left,
+    // The right input's column of this name.
+    Right(Arc<str>),
+}
+
+// The origin of every output column of a join (inner or left) whose
+// inputs and output have the zero-row frames `left`, `right` and `out`:
+// the left input's columns first, under their own names, then the right
+// input's columns that are not keys, in order, renamed or not. `None` if
+// the output does not have that shape.
+fn origins(
+    left: &DataFrame,
+    right: &DataFrame,
+    right_on: &[Arc<str>],
+    out: &DataFrame,
+) -> Option<HashMap<Arc<str>, Side>> {
+    let rights: Vec<&str> = right
+        .columns()
+        .iter()
+        .map(|c| c.name())
+        .filter(|name| !right_on.iter().any(|k| **k == **name))
+        .collect();
+    let width = left.columns().len();
+    if out.columns().len() != width + rights.len() {
+        return None;
+    }
+    let mut map = HashMap::with_capacity(out.columns().len());
+    for (i, column) in out.columns().iter().enumerate() {
+        let side = if i < width {
+            if left.columns()[i].name() != column.name() {
+                return None;
+            }
+            Side::Left
+        } else {
+            Side::Right(Arc::from(rights[i - width]))
+        };
+        map.insert(Arc::from(column.name()), side);
+    }
+    Some(map)
 }

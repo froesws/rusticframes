@@ -72,7 +72,6 @@ fn assert_join_filter(how: How, p: &Expr, expected: &str) {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_inner_join_sends_each_side_its_predicates() {
     // Left columns, the key included, go left.
     let p = col("a").gt(lit(0.0)) & col("k").neq(lit(4));
@@ -124,7 +123,6 @@ fn test_inner_join_sends_each_side_its_predicates() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_left_join_sends_only_left_predicates() {
     let p = col("a").gt(lit(0.0));
     assert_join_filter(
@@ -149,7 +147,6 @@ fn test_left_join_sends_only_left_predicates() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_outer_join_keeps_every_predicate() {
     for p in [
         col("a").gt(lit(0.0)),
@@ -186,7 +183,6 @@ fn test_outer_join_keeps_every_predicate() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_null_and_nan_keys_under_every_join_option() {
     // `a` and `w` carry NaN, `k` nulls: whatever matches what, the rows
     // a side's predicate removes are removed before the join instead.
@@ -233,7 +229,6 @@ fn test_null_and_nan_keys_under_every_join_option() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_multi_key_and_renamed_key_joins() {
     let (l, r) = (left(), right());
     // Keys with other names on the right: they are not in the output.
@@ -305,7 +300,6 @@ fn test_multi_key_and_renamed_key_joins() {
 }
 
 #[test]
-#[ignore = "M3: predicate pushdown through joins not implemented yet"]
 fn test_a_self_join_gets_a_filter_on_each_side() {
     let base = left().lazy().sort_by_asc("a");
     let lf = base
