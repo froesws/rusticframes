@@ -10,6 +10,7 @@ mod concat;
 mod core;
 mod group_by;
 mod join;
+mod random_plans;
 mod scan_parquet;
 mod select;
 mod sort;
