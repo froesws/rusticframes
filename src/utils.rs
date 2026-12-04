@@ -269,39 +269,10 @@ pub(crate) fn key_domain(dtype: &arrow::datatypes::DataType) -> KeyDomain {
 pub(crate) fn numeric_keys(
     col: &crate::Series,
 ) -> Result<Vec<Option<NumKey>>, crate::error::RusticFramesError> {
-    use arrow::datatypes::{
-        DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-        Int64Type, TimeUnit, TimestampMicrosecondType, TimestampMillisecondType,
-        TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type,
-        UInt64Type,
-    };
+    use arrow::datatypes::{DataType, Float32Type, Float64Type};
 
     let mut keys = vec![None; col.len()];
     match col.dtype() {
-        DataType::Int8 => fill_keys::<Int8Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Int16 => fill_keys::<Int16Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Int32 => fill_keys::<Int32Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Int64 => fill_keys::<Int64Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::UInt8 => fill_keys::<UInt8Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::UInt16 => fill_keys::<UInt16Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::UInt32 => fill_keys::<UInt32Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::UInt64 => fill_keys::<UInt64Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Date32 => fill_keys::<Date32Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Date64 => fill_keys::<Date64Type>(col, &mut keys, |v| int_key(v.into()))?,
-        DataType::Timestamp(unit, _) => match unit {
-            TimeUnit::Second => {
-                fill_keys::<TimestampSecondType>(col, &mut keys, |v| int_key(v.into()))?
-            }
-            TimeUnit::Millisecond => {
-                fill_keys::<TimestampMillisecondType>(col, &mut keys, |v| int_key(v.into()))?
-            }
-            TimeUnit::Microsecond => {
-                fill_keys::<TimestampMicrosecondType>(col, &mut keys, |v| int_key(v.into()))?
-            }
-            TimeUnit::Nanosecond => {
-                fill_keys::<TimestampNanosecondType>(col, &mut keys, |v| int_key(v.into()))?
-            }
-        },
         DataType::Float64 => fill_keys::<Float64Type>(col, &mut keys, f64_key)?,
         DataType::Float32 => fill_keys::<Float32Type>(col, &mut keys, |v| f64_key(v.into()))?,
         DataType::Boolean => {
@@ -311,12 +282,15 @@ pub(crate) fn numeric_keys(
                 *slot = arr.is_valid(i).then(|| int_key(i128::from(arr.value(i))));
             }
         }
-        _ => {
+        // Integers, dates and timestamps: the exact key of the raw value.
+        dtype => crate::dtype::with_primitive_type!(
+            dtype,
+            int | temporal,
+            |T| fill_keys::<T>(col, &mut keys, |v| int_key(v.into()))?,
             return Err(crate::error::RusticFramesError::TypeMismatch(format!(
-                "numeric key extraction not supported for {:?}",
-                col.dtype()
-            )));
-        }
+                "numeric key extraction not supported for {dtype:?}"
+            )))
+        ),
     }
     Ok(keys)
 }

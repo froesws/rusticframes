@@ -37,10 +37,11 @@
 //! value.
 
 use super::keys::{Groups, combine_ids, dense_ids};
+use crate::dtype::{unsupported, with_primitive_type};
 use crate::utils::ToF64;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
-use arrow::datatypes::{ArrowPrimitiveType, DataType};
+use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
 use std::fmt;
 use std::sync::Arc;
 
@@ -196,7 +197,6 @@ where
 fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> {
     use arrow::array::{Array, AsArray};
     use arrow::buffer::{BooleanBuffer, NullBuffer};
-    use arrow::datatypes::{Float32Type, Float64Type};
     fn convert<T: ArrowPrimitiveType>(
         a: &PrimitiveArray<T>,
         is_nan: fn(T::Native) -> bool,
@@ -661,39 +661,16 @@ impl GroupedDataFrame {
         is_max: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
-        macro_rules! pick {
-            ($t:ty) => {{
-                let arr = agg_col.downcast::<PrimitiveArray<$t>>()?;
-                group_arg_extremes(&self.groups, arr, is_max)
-            }};
-        }
-        let winners = match agg_col.dtype() {
-            DataType::Int8 => pick!(Int8Type),
-            DataType::Int16 => pick!(Int16Type),
-            DataType::Int32 => pick!(Int32Type),
-            DataType::Int64 => pick!(Int64Type),
-            DataType::UInt8 => pick!(UInt8Type),
-            DataType::UInt16 => pick!(UInt16Type),
-            DataType::UInt32 => pick!(UInt32Type),
-            DataType::UInt64 => pick!(UInt64Type),
-            DataType::Float32 => pick!(Float32Type),
-            DataType::Float64 => pick!(Float64Type),
-            DataType::Date32 => pick!(Date32Type),
-            DataType::Date64 => pick!(Date64Type),
-            DataType::Timestamp(TimeUnit::Second, _) => pick!(TimestampSecondType),
-            DataType::Timestamp(TimeUnit::Millisecond, _) => pick!(TimestampMillisecondType),
-            DataType::Timestamp(TimeUnit::Microsecond, _) => pick!(TimestampMicrosecondType),
-            DataType::Timestamp(TimeUnit::Nanosecond, _) => pick!(TimestampNanosecondType),
-            other => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "{}() not supported for {:?}",
-                    if is_max { "max" } else { "min" },
-                    other
-                )));
-            }
-        };
+        let winners = with_primitive_type!(
+            agg_col.dtype(),
+            number | temporal,
+            |T| group_arg_extremes(&self.groups, agg_col.primitive::<T>()?, is_max),
+            return Err(unsupported(
+                if is_max { "max()" } else { "min()" },
+                agg_col.dtype()
+            ))
+        );
         let idx = crate::utils::opt_indices_to_u32(&winners)?;
         let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
         Ok(agg_col.derived(name, values))
@@ -709,50 +686,59 @@ impl GroupedDataFrame {
         skipna: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
-        macro_rules! exact {
-            ($t:ty, $wide:ty) => {{
-                let arr = agg_col.downcast::<PrimitiveArray<$t>>()?;
-                let sums = group_sums_exact::<$t, $wide>(&self.groups, arr).ok_or_else(|| {
-                    RusticFramesError::ArithmeticOverflow(format!(
-                        "sum of column '{}' ({:?}) does not fit in {} for some group",
-                        column_name,
-                        agg_col.dtype(),
-                        stringify!($wide)
-                    ))
-                })?;
-                Series::from(name, sums)
-            }};
-        }
-        let out = match agg_col.dtype() {
-            DataType::Int8 => exact!(Int8Type, i64),
-            DataType::Int16 => exact!(Int16Type, i64),
-            DataType::Int32 => exact!(Int32Type, i64),
-            DataType::Int64 => exact!(Int64Type, i64),
-            DataType::UInt8 => exact!(UInt8Type, u64),
-            DataType::UInt16 => exact!(UInt16Type, u64),
-            DataType::UInt32 => exact!(UInt32Type, u64),
-            DataType::UInt64 => exact!(UInt64Type, u64),
-            DataType::Float32 => {
-                let arr = agg_col.downcast::<PrimitiveArray<Float32Type>>()?;
-                let sums = group_sums(&self.groups, arr, skipna);
-                // Accumulated in f64, rounded to f32 once per group.
-                let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
-                Series::from(name, sums)
-            }
-            DataType::Float64 => {
-                let arr = agg_col.downcast::<PrimitiveArray<Float64Type>>()?;
-                Series::from(name, group_sums(&self.groups, arr, skipna))
-            }
-            other => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "sum() not supported for {:?}",
-                    other
-                )));
-            }
-        };
+        let dtype = agg_col.dtype();
+        let out = with_primitive_type!(
+            dtype,
+            signed,
+            |T| self.exact_sums::<T, i64>(agg_col, "i64", name)?,
+            with_primitive_type!(
+                dtype,
+                unsigned,
+                |T| self.exact_sums::<T, u64>(agg_col, "u64", name)?,
+                match dtype {
+                    DataType::Float32 => {
+                        let sums =
+                            group_sums(&self.groups, agg_col.primitive::<Float32Type>()?, skipna);
+                        // Accumulated in f64, rounded to f32 once per group.
+                        let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
+                        Series::from(name, sums)
+                    }
+                    DataType::Float64 => Series::from(
+                        name,
+                        group_sums(&self.groups, agg_col.primitive::<Float64Type>()?, skipna),
+                    ),
+                    _ => return Err(unsupported("sum()", dtype)),
+                }
+            )
+        );
         Ok(out)
+    }
+
+    // Exact per-group sums of the integer column `agg_col` of type `T`, in
+    // the result type `W` (named `wide` in the overflow error).
+    fn exact_sums<T, W>(
+        &self,
+        agg_col: &Series,
+        wide: &str,
+        name: &str,
+    ) -> Result<Series, RusticFramesError>
+    where
+        T: ArrowPrimitiveType,
+        T::Native: Into<i128> + Into<W> + Copy,
+        W: Copy + Default + std::ops::Add<Output = W> + TryFrom<i128> + 'static,
+        Vec<W>: crate::IntoSeries,
+    {
+        let sums =
+            group_sums_exact::<T, W>(&self.groups, agg_col.primitive::<T>()?).ok_or_else(|| {
+                RusticFramesError::ArithmeticOverflow(format!(
+                    "sum of column '{}' ({:?}) does not fit in {} for some group",
+                    agg_col.name(),
+                    agg_col.dtype(),
+                    wide
+                ))
+            })?;
+        Ok(Series::from(name, sums))
     }
 
     // Per-group means as a `Float64` column.
@@ -762,71 +748,14 @@ impl GroupedDataFrame {
         skipna: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
-        macro_rules! apply {
-            ($f:ident) => {
-                match agg_col.dtype() {
-                    DataType::Int8 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Int8Type>>()?,
-                        skipna,
-                    ),
-                    DataType::Int16 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Int16Type>>()?,
-                        skipna,
-                    ),
-                    DataType::Int32 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Int32Type>>()?,
-                        skipna,
-                    ),
-                    DataType::Int64 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Int64Type>>()?,
-                        skipna,
-                    ),
-                    DataType::UInt8 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<UInt8Type>>()?,
-                        skipna,
-                    ),
-                    DataType::UInt16 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<UInt16Type>>()?,
-                        skipna,
-                    ),
-                    DataType::UInt32 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<UInt32Type>>()?,
-                        skipna,
-                    ),
-                    DataType::UInt64 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<UInt64Type>>()?,
-                        skipna,
-                    ),
-                    DataType::Float32 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Float32Type>>()?,
-                        skipna,
-                    ),
-                    DataType::Float64 => $f(
-                        &self.groups,
-                        agg_col.downcast::<PrimitiveArray<Float64Type>>()?,
-                        skipna,
-                    ),
-                    _ => {
-                        return Err(RusticFramesError::OperationNotSupported(format!(
-                            "mean() not supported for {:?}",
-                            agg_col.dtype()
-                        )));
-                    }
-                }
-            };
-        }
-        Ok(Series::from(name, apply!(group_means)))
+        let means = with_primitive_type!(
+            agg_col.dtype(),
+            number,
+            |T| group_means(&self.groups, agg_col.primitive::<T>()?, skipna),
+            return Err(unsupported("mean()", agg_col.dtype()))
+        );
+        Ok(Series::from(name, means))
     }
 
     /// Several aggregates at once: the key columns, then one column per

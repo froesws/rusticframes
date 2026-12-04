@@ -222,6 +222,18 @@ impl crate::IntoDatum for &ScalarValue {
 }
 
 impl ScalarValue {
+    // The date or timestamp of `dtype` whose raw count is `v` (an `i32`
+    // for `Date32`, an `i64` otherwise).
+    pub(crate) fn temporal(v: impl Into<i64>, dtype: &DataType) -> ScalarValue {
+        let v = v.into();
+        match dtype {
+            DataType::Date32 => ScalarValue::Date32(v as i32),
+            DataType::Date64 => ScalarValue::Date64(v),
+            DataType::Timestamp(unit, tz) => ScalarValue::Timestamp(v, *unit, tz.clone()),
+            other => unreachable!("not a date or timestamp type: {other:?}"),
+        }
+    }
+
     // The value as a one-row array of its own type; `None` for Null.
     fn to_array(&self) -> Option<arrow::array::ArrayRef> {
         use arrow::array::*;

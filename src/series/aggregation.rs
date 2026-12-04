@@ -11,17 +11,14 @@
 //! long columns across threads (`rayon` feature). Results are identical,
 //! bit for bit, whichever path runs.
 
+use crate::dtype::{is_float, is_integer, unsupported, with_primitive_type};
 use crate::error::RusticFramesError;
-use crate::kernels::agg;
+use crate::kernels::agg::{self, IntSum};
 use crate::kernels::simd_level;
 use crate::scalar::ScalarValue;
 use crate::series::Series;
-use arrow::array::{Array, PrimitiveArray};
-use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Float32Type, Float64Type, Int8Type,
-    Int16Type, Int32Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
-    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
-};
+use arrow::array::Array;
+use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
 /// [`Series::std_with`], [`Series::var_with`],
@@ -158,40 +155,40 @@ impl Series {
     /// assert!(matches!(arrow, ScalarValue::Float64(v) if v.is_nan()));
     /// ```
     pub fn sum_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
-        let level = simd_level();
-        macro_rules! signed {
-            ($t:ty) => {
-                i64::try_from(agg::sum_int(level, self.primitive::<$t>()?))
-                    .map(ScalarValue::Int64)
-                    .map_err(|_| self.sum_overflow("i64"))
-            };
-        }
-        macro_rules! unsigned {
-            ($t:ty) => {
-                u64::try_from(agg::sum_int(level, self.primitive::<$t>()?))
-                    .map(ScalarValue::UInt64)
-                    .map_err(|_| self.sum_overflow("u64"))
-            };
-        }
-        match self.dtype() {
-            DataType::Int8 => signed!(Int8Type),
-            DataType::Int16 => signed!(Int16Type),
-            DataType::Int32 => signed!(Int32Type),
-            DataType::Int64 => signed!(Int64Type),
-            DataType::UInt8 => unsigned!(UInt8Type),
-            DataType::UInt16 => unsigned!(UInt16Type),
-            DataType::UInt32 => unsigned!(UInt32Type),
-            DataType::UInt64 => unsigned!(UInt64Type),
-            // Accumulated in f64; a Float32 total is rounded to f32 once.
-            DataType::Float32 => Ok(ScalarValue::Float32(
-                self.float_sum(options.skipna)?.0 as f32,
-            )),
-            DataType::Float64 => Ok(ScalarValue::Float64(self.float_sum(options.skipna)?.0)),
-            _ => Err(RusticFramesError::OperationNotSupported(format!(
-                "sum() not supported for {:?}",
-                self.dtype()
-            ))),
-        }
+        let dtype = self.dtype();
+        with_primitive_type!(
+            dtype,
+            signed,
+            |T| self.exact_sum::<T, i64>("i64"),
+            with_primitive_type!(
+                dtype,
+                unsigned,
+                |T| self.exact_sum::<T, u64>("u64"),
+                match dtype {
+                    // Accumulated in f64; a Float32 total is rounded to f32 once.
+                    DataType::Float32 => Ok(ScalarValue::Float32(
+                        self.float_sum(options.skipna)?.0 as f32,
+                    )),
+                    DataType::Float64 => {
+                        Ok(ScalarValue::Float64(self.float_sum(options.skipna)?.0))
+                    }
+                    _ => Err(unsupported("sum()", dtype)),
+                }
+            )
+        )
+    }
+
+    // The exact sum of an integer column of type `T` in the result type `W`
+    // (named `result` in the overflow error).
+    fn exact_sum<T, W>(&self, result: &str) -> Result<ScalarValue, RusticFramesError>
+    where
+        T: ArrowPrimitiveType,
+        T::Native: IntSum,
+        W: TryFrom<i128> + Into<ScalarValue>,
+    {
+        W::try_from(agg::sum_int(simd_level(), self.primitive::<T>()?))
+            .map(Into::into)
+            .map_err(|_| self.sum_overflow(result))
     }
 
     // The `f64` sum of a float column and the number of valid NaN values it
@@ -199,26 +196,19 @@ impl Series {
     // propagates). Errors for any other dtype.
     fn float_sum(&self, skipna: bool) -> Result<(f64, usize), RusticFramesError> {
         let level = simd_level();
-        match (self.dtype(), skipna) {
-            (DataType::Float32, true) => Ok(agg::sum_float_skipnan(
-                level,
-                self.primitive::<Float32Type>()?,
-            )),
-            (DataType::Float64, true) => Ok(agg::sum_float_skipnan(
-                level,
-                self.primitive::<Float64Type>()?,
-            )),
-            (DataType::Float32, false) => {
-                Ok((agg::sum_float(level, self.primitive::<Float32Type>()?), 0))
-            }
-            (DataType::Float64, false) => {
-                Ok((agg::sum_float(level, self.primitive::<Float64Type>()?), 0))
-            }
-            _ => Err(RusticFramesError::OperationNotSupported(format!(
-                "sum() not supported for {:?}",
-                self.dtype()
-            ))),
-        }
+        with_primitive_type!(
+            self.dtype(),
+            float,
+            |T| {
+                let arr = self.primitive::<T>()?;
+                Ok(if skipna {
+                    agg::sum_float_skipnan(level, arr)
+                } else {
+                    (agg::sum_float(level, arr), 0)
+                })
+            },
+            Err(unsupported("sum()", self.dtype()))
+        )
     }
 
     // The error for an integer total outside the result type.
@@ -235,22 +225,12 @@ impl Series {
     // float accumulator. Used by `mean`, `std` and `var`.
     fn sum_f64(&self) -> Result<f64, RusticFramesError> {
         let level = simd_level();
-        match self.dtype() {
-            DataType::Int8 => Ok(agg::sum_int(level, self.primitive::<Int8Type>()?) as f64),
-            DataType::Int16 => Ok(agg::sum_int(level, self.primitive::<Int16Type>()?) as f64),
-            DataType::Int32 => Ok(agg::sum_int(level, self.primitive::<Int32Type>()?) as f64),
-            DataType::Int64 => Ok(agg::sum_int(level, self.primitive::<Int64Type>()?) as f64),
-            DataType::UInt8 => Ok(agg::sum_int(level, self.primitive::<UInt8Type>()?) as f64),
-            DataType::UInt16 => Ok(agg::sum_int(level, self.primitive::<UInt16Type>()?) as f64),
-            DataType::UInt32 => Ok(agg::sum_int(level, self.primitive::<UInt32Type>()?) as f64),
-            DataType::UInt64 => Ok(agg::sum_int(level, self.primitive::<UInt64Type>()?) as f64),
-            DataType::Float32 => Ok(agg::sum_float(level, self.primitive::<Float32Type>()?)),
-            DataType::Float64 => Ok(agg::sum_float(level, self.primitive::<Float64Type>()?)),
-            _ => Err(RusticFramesError::OperationNotSupported(format!(
-                "sum() not supported for {:?}",
-                self.dtype()
-            ))),
-        }
+        with_primitive_type!(
+            self.dtype(),
+            int,
+            |T| Ok(agg::sum_int(level, self.primitive::<T>()?) as f64),
+            Ok(self.float_sum(false)?.0)
+        )
     }
 
     /// Arithmetic mean of all non-null values. NaN values in float columns
@@ -297,23 +277,13 @@ impl Series {
     /// assert!(s.mean_with(AggOptions::new().skipna(false)).unwrap().is_nan());
     /// ```
     pub fn mean_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
-        match self.dtype() {
-            DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64 => Ok(Self::mean_of(self.sum_f64()?, self.count_non_null())),
-            DataType::Float32 | DataType::Float64 => {
-                let (sum, skipped) = self.float_sum(options.skipna)?;
-                Ok(Self::mean_of(sum, self.count_non_null() - skipped))
-            }
-            _ => Err(RusticFramesError::OperationNotSupported(format!(
-                "mean() not supported for {:?}",
-                self.dtype()
-            ))),
+        if is_integer(self.dtype()) {
+            Ok(Self::mean_of(self.sum_f64()?, self.count_non_null()))
+        } else if is_float(self.dtype()) {
+            let (sum, skipped) = self.float_sum(options.skipna)?;
+            Ok(Self::mean_of(sum, self.count_non_null() - skipped))
+        } else {
+            Err(unsupported("mean()", self.dtype()))
         }
     }
 
@@ -524,85 +494,48 @@ impl Series {
         // A float column without NaN takes the same kernels whether or not
         // NaN is skipped (see `agg::sum_float_skipnan`), so its result does
         // not depend on `skipna`.
-        if skipna && matches!(self.dtype(), DataType::Float32 | DataType::Float64) {
+        if skipna && is_float(self.dtype()) {
             let (sum, skipped) = self.float_sum(true)?;
             let count = count - skipped;
             if count < 2 {
                 return Ok((0.0, 0));
             }
             let mean = sum / count as f64;
-            let m2 = if self.dtype() == &DataType::Float32 {
-                agg::sum_sq_dev_skipnan(level, self.primitive::<Float32Type>()?, mean)
-            } else {
-                agg::sum_sq_dev_skipnan(level, self.primitive::<Float64Type>()?, mean)
-            };
+            let m2 = with_primitive_type!(
+                self.dtype(),
+                float,
+                |T| agg::sum_sq_dev_skipnan(level, self.primitive::<T>()?, mean),
+                return Err(unsupported("std/var", self.dtype()))
+            );
             return Ok((m2, count));
         }
         let mean = self.sum_f64()? / count as f64;
-        let m2 = match self.dtype() {
-            DataType::Int8 => agg::sum_sq_dev(level, self.primitive::<Int8Type>()?, mean),
-            DataType::Int16 => agg::sum_sq_dev(level, self.primitive::<Int16Type>()?, mean),
-            DataType::Int32 => agg::sum_sq_dev(level, self.primitive::<Int32Type>()?, mean),
-            DataType::Int64 => agg::sum_sq_dev(level, self.primitive::<Int64Type>()?, mean),
-            DataType::UInt8 => agg::sum_sq_dev(level, self.primitive::<UInt8Type>()?, mean),
-            DataType::UInt16 => agg::sum_sq_dev(level, self.primitive::<UInt16Type>()?, mean),
-            DataType::UInt32 => agg::sum_sq_dev(level, self.primitive::<UInt32Type>()?, mean),
-            DataType::UInt64 => agg::sum_sq_dev(level, self.primitive::<UInt64Type>()?, mean),
-            DataType::Float32 => agg::sum_sq_dev(level, self.primitive::<Float32Type>()?, mean),
-            DataType::Float64 => agg::sum_sq_dev(level, self.primitive::<Float64Type>()?, mean),
-            _ => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "std/var not supported for {:?}",
-                    self.dtype()
-                )));
-            }
-        };
+        let m2 = with_primitive_type!(
+            self.dtype(),
+            number,
+            |T| agg::sum_sq_dev(level, self.primitive::<T>()?, mean),
+            return Err(unsupported("std/var", self.dtype()))
+        );
         Ok((m2, count))
     }
 
     // Shared min/max dispatch: compares in the native type and wraps the
     // winner in the matching `ScalarValue` (Null when there is none).
     fn min_max(&self, is_max: bool) -> Result<ScalarValue, RusticFramesError> {
-        use arrow::datatypes::TimeUnit;
         let level = simd_level();
-        macro_rules! go {
-            ($t:ty, $wrap:expr) => {
-                Ok(agg::min_max(level, self.primitive::<$t>()?, is_max)
-                    .map_or(ScalarValue::Null, $wrap))
-            };
-        }
-        match self.dtype() {
-            DataType::Int8 => go!(Int8Type, ScalarValue::Int8),
-            DataType::Int16 => go!(Int16Type, ScalarValue::Int16),
-            DataType::Int32 => go!(Int32Type, ScalarValue::Int32),
-            DataType::Int64 => go!(Int64Type, ScalarValue::Int64),
-            DataType::UInt8 => go!(UInt8Type, ScalarValue::UInt8),
-            DataType::UInt16 => go!(UInt16Type, ScalarValue::UInt16),
-            DataType::UInt32 => go!(UInt32Type, ScalarValue::UInt32),
-            DataType::UInt64 => go!(UInt64Type, ScalarValue::UInt64),
-            DataType::Float32 => go!(Float32Type, ScalarValue::Float32),
-            DataType::Float64 => go!(Float64Type, ScalarValue::Float64),
-            DataType::Date32 => go!(Date32Type, ScalarValue::Date32),
-            DataType::Date64 => go!(Date64Type, ScalarValue::Date64),
-            DataType::Timestamp(unit, tz) => {
-                let wrap = |v| ScalarValue::Timestamp(v, *unit, tz.clone());
-                match unit {
-                    TimeUnit::Second => go!(TimestampSecondType, wrap),
-                    TimeUnit::Millisecond => go!(TimestampMillisecondType, wrap),
-                    TimeUnit::Microsecond => go!(TimestampMicrosecondType, wrap),
-                    TimeUnit::Nanosecond => go!(TimestampNanosecondType, wrap),
-                }
-            }
-            _ => Err(RusticFramesError::OperationNotSupported(format!(
-                "{}() not supported for {:?}",
-                if is_max { "max" } else { "min" },
-                self.dtype()
-            ))),
-        }
-    }
-
-    // Downcasts to a primitive array of type `T`.
-    fn primitive<T: ArrowPrimitiveType>(&self) -> Result<&PrimitiveArray<T>, RusticFramesError> {
-        self.downcast::<PrimitiveArray<T>>()
+        let dtype = self.dtype();
+        with_primitive_type!(
+            dtype,
+            number,
+            |T| Ok(agg::min_max(level, self.primitive::<T>()?, is_max)
+                .map_or(ScalarValue::Null, ScalarValue::from)),
+            with_primitive_type!(
+                dtype,
+                temporal,
+                |T| Ok(agg::min_max(level, self.primitive::<T>()?, is_max)
+                    .map_or(ScalarValue::Null, |v| ScalarValue::temporal(v, dtype))),
+                Err(unsupported(if is_max { "max()" } else { "min()" }, dtype))
+            )
+        )
     }
 }

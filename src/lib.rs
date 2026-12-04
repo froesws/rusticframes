@@ -41,6 +41,7 @@
 
 pub(crate) mod calendar;
 pub mod dataframe;
+pub(crate) mod dtype;
 #[cfg(test)]
 mod dtype_dispatch_tests;
 pub mod error;

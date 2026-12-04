@@ -483,6 +483,14 @@ impl Series {
             .ok_or_else(|| crate::expected_array(std::any::type_name::<A>()))
     }
 
+    /// The data as a `PrimitiveArray<T>`, or the `TypeMismatch` of
+    /// [`Series::downcast`].
+    pub(crate) fn primitive<T: arrow::datatypes::ArrowPrimitiveType>(
+        &self,
+    ) -> Result<&arrow::array::PrimitiveArray<T>, RusticFramesError> {
+        self.downcast::<arrow::array::PrimitiveArray<T>>()
+    }
+
     /// Sets a custom date format for display. Returns a new `Series`.
     ///
     /// Tokens: `YYYY` (year), `YY` (2-digit year), `MM` (month), `DD` (day),

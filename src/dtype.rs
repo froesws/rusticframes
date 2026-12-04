@@ -1,0 +1,106 @@
+//! The primitive dtype families the crate supports, each listed once.
+//!
+//! - `signed`: `Int8`, `Int16`, `Int32`, `Int64`;
+//! - `unsigned`: `UInt8`, `UInt16`, `UInt32`, `UInt64`;
+//! - `float`: `Float32`, `Float64` (not `Float16`, which nothing supports);
+//! - `temporal`: `Date32`, `Date64` and `Timestamp` of every unit, with or
+//!   without a timezone;
+//! - `int` is `signed | unsigned`, and `number` is `int | float`.
+//!
+//! [`with_primitive_type!`] turns a runtime `DataType` of one of these
+//! families into a type parameter; the work stays in generic functions, so
+//! only the `match` arms are generated.
+
+use crate::error::RusticFramesError;
+use arrow::datatypes::DataType;
+
+/// `with_primitive_type!(dtype, families, |T| body, fallback)`: when `dtype`
+/// (a `&DataType`) belongs to one of `families` (separated by `|`), runs
+/// `body` with `T` the Arrow primitive type of `dtype` (e.g. `Int8Type`);
+/// otherwise evaluates `fallback`. The families are tried in order.
+///
+/// ```ignore
+/// let mean = with_primitive_type!(
+///     dtype,
+///     number,
+///     |T| group_means(groups, col.primitive::<T>()?, skipna),
+///     return Err(unsupported("mean()", dtype))
+/// );
+/// ```
+macro_rules! with_primitive_type {
+    (@match $dtype:expr, |$T:ident| $body:expr, $fallback:expr, $($pat:pat => $ty:ident),+) => {
+        match $dtype {
+            $(
+                $pat => {
+                    type $T = ::arrow::datatypes::$ty;
+                    $body
+                }
+            )+
+            _ => $fallback,
+        }
+    };
+    ($dtype:expr, $first:ident | $($rest:ident)|+, |$T:ident| $body:expr, $fallback:expr) => {{
+        let dtype: &::arrow::datatypes::DataType = $dtype;
+        $crate::dtype::with_primitive_type!(
+            dtype,
+            $first,
+            |$T| $body,
+            $crate::dtype::with_primitive_type!(dtype, $($rest)|+, |$T| $body, $fallback)
+        )
+    }};
+    ($dtype:expr, int, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!($dtype, signed | unsigned, |$T| $body, $fallback)
+    };
+    ($dtype:expr, number, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!($dtype, int | float, |$T| $body, $fallback)
+    };
+    ($dtype:expr, signed, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!(@match $dtype, |$T| $body, $fallback,
+            ::arrow::datatypes::DataType::Int8 => Int8Type,
+            ::arrow::datatypes::DataType::Int16 => Int16Type,
+            ::arrow::datatypes::DataType::Int32 => Int32Type,
+            ::arrow::datatypes::DataType::Int64 => Int64Type)
+    };
+    ($dtype:expr, unsigned, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!(@match $dtype, |$T| $body, $fallback,
+            ::arrow::datatypes::DataType::UInt8 => UInt8Type,
+            ::arrow::datatypes::DataType::UInt16 => UInt16Type,
+            ::arrow::datatypes::DataType::UInt32 => UInt32Type,
+            ::arrow::datatypes::DataType::UInt64 => UInt64Type)
+    };
+    ($dtype:expr, float, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!(@match $dtype, |$T| $body, $fallback,
+            ::arrow::datatypes::DataType::Float32 => Float32Type,
+            ::arrow::datatypes::DataType::Float64 => Float64Type)
+    };
+    ($dtype:expr, temporal, |$T:ident| $body:expr, $fallback:expr) => {
+        $crate::dtype::with_primitive_type!(@match $dtype, |$T| $body, $fallback,
+            ::arrow::datatypes::DataType::Date32 => Date32Type,
+            ::arrow::datatypes::DataType::Date64 => Date64Type,
+            ::arrow::datatypes::DataType::Timestamp(::arrow::datatypes::TimeUnit::Second, _) =>
+                TimestampSecondType,
+            ::arrow::datatypes::DataType::Timestamp(::arrow::datatypes::TimeUnit::Millisecond, _) =>
+                TimestampMillisecondType,
+            ::arrow::datatypes::DataType::Timestamp(::arrow::datatypes::TimeUnit::Microsecond, _) =>
+                TimestampMicrosecondType,
+            ::arrow::datatypes::DataType::Timestamp(::arrow::datatypes::TimeUnit::Nanosecond, _) =>
+                TimestampNanosecondType)
+    };
+}
+pub(crate) use with_primitive_type;
+
+/// Whether `dtype` is one of the integer types (`int` family).
+pub(crate) fn is_integer(dtype: &DataType) -> bool {
+    with_primitive_type!(dtype, int, |_T| true, false)
+}
+
+/// Whether `dtype` is `Float32` or `Float64` (`float` family).
+pub(crate) fn is_float(dtype: &DataType) -> bool {
+    with_primitive_type!(dtype, float, |_T| true, false)
+}
+
+/// The `OperationNotSupported` error of `op` (e.g. `"sum()"`) for `dtype`.
+#[cold]
+pub(crate) fn unsupported(op: &str, dtype: &DataType) -> RusticFramesError {
+    RusticFramesError::OperationNotSupported(format!("{op} not supported for {dtype:?}"))
+}
