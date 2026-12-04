@@ -3,7 +3,7 @@
 //! for outer joins). A missing key (null, and NaN in float columns) matches
 //! a missing key on the other side, as in pandas.
 
-use crate::{DataFrame, RusticFramesError, Series};
+use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
 
 fn rows(df: &DataFrame) -> Vec<Vec<String>> {
     (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
@@ -564,4 +564,249 @@ fn test_large_multi_key_inner_join_matches_a_nested_loop() {
         .unwrap();
     assert_eq!(column(&out, "l"), want_l);
     assert_eq!(column(&out, "r"), want_r);
+}
+
+// ---------------------------------------------------------------------------
+// JoinOptions: `nulls_equal` and `nan_is_null`, in all four combinations.
+// ---------------------------------------------------------------------------
+
+fn opts(nulls_equal: bool, nan_is_null: bool) -> JoinOptions {
+    JoinOptions {
+        nulls_equal,
+        nan_is_null,
+    }
+}
+
+const ALL_OPTIONS: [(bool, bool); 4] = [(true, true), (false, true), (true, false), (false, false)];
+
+fn float_key_frames() -> (DataFrame, DataFrame) {
+    let l = DataFrame::new(vec![
+        Series::from("k", vec![None, Some(f64::NAN), Some(1.0), Some(2.0)]),
+        Series::from("l", vec![1i32, 2, 3, 4]),
+    ])
+    .unwrap();
+    let r = DataFrame::new(vec![
+        Series::from("k", vec![Some(f64::NAN), None, Some(1.0), Some(5.0)]),
+        Series::from("r", vec![10i32, 20, 30, 50]),
+    ])
+    .unwrap();
+    (l, r)
+}
+
+fn strs(rows: &[[&str; 3]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|r| r.iter().map(|s| s.to_string()).collect())
+        .collect()
+}
+
+#[test]
+#[ignore = "parity: join options not implemented yet"]
+fn test_default_join_options_are_pandas() {
+    let o = JoinOptions::default();
+    assert!(o.nulls_equal && o.nan_is_null);
+    let (l, r) = float_key_frames();
+    assert_eq!(
+        rows(&l.join_outer_with(&r, &["k"], &["k"], o).unwrap()),
+        rows(&l.join_outer_on(&r, &["k"], &["k"]).unwrap())
+    );
+    assert_eq!(
+        rows(&l.join_left_with(&r, &["k"], &["k"], o).unwrap()),
+        rows(&l.join_left(&r, "k", "k").unwrap())
+    );
+    assert_eq!(
+        rows(&l.join_inner_with(&r, &["k"], &["k"], o).unwrap()),
+        rows(&l.join_inner(&r, "k", "k").unwrap())
+    );
+}
+
+// Float keys with null, NaN and numbers on both sides, single-key and
+// composite (the key repeated), for every combination of the options.
+#[test]
+#[ignore = "parity: join options not implemented yet"]
+fn test_join_options_in_every_combination_on_float_keys() {
+    let (l, r) = float_key_frames();
+    // Output rows are (key, l, r): inner matches in left order, then (left,
+    // outer) the unmatched left row 3, then (outer) the right-only rows.
+    // ((nulls_equal, nan_is_null), inner rows, left extras, outer extras).
+    type Rows = Vec<Vec<String>>;
+    type Case = ((bool, bool), Rows, Rows, Rows);
+    let cases: [Case; 4] = [
+        // Null and NaN are one missing value that matches itself.
+        (
+            (true, true),
+            strs(&[
+                ["null", "1", "10"],
+                ["null", "1", "20"],
+                ["NaN", "2", "10"],
+                ["NaN", "2", "20"],
+                ["1", "3", "30"],
+            ]),
+            strs(&[["2", "4", "null"]]),
+            strs(&[["5", "null", "50"]]),
+        ),
+        // Null matches null and NaN matches NaN, separately.
+        (
+            (true, false),
+            strs(&[["null", "1", "20"], ["NaN", "2", "10"], ["1", "3", "30"]]),
+            strs(&[["2", "4", "null"]]),
+            strs(&[["5", "null", "50"]]),
+        ),
+        // Null and NaN match nothing.
+        (
+            (false, true),
+            strs(&[["1", "3", "30"]]),
+            strs(&[["2", "4", "null"]]),
+            strs(&[
+                ["NaN", "null", "10"],
+                ["null", "null", "20"],
+                ["5", "null", "50"],
+            ]),
+        ),
+        // Nulls match nothing; NaN matches NaN.
+        (
+            (false, false),
+            strs(&[["NaN", "2", "10"], ["1", "3", "30"]]),
+            strs(&[["2", "4", "null"]]),
+            strs(&[["null", "null", "20"], ["5", "null", "50"]]),
+        ),
+    ];
+    for ((nulls_equal, nan_is_null), inner, left_extra, outer_extra) in cases {
+        let o = opts(nulls_equal, nan_is_null);
+        let label = format!("{o:?}");
+        let got = l.join_inner_with(&r, &["k"], &["k"], o).unwrap();
+        assert_eq!(rows(&got), inner, "inner {label}");
+
+        // Left join: every left row once or more, in left order. Unmatched
+        // left rows (null/NaN included when they match nothing) keep null r.
+        let got = l.join_left_with(&r, &["k"], &["k"], o).unwrap();
+        let mut want_left: Vec<Vec<String>> = Vec::new();
+        for (i, key) in ["null", "NaN", "1", "2"].iter().enumerate() {
+            let id = (i + 1).to_string();
+            let mine: Vec<_> = inner.iter().filter(|row| row[1] == id).cloned().collect();
+            if mine.is_empty() {
+                want_left.push(vec![key.to_string(), id, "null".to_string()]);
+            } else {
+                want_left.extend(mine);
+            }
+        }
+        assert_eq!(rows(&got), want_left, "left {label}");
+        assert!(want_left.ends_with(&left_extra), "{label}");
+
+        let got = l.join_outer_with(&r, &["k"], &["k"], o).unwrap();
+        let mut want_outer = want_left.clone();
+        want_outer.extend(outer_extra);
+        assert_eq!(rows(&got), want_outer, "outer {label}");
+
+        // The multi-key path (the same key twice, as two columns) agrees.
+        let (l2, r2) = (copy_as(&l, "k", "k2"), copy_as(&r, "k", "k2"));
+        let got = l2
+            .join_outer_with(&r2, &["k", "k2"], &["k", "k2"], o)
+            .unwrap();
+        let single: Vec<_> = rows(&got)
+            .into_iter()
+            .map(|r| vec![r[0].clone(), r[2].clone(), r[3].clone()])
+            .collect();
+        assert_eq!(single, want_outer, "composite outer {label}");
+    }
+}
+
+// A frame with the column `from` copied under the name `to` (after it).
+fn copy_as(df: &DataFrame, from: &str, to: &str) -> DataFrame {
+    let col = df.select(from).unwrap();
+    let mut cols: Vec<Series> = df.columns().to_vec();
+    cols.insert(1, col.derived(to, col.data().clone()));
+    DataFrame::new(cols).unwrap()
+}
+
+#[test]
+#[ignore = "parity: join options not implemented yet"]
+fn test_nulls_equal_false_applies_per_key_column_and_to_strings() {
+    let l = DataFrame::new(vec![
+        Series::from("a", vec![Some(1i32), None, Some(1)]),
+        Series::from("b", vec![Some("x"), Some("x"), None]),
+        Series::from("l", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    let r = DataFrame::new(vec![
+        Series::from("a", vec![Some(1i32), None, Some(1)]),
+        Series::from("b", vec![Some("x"), Some("x"), None]),
+        Series::from("r", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let strict = opts(false, true);
+    let inner = l
+        .join_inner_with(&r, &["a", "b"], &["a", "b"], strict)
+        .unwrap();
+    assert_eq!(rows(&inner), vv(&[&["1", "x", "1", "10"]]));
+    let left = l
+        .join_left_with(&r, &["a", "b"], &["a", "b"], strict)
+        .unwrap();
+    assert_eq!(
+        rows(&left),
+        vv(&[
+            &["1", "x", "1", "10"],
+            &["null", "x", "2", "null"],
+            &["1", "null", "3", "null"]
+        ])
+    );
+    let outer = l
+        .join_outer_with(&r, &["a", "b"], &["a", "b"], strict)
+        .unwrap();
+    assert_eq!(
+        rows(&outer)[3..],
+        vv(&[&["null", "x", "null", "20"], &["1", "null", "null", "30"]])[..]
+    );
+
+    // Single string and integer keys.
+    let ls = DataFrame::new(vec![
+        Series::from("k", vec![Some("a"), None]),
+        Series::from("l", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let rs = DataFrame::new(vec![
+        Series::from("k", vec![None, Some("a")]),
+        Series::from("r", vec![10i32, 20]),
+    ])
+    .unwrap();
+    for (nulls_equal, want) in [(true, 2), (false, 1)] {
+        let o = opts(nulls_equal, true);
+        let inner = ls.join_inner_with(&rs, &["k"], &["k"], o).unwrap();
+        assert_eq!(inner.shape().0, want, "strings nulls_equal={nulls_equal}");
+    }
+    let li = DataFrame::new(vec![
+        Series::from("k", vec![Some(1i64), None]),
+        Series::from("l", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let ri = DataFrame::new(vec![
+        Series::from("k", vec![None, Some(1i64)]),
+        Series::from("r", vec![10i32, 20]),
+    ])
+    .unwrap();
+    for (nulls_equal, want) in [(true, 2), (false, 1)] {
+        let o = opts(nulls_equal, true);
+        let inner = li.join_inner_with(&ri, &["k"], &["k"], o).unwrap();
+        assert_eq!(inner.shape().0, want, "ints nulls_equal={nulls_equal}");
+        let outer = li.join_outer_with(&ri, &["k"], &["k"], o).unwrap();
+        assert_eq!(outer.shape().0, 4 - want, "ints outer {nulls_equal}");
+    }
+}
+
+#[test]
+#[ignore = "parity: join options not implemented yet"]
+fn test_join_options_errors_match_the_plain_joins() {
+    let (l, r) = (left(), right());
+    for (nulls_equal, nan_is_null) in ALL_OPTIONS {
+        let o = opts(nulls_equal, nan_is_null);
+        assert!(l.join_inner_with(&r, &["a", "b"], &["a"], o).is_err());
+        assert!(l.join_outer_with(&r, &[], &[], o).is_err());
+        assert!(matches!(
+            l.join_left_with(&r, &["a", "nope"], &["a", "b"], o),
+            Err(RusticFramesError::ColumnNotFound(_))
+        ));
+        assert!(matches!(
+            l.join_inner_with(&r, &["b"], &["a"], o),
+            Err(RusticFramesError::TypeMismatch(_))
+        ));
+    }
 }

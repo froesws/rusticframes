@@ -51,6 +51,32 @@ use ahash::AHashMap as HashMap;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
 
+/// Options for [`DataFrame::join_inner_with`], [`DataFrame::join_left_with`]
+/// and [`DataFrame::join_outer_with`].
+///
+/// The default is pandas `merge`: missing keys match each other, and NaN is
+/// the same missing value as null.
+#[derive(Debug, Clone, Copy)]
+pub struct JoinOptions {
+    /// A null key matches the null keys of the other side (the default).
+    /// When `false` a null key matches nothing, not even another null; left
+    /// and outer joins still keep the unmatched rows.
+    pub nulls_equal: bool,
+    /// Treat NaN in float key columns as null (the default): it follows the
+    /// `nulls_equal` rule, so it matches null and NaN, or nothing. When
+    /// `false`, NaN is a value: it matches NaN and never matches null.
+    pub nan_is_null: bool,
+}
+
+impl Default for JoinOptions {
+    fn default() -> Self {
+        JoinOptions {
+            nulls_equal: true,
+            nan_is_null: true,
+        }
+    }
+}
+
 // Enum representing the three supported join strategies.
 #[derive(Clone, Copy, PartialEq)]
 enum JoinType {
@@ -608,6 +634,42 @@ fn composite_ids(pairs: &[(&Series, &Series)]) -> Result<CompositeKeys, RusticFr
 }
 
 impl DataFrame {
+    /// Inner join on several key columns per side, with [`JoinOptions`].
+    pub fn join_inner_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (right, left_on, right_on, options);
+        todo!("parity: join options")
+    }
+
+    /// Left join on several key columns per side, with [`JoinOptions`].
+    pub fn join_left_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (right, left_on, right_on, options);
+        todo!("parity: join options")
+    }
+
+    /// Outer join on several key columns per side, with [`JoinOptions`].
+    pub fn join_outer_with(
+        &self,
+        right: &DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (right, left_on, right_on, options);
+        todo!("parity: join options")
+    }
+
     /// Inner join: returns only rows where the join key matches in both DataFrames.
     ///
     /// # Examples

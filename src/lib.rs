@@ -47,6 +47,7 @@ pub mod utils;
 
 pub use dataframe::DataFrame;
 pub use dataframe::groupby::GroupByOptions;
+pub use dataframe::join::JoinOptions;
 pub use dataframe::sort::SortOptions;
 pub use error::RusticFramesError;
 pub use expr::{BinaryOp, Expr, Literal, col, lit, lit_date};
