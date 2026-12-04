@@ -108,8 +108,10 @@ impl Series {
     /// Minimum non-null value. NaN values are ignored. Returns `None` if
     /// all values are null or the `Series` is empty.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns.
+    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The
+    /// comparison is exact in the column's own type; the winner is then
+    /// converted to `f64`, so `Int64`/`UInt64` values above 2^53 are rounded.
     /// Always returns `Option<f64>`.
     ///
     /// # Examples
@@ -119,6 +121,9 @@ impl Series {
     ///
     /// let s = Series::from("x", vec![3i32, 1, 4, 2]);
     /// assert_eq!(s.min().unwrap(), Some(1.0));
+    ///
+    /// let bytes = Series::from("b", vec![200u8, 7]);
+    /// assert_eq!(bytes.min().unwrap(), Some(7.0));
     /// ```
     pub fn min(&self) -> Result<Option<f64>, RusticFramesError> {
         self.min_max(false)
@@ -127,8 +132,10 @@ impl Series {
     /// Maximum non-null value. NaN values are ignored. Returns `None` if
     /// all values are null or the `Series` is empty.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns.
+    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
+    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The
+    /// comparison is exact in the column's own type; the winner is then
+    /// converted to `f64`, so `Int64`/`UInt64` values above 2^53 are rounded.
     /// Always returns `Option<f64>`.
     ///
     /// # Examples
@@ -253,8 +260,14 @@ impl Series {
             };
         }
         match self.dtype() {
+            DataType::Int8 => go!(Int8Type),
+            DataType::Int16 => go!(Int16Type),
             DataType::Int32 => go!(Int32Type),
             DataType::Int64 => go!(Int64Type),
+            DataType::UInt8 => go!(UInt8Type),
+            DataType::UInt16 => go!(UInt16Type),
+            DataType::UInt32 => go!(UInt32Type),
+            DataType::UInt64 => go!(UInt64Type),
             DataType::Float32 => go!(Float32Type),
             DataType::Float64 => go!(Float64Type),
             DataType::Date32 => go!(Date32Type),

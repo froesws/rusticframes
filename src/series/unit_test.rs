@@ -3214,7 +3214,6 @@ fn test_sum_uint64_does_not_wrap() {
 macro_rules! int_min_max_tests {
     ($($name:ident: $ty:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: Series min and max for every integer type not implemented yet"]
         fn $name() {
             // pandas: Series([3, 1, None, 4, 2]).min() == 1, .max() == 4
             let s = Series::from("x", vec![Some(3 as $ty), Some(1), None, Some(4), Some(2)]);

@@ -350,32 +350,12 @@ kernels_for!(f64);
 kernels_for!(f32);
 kernels_for!(i32);
 kernels_for!(i64);
-
-macro_rules! kernels_stub {
-    ($($t:ty),*) => {$(
-        impl Kernels for $t {
-            fn max(_: SimdLevel, _: &[$t]) -> $t {
-                todo!("parity: Series min and max for every integer type")
-            }
-            fn max_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> $t {
-                todo!("parity: Series min and max for every integer type")
-            }
-            fn min(_: SimdLevel, _: &[$t]) -> $t {
-                todo!("parity: Series min and max for every integer type")
-            }
-            fn min_masked(_: SimdLevel, _: &[$t], _: &[u64]) -> $t {
-                todo!("parity: Series min and max for every integer type")
-            }
-            fn sq_dev(_: SimdLevel, _: &[$t], _: f64) -> f64 {
-                todo!("parity: Series min and max for every integer type")
-            }
-            fn sq_dev_masked(_: SimdLevel, _: &[$t], _: f64, _: &[u64]) -> f64 {
-                todo!("parity: Series min and max for every integer type")
-            }
-        }
-    )*};
-}
-kernels_stub!(i8, i16, u8, u16, u32, u64);
+kernels_for!(i8);
+kernels_for!(i16);
+kernels_for!(u8);
+kernels_for!(u16);
+kernels_for!(u32);
+kernels_for!(u64);
 
 macro_rules! float_sum_for {
     ($t:ty) => {
@@ -728,7 +708,6 @@ mod tests {
     macro_rules! int_width_min_max_tests {
         ($($name:ident: $arr:ident, $ty:ty),* $(,)?) => {$(
             #[test]
-            #[ignore = "parity: Series min and max for every integer type not implemented yet"]
             fn $name() {
                 for len in LENS {
                     for nulls in [false, true] {
