@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `Series::sum` returns `Result<ScalarValue, _>` instead of `f64`. Signed integer columns sum to an exact `Int64` and unsigned ones to an exact `UInt64` (pandas also promotes small integers to int64/uint64), `Float32` to `Float32` and `Float64` to `Float64`; an empty or all-null column sums to zero. A total outside the result type returns `ArithmeticOverflow` (pandas wraps; `Series` arithmetic also errors). `mean`, `std` and `var` still return `f64` and do not change.
 - Sorting (`sort_by*`, `top_k`) puts missing values last in both directions, like pandas' `na_position="last"`; NaN in float columns counts as missing, like null.
 - Sorting treats `-0.0` and `0.0` as equal (ties keep row order), like pandas.
 - `Series` comparisons (`greater_than`, `less_than`, `equal`, `not_equal`, `greater_than_or_equal`, `less_than_or_equal`) follow pandas on float columns: every comparison with NaN is `false` except `not_equal`, and `-0.0` equals `0.0`. Previously Arrow's total order made `NaN > 1` and `NaN == NaN` true and `-0.0 < 0.0`. Expressions share the same code.

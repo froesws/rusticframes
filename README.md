@@ -142,7 +142,7 @@ All aggregation ignores null values. `mean()`, `std()`, and `var()` return
 ```rust
 let s = Series::from("vals", vec![10i32, 20, 30, 40]);
 
-s.sum().unwrap();                               // 100.0
+s.sum().unwrap();                               // ScalarValue::Int64(100), exact
 s.mean().unwrap();                              // 25.0
 s.min().unwrap();                               // Some(10.0)
 s.max().unwrap();                               // Some(40.0)
@@ -423,7 +423,7 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 - **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized and NaN matches NaN. Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
 
-- **Aggregation output types.** `sum`/`mean`/`std`/`var` return `f64` (integer sums are computed exactly, then converted). Group-by `min`/`max` keep the column's type and return null for empty groups.
+- **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers, `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `mean`/`std`/`var` return `f64`. Group-by `min`/`max` keep the column's type and return null for empty groups.
 
 - **Runtime-dispatched SIMD kernels.** Each kernel is plain, auto-vectorized Rust compiled once per x86-64 level (SSE2, SSE4.2, AVX2, AVX-512) and selected at runtime. Reductions keep 16 independent accumulators fed in a fixed order and combine fixed 16 384-row blocks in order, so wider vectors and more threads change speed, never results. Columns with nulls are processed 64 rows per validity word, without per-row branches.
 

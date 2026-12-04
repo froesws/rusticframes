@@ -22,10 +22,98 @@ use arrow::datatypes::{
 };
 
 impl Series {
-    /// Sum of all non-null values, exact and typed (see the feature commit
-    /// for the full contract).
+    /// Sum of all non-null values, exact and typed.
+    ///
+    /// Signed integer columns (`Int8` to `Int64`) give
+    /// [`ScalarValue::Int64`] and unsigned ones (`UInt8` to `UInt64`) give
+    /// [`ScalarValue::UInt64`], like pandas (numpy promotes small integers
+    /// to the platform integer). The total is exact: it is accumulated in
+    /// 128 bits, so no intermediate value wraps and nothing is rounded.
+    /// `Float32` gives [`ScalarValue::Float32`] (accumulated in `f64`,
+    /// rounded to `f32` once at the end) and `Float64` gives
+    /// [`ScalarValue::Float64`].
+    ///
+    /// An empty or all-null column sums to zero of the result type (pandas
+    /// `min_count=0`).
+    ///
+    /// # Errors
+    ///
+    /// A total outside the range of `i64` (or `u64`) returns
+    /// [`RusticFramesError::ArithmeticOverflow`], as `Series` arithmetic
+    /// does. pandas silently wraps such a sum. Any other dtype returns
+    /// [`RusticFramesError::OperationNotSupported`]. Use [`Series::mean`]
+    /// when only an `f64` is needed: it never overflows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![1i32, 2, 3, 4]);
+    /// assert_eq!(s.sum().unwrap(), ScalarValue::Int64(10));
+    ///
+    /// let s2 = Series::from("y", vec![200u8, 100]);
+    /// assert_eq!(s2.sum().unwrap(), ScalarValue::UInt64(300));
+    ///
+    /// let s3 = Series::from("z", vec![1.5f64, 2.0]);
+    /// assert_eq!(s3.sum().unwrap(), ScalarValue::Float64(3.5));
+    ///
+    /// // Exact above 2^53, where an f64 sum would round.
+    /// let big = Series::from("b", vec![1i64 << 53, 1, 1]);
+    /// assert_eq!(big.sum().unwrap(), ScalarValue::Int64((1 << 53) + 2));
+    ///
+    /// // pandas wraps an overflowing sum; this errors.
+    /// let over = Series::from("o", vec![i64::MAX, 1]);
+    /// assert!(over.sum().is_err());
+    /// ```
     pub fn sum(&self) -> Result<ScalarValue, RusticFramesError> {
-        todo!("parity: exact typed Series::sum")
+        let level = simd_level();
+        macro_rules! signed {
+            ($t:ty) => {
+                i64::try_from(agg::sum_int(level, self.primitive::<$t>()?))
+                    .map(ScalarValue::Int64)
+                    .map_err(|_| self.sum_overflow("i64"))
+            };
+        }
+        macro_rules! unsigned {
+            ($t:ty) => {
+                u64::try_from(agg::sum_int(level, self.primitive::<$t>()?))
+                    .map(ScalarValue::UInt64)
+                    .map_err(|_| self.sum_overflow("u64"))
+            };
+        }
+        match self.dtype() {
+            DataType::Int8 => signed!(Int8Type),
+            DataType::Int16 => signed!(Int16Type),
+            DataType::Int32 => signed!(Int32Type),
+            DataType::Int64 => signed!(Int64Type),
+            DataType::UInt8 => unsigned!(UInt8Type),
+            DataType::UInt16 => unsigned!(UInt16Type),
+            DataType::UInt32 => unsigned!(UInt32Type),
+            DataType::UInt64 => unsigned!(UInt64Type),
+            DataType::Float32 => Ok(ScalarValue::Float32(agg::sum_float(
+                level,
+                self.primitive::<Float32Type>()?,
+            ) as f32)),
+            DataType::Float64 => Ok(ScalarValue::Float64(agg::sum_float(
+                level,
+                self.primitive::<Float64Type>()?,
+            ))),
+            _ => Err(RusticFramesError::OperationNotSupported(format!(
+                "sum() not supported for {:?}",
+                self.dtype()
+            ))),
+        }
+    }
+
+    // The error for an integer total outside the result type.
+    fn sum_overflow(&self, result: &str) -> RusticFramesError {
+        RusticFramesError::ArithmeticOverflow(format!(
+            "sum of column '{}' ({:?}) does not fit in {}",
+            self.name(),
+            self.dtype(),
+            result
+        ))
     }
 
     // The sum as an `f64`: the exact integer total rounded once, or the

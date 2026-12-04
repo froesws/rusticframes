@@ -188,7 +188,6 @@ fn test_series_all_null_arithmetic_multiply() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_series_all_null_sum() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let series_null = Series::from("null_series", all_null);
@@ -1528,7 +1527,6 @@ fn test_aggregation_float32() {
 // ============================================================================
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_mean_large_int32() {
     let vals: Vec<i32> = (1..=30).collect();
     let s = Series::from("x", vals);
@@ -2519,7 +2517,6 @@ fn test_std_int64_above_parallel_threshold() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_exact_value() {
     let s = Series::from("x", vec![1.5, 2.5, 3.0]);
     let result = sum_f64_value(&s);
@@ -2527,7 +2524,6 @@ fn test_sum_float64_exact_value() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_chunk_boundaries() {
     // Lengths around the 4-lane SIMD chunk size exercise the fast path,
     // the scalar remainder, and the full-scalar fallback.
@@ -2544,7 +2540,6 @@ fn test_sum_float64_chunk_boundaries() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_nan_propagates() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
     assert!(sum_f64_value(&s).is_nan());
@@ -2582,7 +2577,6 @@ fn test_min_max_float64_all_nan_chunked() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_with_nulls_chunk_boundaries() {
     let vals: Vec<Option<f64>> = (0..10)
         .map(|i| if i % 3 == 0 { None } else { Some(i as f64) })
@@ -2593,7 +2587,6 @@ fn test_sum_float64_with_nulls_chunk_boundaries() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int32_above_parallel_threshold() {
     // Long enough to take the parallel path when the `rayon` feature is
     // enabled; the result must be identical either way.
@@ -2605,7 +2598,6 @@ fn test_sum_int32_above_parallel_threshold() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float64_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<f64>> = (0..len)
@@ -2626,7 +2618,6 @@ fn test_sum_float64_above_parallel_threshold_with_nulls() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int64_above_parallel_threshold() {
     let len = 200_000usize;
     let vals: Vec<i64> = (0..len).map(|i| i as i64).collect();
@@ -2636,7 +2627,6 @@ fn test_sum_int64_above_parallel_threshold() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_int32_above_parallel_threshold_with_nulls() {
     let len = 200_000usize;
     let vals: Vec<Option<i32>> = (0..len)
@@ -3163,7 +3153,6 @@ nan_semantics_tests!(
 macro_rules! int_sum_mean_tests {
     ($($name:ident: $ty:ty => $wide:ty, $variant:ident),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: exact typed sum not implemented yet"]
         fn $name() {
             let total = |exact: i128| -> Result<ScalarValue, RusticFramesError> {
                 <$wide>::try_from(exact)
@@ -3223,7 +3212,6 @@ int_sum_mean_tests!(
 );
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_integer_result_types() {
     // pandas: Series([1, 2, 3], dtype="int8").sum() is an int64
     // (numpy promotes small integers to the platform integer).
@@ -3236,7 +3224,6 @@ fn test_sum_integer_result_types() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_is_exact_above_2_pow_53() {
     // pandas: Series([2**53, 1, 1], dtype="int64").sum() == 2**53 + 2
     let s = Series::from("x", vec![1i64 << 53, 1, 1]);
@@ -3248,7 +3235,6 @@ fn test_sum_is_exact_above_2_pow_53() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_overflow_errors_instead_of_wrapping() {
     // pandas wraps these (int64 max + 1 gives int64 min; four times 2^63 as
     // uint64 gives 0); a sum here errors, as Series arithmetic does.
@@ -3277,7 +3263,6 @@ fn test_sum_overflow_errors_instead_of_wrapping() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_overflow_depends_on_the_total_not_the_partials() {
     // The running total leaves the i64 range but the final one is inside it.
     let s = Series::from("x", vec![i64::MAX, 1, -1, -10]);
@@ -3289,7 +3274,6 @@ fn test_sum_overflow_depends_on_the_total_not_the_partials() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float_types_keep_their_type() {
     let s = Series::from("x", vec![1.5f32, 2.25, 3.0]);
     assert_eq!(s.sum().unwrap(), ScalarValue::Float32(6.75));
@@ -3301,7 +3285,6 @@ fn test_sum_float_types_keep_their_type() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_float_empty_and_all_null_is_zero() {
     // pandas (min_count=0): empty and all-NaN sums are 0.0
     for len in [0usize, 3] {
@@ -3315,7 +3298,6 @@ fn test_sum_float_empty_and_all_null_is_zero() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_unsupported_dtype_still_errors() {
     for s in [
         Series::from("x", vec!["a", "b"]),
@@ -3330,7 +3312,6 @@ fn test_sum_unsupported_dtype_still_errors() {
 }
 
 #[test]
-#[ignore = "parity: exact typed sum not implemented yet"]
 fn test_sum_small_cases_are_typed() {
     assert_eq!(
         Series::from("x", Vec::<i32>::new()).sum().unwrap(),
