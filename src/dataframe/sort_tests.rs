@@ -376,7 +376,6 @@ fn head_of_full_sort(df: &DataFrame, by: &[(&str, bool)], k: usize) -> Vec<Vec<S
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_ties_straddling_the_boundary_keep_row_order() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 1, 1, 0, 1]),
@@ -391,7 +390,6 @@ fn test_top_k_ties_straddling_the_boundary_keep_row_order() {
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_multi_column_with_nulls_and_nan() {
     let df = DataFrame::new(vec![
         Series::from("g", vec![Some("b"), None, Some("a"), None, Some("a")]),
@@ -410,7 +408,6 @@ fn test_top_k_multi_column_with_nulls_and_nan() {
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_zero_gives_empty_frame_with_same_schema() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![3i32, 1, 2]),
@@ -426,7 +423,6 @@ fn test_top_k_zero_gives_empty_frame_with_same_schema() {
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_larger_than_frame_gives_whole_sorted_frame() {
     let df = DataFrame::new(vec![Series::from("a", vec![3i32, 1, 2, 1]), id_column(4)]).unwrap();
     for k in [4, 5, 1000, usize::MAX] {
@@ -438,7 +434,6 @@ fn test_top_k_larger_than_frame_gives_whole_sorted_frame() {
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_matches_full_sort_head() {
     let n = 200;
     let mut rng = Lcg(2024);
@@ -471,7 +466,6 @@ fn test_top_k_matches_full_sort_head() {
 }
 
 #[test]
-#[ignore = "M0: top_k not implemented yet"]
 fn test_top_k_errors_match_sort_by_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),

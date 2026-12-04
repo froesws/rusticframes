@@ -308,6 +308,108 @@ fn sort_column(
     })
 }
 
+// Compares two rows of one column in the `sort_by` order, without
+// precomputing anything: nulls first, then the values, reversed for
+// descending. Used by `top_k`, which looks at each row only a few times.
+type RowCmp<'a> = Box<dyn Fn(usize, usize) -> Ordering + Sync + 'a>;
+
+fn cmp_row_values(
+    a_valid: bool,
+    b_valid: bool,
+    ascending: bool,
+    values: impl FnOnce() -> Ordering,
+) -> Ordering {
+    match (a_valid, b_valid) {
+        (false, false) => Ordering::Equal,
+        (false, true) => Ordering::Less,
+        (true, false) => Ordering::Greater,
+        (true, true) if ascending => values(),
+        (true, true) => values().reverse(),
+    }
+}
+
+// Builds a `RowCmp` over a primitive array; `$cmp` compares two values
+// (`Ord::cmp`, or `total_cmp` for floats).
+macro_rules! row_cmp_primitive {
+    ($col:expr, $array_ty:ty, $label:expr, $ascending:expr, $cmp:path) => {{
+        let arr = $col
+            .as_primitive::<$array_ty>()
+            .ok_or_else(|| expected_array($label))?;
+        let ascending = $ascending;
+        Box::new(move |a: usize, b: usize| {
+            cmp_row_values(arr.is_valid(a), arr.is_valid(b), ascending, || {
+                $cmp(&arr.value(a), &arr.value(b))
+            })
+        }) as RowCmp<'_>
+    }};
+}
+
+fn row_cmp(col: &Series, ascending: bool) -> Result<RowCmp<'_>, RusticFramesError> {
+    use arrow::array::*;
+    Ok(match col.dtype() {
+        DataType::Int32 => row_cmp_primitive!(col, Int32Array, "Int32Array", ascending, Ord::cmp),
+        DataType::Int64 => row_cmp_primitive!(col, Int64Array, "Int64Array", ascending, Ord::cmp),
+        DataType::Float32 => {
+            row_cmp_primitive!(col, Float32Array, "Float32Array", ascending, f32::total_cmp)
+        }
+        DataType::Float64 => {
+            row_cmp_primitive!(col, Float64Array, "Float64Array", ascending, f64::total_cmp)
+        }
+        DataType::Utf8 => {
+            let arr = col
+                .data()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| expected_array("StringArray"))?;
+            Box::new(move |a: usize, b: usize| {
+                cmp_row_values(arr.is_valid(a), arr.is_valid(b), ascending, || {
+                    arr.value(a).cmp(arr.value(b))
+                })
+            })
+        }
+        DataType::Date32 => {
+            row_cmp_primitive!(col, Date32Array, "Date32Array", ascending, Ord::cmp)
+        }
+        DataType::Date64 => {
+            row_cmp_primitive!(col, Date64Array, "Date64Array", ascending, Ord::cmp)
+        }
+        DataType::Timestamp(unit, _) => match unit {
+            TimeUnit::Second => row_cmp_primitive!(
+                col,
+                TimestampSecondArray,
+                "TimestampSecondArray",
+                ascending,
+                Ord::cmp
+            ),
+            TimeUnit::Millisecond => row_cmp_primitive!(
+                col,
+                TimestampMillisecondArray,
+                "TimestampMillisecondArray",
+                ascending,
+                Ord::cmp
+            ),
+            TimeUnit::Microsecond => row_cmp_primitive!(
+                col,
+                TimestampMicrosecondArray,
+                "TimestampMicrosecondArray",
+                ascending,
+                Ord::cmp
+            ),
+            TimeUnit::Nanosecond => row_cmp_primitive!(
+                col,
+                TimestampNanosecondArray,
+                "TimestampNanosecondArray",
+                ascending,
+                Ord::cmp
+            ),
+        },
+        DataType::Boolean => {
+            row_cmp_primitive!(col, BooleanArray, "BooleanArray", ascending, Ord::cmp)
+        }
+        other => return Err(unsupported(other)),
+    })
+}
+
 // Row order for several rank columns, compared lexicographically with the
 // row number as the last tie-break. The ranks of one row are packed into a
 // single integer when they fit in 64 or 128 bits, so the sort compares one
@@ -500,8 +602,59 @@ impl DataFrame {
     /// directions (pandas' default is `na_position="last"`; this is a known
     /// deviation) and floats by `total_cmp`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let v = Series::from("v", vec![5i32, 3, 9, 1, 7]);
+    /// let df = DataFrame::new(vec![v]).unwrap();
+    /// let top = df.top_k(&[("v", false)], 2).unwrap();
+    /// assert_eq!(top.shape(), (2, 1));
+    /// assert_eq!(top.row(0).unwrap(), vec!["9"]);
+    /// assert_eq!(top.row(1).unwrap(), vec!["7"]);
+    /// ```
+    ///
+    /// # Errors
+    ///
     /// Returns the same errors as `sort_by_columns`.
-    pub fn top_k(&self, _by: &[(&str, bool)], _k: usize) -> Result<DataFrame, RusticFramesError> {
-        todo!("M0: top_k")
+    pub fn top_k(&self, by: &[(&str, bool)], k: usize) -> Result<DataFrame, RusticFramesError> {
+        if by.is_empty() {
+            return Err(RusticFramesError::OperationNotSupported(
+                "top_k needs at least one column".to_string(),
+            ));
+        }
+        let cols: Vec<&Series> = by
+            .iter()
+            .map(|(name, _)| self.select(name))
+            .collect::<Result<_, _>>()?;
+        let n = self.shape().0;
+        u32::try_from(n).map_err(|_| RusticFramesError::IndexOutOfBounds(n))?;
+        let cmps: Vec<RowCmp<'_>> = cols
+            .iter()
+            .zip(by)
+            .map(|(col, (_, ascending))| row_cmp(col, *ascending))
+            .collect::<Result<_, _>>()?;
+        if k >= n {
+            return self.sort_by_columns(by);
+        }
+
+        // Total order: the keys, then the row number. Because it is total,
+        // the k smallest rows and their order are the same as in a stable
+        // full sort, whatever select_nth_unstable_by does with ties.
+        let total = |&a: &u32, &b: &u32| {
+            cmps.iter()
+                .map(|c| c(a as usize, b as usize))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| a.cmp(&b))
+        };
+        let mut rows: Vec<u32> = (0..n as u32).collect();
+        if k > 0 {
+            rows.select_nth_unstable_by(k - 1, total);
+        }
+        rows.truncate(k);
+        rows.sort_unstable_by(total);
+        let indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
+        self.take_sorted(&indices)
     }
 }
