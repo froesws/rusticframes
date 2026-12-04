@@ -25,6 +25,7 @@
 //! that a rule which silently stopped rewriting fails the test.
 
 use super::{assert_optimized_like_as_built, assert_schema_matches};
+use crate::dtype::{is_float, is_integer, is_number};
 use crate::io::test_util::TempFile;
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
@@ -375,18 +376,6 @@ fn random_frame(rng: &mut StdRng) -> DataFrame {
 
 // ---- random operations, generated from the current eager result ----
 
-fn is_int(t: &DataType) -> bool {
-    t.is_integer()
-}
-
-fn is_float(t: &DataType) -> bool {
-    t.is_floating()
-}
-
-fn is_numeric(t: &DataType) -> bool {
-    is_int(t) || is_float(t)
-}
-
 // Names of `df`'s columns whose dtype satisfies `pred`.
 fn columns(df: &DataFrame, pred: impl Fn(&DataType) -> bool) -> Vec<String> {
     df.columns()
@@ -440,7 +429,7 @@ fn same_dtype_expr(rng: &mut StdRng, df: &DataFrame, dtype: &DataType, depth: us
 // A numeric expression and its dtype. Arithmetic keeps to one dtype:
 // mixed numeric dtypes are a `TypeMismatch`. Sometimes nested.
 fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, DataType)> {
-    let names = columns(df, is_numeric);
+    let names = columns(df, is_number);
     if names.is_empty() {
         return None;
     }
@@ -528,7 +517,7 @@ fn simple_predicate(rng: &mut StdRng, df: &DataFrame) -> Expr {
                 }
             }
             5 => {
-                let names = columns(df, is_int);
+                let names = columns(df, is_integer);
                 if !names.is_empty() {
                     let c = col(pick_name(rng, &names));
                     return if rng.random_bool(0.5) {
@@ -617,9 +606,9 @@ fn agg_options(rng: &mut StdRng) -> AggOptions {
 }
 
 fn random_agg(rng: &mut StdRng, df: &DataFrame, i: usize) -> AggExpr {
-    let numeric = columns(df, is_numeric);
+    let numeric = columns(df, is_number);
     let ordered = columns(df, |t| {
-        is_numeric(t) || *t == DataType::Date32 || matches!(t, DataType::Timestamp(..))
+        is_number(t) || *t == DataType::Date32 || matches!(t, DataType::Timestamp(..))
     });
     let agg = match rng.random_range(0..5) {
         1 if !numeric.is_empty() => {
@@ -658,7 +647,7 @@ fn right_frame(rng: &mut StdRng, df: &DataFrame, left_on: &[String]) -> (DataFra
         // then puts both sides in one type, and a UInt64 value that does
         // not fit an Int64 fails.
         let mut dtype = dtype_of(df, key);
-        if is_numeric(&dtype) && rng.random_bool(0.4) {
+        if is_number(&dtype) && rng.random_bool(0.4) {
             dtype = if dtype == DataType::UInt64 {
                 DataType::Int64
             } else if dtype.is_signed_integer() && rng.random_bool(0.5) {

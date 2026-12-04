@@ -3,6 +3,7 @@
 //! do not change the expected text; results are checked under every
 //! setting against `read_parquet` followed by the same eager steps.
 
+use super::projection::{assert_pruned, pruned};
 use super::scan_parquet::{file_of, path};
 use super::{check_optimized, fixture, inputs, optimized};
 use crate::io::test_util::TempFile;
@@ -13,18 +14,6 @@ use std::sync::Arc;
 
 fn projection_alone() -> OptimizeOptions {
     OptimizeOptions::none().projection_pushdown(true)
-}
-
-// The plan `lf` runs with projection pushdown alone.
-fn pruned(lf: &LazyFrame) -> String {
-    lf.explain_optimized_with(projection_alone()).unwrap()
-}
-
-// Asserts the pruned plan's text, and that every setting gives `eager`.
-#[track_caller]
-fn assert_pruned(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>, expected: &str) {
-    assert_eq!(pruned(lf), expected, "plan as built:\n{}", lf.explain());
-    check_optimized(lf, eager);
 }
 
 #[test]

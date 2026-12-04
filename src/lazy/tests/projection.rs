@@ -2,7 +2,7 @@
 //! need. Plans are printed with this rule alone, so later rules do not
 //! change the expected text; results are checked under every setting.
 
-use super::check_optimized;
+use super::{assert_rewritten_by, check_optimized, rewritten_by};
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{AggExpr, DataFrame, Series, col, lit};
 use arrow::array::Date32Array;
@@ -28,10 +28,11 @@ fn right() -> DataFrame {
     .unwrap()
 }
 
+const PROJECTION: OptimizeOptions = OptimizeOptions::none().projection_pushdown(true);
+
 // The plan `lf` runs with projection pushdown alone.
 pub(super) fn pruned(lf: &LazyFrame) -> String {
-    lf.explain_optimized_with(OptimizeOptions::none().projection_pushdown(true))
-        .unwrap()
+    rewritten_by(PROJECTION, lf)
 }
 
 // Asserts the pruned plan's text, and that every setting gives `eager`.
@@ -41,8 +42,7 @@ pub(super) fn assert_pruned(
     eager: Result<DataFrame, crate::RusticFramesError>,
     expected: &str,
 ) {
-    assert_eq!(pruned(lf), expected, "plan as built:\n{}", lf.explain());
-    check_optimized(lf, eager);
+    assert_rewritten_by(PROJECTION, lf, eager, expected);
 }
 
 #[test]

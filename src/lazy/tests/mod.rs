@@ -169,13 +169,26 @@ pub(super) fn assert_schema_matches(lf: &LazyFrame, collected: &DataFrame) {
 /// fails with the same variant and message.
 #[track_caller]
 pub(super) fn assert_same(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
-    match (lf.collect(), eager) {
+    assert_like_eager(lf, "lazy", &lf.collect(), eager);
+}
+
+// `got`, a result of `lf` (named `what` in the failure message), against
+// `eager`: the same frame bit for bit, which `lf`'s schema describes, or
+// the same error.
+#[track_caller]
+fn assert_like_eager(
+    lf: &LazyFrame,
+    what: &str,
+    got: &Result<DataFrame, RusticFramesError>,
+    eager: Result<DataFrame, RusticFramesError>,
+) {
+    match (got, eager) {
         (Ok(lazy), Ok(eager)) => {
-            assert_bit_identical(&lazy, &eager);
-            assert_schema_matches(lf, &lazy);
+            assert_bit_identical(lazy, &eager);
+            assert_schema_matches(lf, lazy);
         }
         (Err(lazy), Err(eager)) => assert_eq!(format!("{lazy:?}"), format!("{eager:?}")),
-        (lazy, eager) => panic!("lazy {lazy:?}\neager {eager:?}\nplan:\n{}", lf.explain()),
+        (lazy, eager) => panic!("{what} {lazy:?}\neager {eager:?}\nplan:\n{}", lf.explain()),
     }
 }
 
@@ -220,18 +233,31 @@ pub(super) fn optimized(lf: &LazyFrame, options: OptimizeOptions) -> LazyFrame {
 #[track_caller]
 pub(super) fn check_optimized(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
     let as_built = lf.collect_with(OptimizeOptions::none());
-    match (&as_built, eager) {
-        (Ok(lazy), Ok(eager)) => {
-            assert_bit_identical(lazy, &eager);
-            assert_schema_matches(lf, lazy);
-        }
-        (Err(lazy), Err(eager)) => assert_eq!(format!("{lazy:?}"), format!("{eager:?}")),
-        (lazy, eager) => panic!(
-            "as built {lazy:?}\neager {eager:?}\nplan:\n{}",
-            lf.explain()
-        ),
-    }
+    assert_like_eager(lf, "as built", &as_built, eager);
     assert_optimized_like_as_built(lf, &as_built);
+}
+
+/// The plan `lf` runs with only `rule`, one rule of the optimizer, on.
+pub(super) fn rewritten_by(rule: OptimizeOptions, lf: &LazyFrame) -> String {
+    lf.explain_optimized_with(rule).unwrap()
+}
+
+/// Asserts that `rule` alone rewrites `lf` into the plan `expected`, then
+/// [`check_optimized`]`(lf, eager)`.
+#[track_caller]
+pub(super) fn assert_rewritten_by(
+    rule: OptimizeOptions,
+    lf: &LazyFrame,
+    eager: Result<DataFrame, RusticFramesError>,
+    expected: &str,
+) {
+    assert_eq!(
+        rewritten_by(rule, lf),
+        expected,
+        "plan as built:\n{}",
+        lf.explain()
+    );
+    check_optimized(lf, eager);
 }
 
 /// The optimizer half of [`check_optimized`]: `collect()` and every one of

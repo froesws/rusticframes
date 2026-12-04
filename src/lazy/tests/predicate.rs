@@ -3,7 +3,7 @@
 //! do not change the expected text; results are checked under every
 //! setting.
 
-use super::{check_all_optimized, check_optimized, on_small_stack, within};
+use super::{assert_rewritten_by, check_all_optimized, on_small_stack, rewritten_by, within};
 use crate::lazy::plan::LogicalPlan;
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{DataFrame, Expr, RusticFramesError, Series, col, lit, lit_date};
@@ -27,10 +27,11 @@ pub(super) fn df() -> DataFrame {
     .unwrap()
 }
 
+const PREDICATE: OptimizeOptions = OptimizeOptions::none().predicate_pushdown(true);
+
 // The plan `lf` runs with predicate pushdown alone.
 pub(super) fn pushed(lf: &LazyFrame) -> String {
-    lf.explain_optimized_with(OptimizeOptions::none().predicate_pushdown(true))
-        .unwrap()
+    rewritten_by(PREDICATE, lf)
 }
 
 // Asserts the pushed-down plan's text, and that every setting gives
@@ -41,8 +42,7 @@ pub(super) fn assert_pushed(
     eager: Result<DataFrame, RusticFramesError>,
     expected: &str,
 ) {
-    assert_eq!(pushed(lf), expected, "plan as built:\n{}", lf.explain());
-    check_optimized(lf, eager);
+    assert_rewritten_by(PREDICATE, lf, eager, expected);
 }
 
 const DF: &str = "DATAFRAME [a, b, c, d] (5 rows)";

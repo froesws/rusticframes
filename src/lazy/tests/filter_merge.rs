@@ -2,7 +2,9 @@
 //! Plans are printed with this rule alone, so other rules do not change
 //! the expected text; results are checked under every setting.
 
-use super::{check_all_optimized, check_optimized, on_small_stack};
+use super::{
+    assert_rewritten_by, check_all_optimized, check_optimized, on_small_stack, rewritten_by,
+};
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{DataFrame, RusticFramesError, Series, col, lit};
 
@@ -19,17 +21,17 @@ fn df() -> DataFrame {
     .unwrap()
 }
 
+const FILTER_MERGE: OptimizeOptions = OptimizeOptions::none().filter_merge(true);
+
 // The plan `lf` runs with filter merge alone.
 fn merged(lf: &LazyFrame) -> String {
-    lf.explain_optimized_with(OptimizeOptions::none().filter_merge(true))
-        .unwrap()
+    rewritten_by(FILTER_MERGE, lf)
 }
 
 // Asserts the merged plan's text, and that every setting gives `eager`.
 #[track_caller]
 fn assert_merged(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>, expected: &str) {
-    assert_eq!(merged(lf), expected, "plan as built:\n{}", lf.explain());
-    check_optimized(lf, eager);
+    assert_rewritten_by(FILTER_MERGE, lf, eager, expected);
 }
 
 #[test]

@@ -4,7 +4,9 @@
 //! checked under every setting.
 
 use super::top_k::{big, every_sort_options};
-use super::{check_all_optimized, check_optimized, on_small_stack};
+use super::{
+    assert_rewritten_by, check_all_optimized, check_optimized, on_small_stack, rewritten_by,
+};
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{DataFrame, RusticFramesError, Series, col, lit};
 
@@ -21,17 +23,17 @@ fn df() -> DataFrame {
 
 const DF: &str = "DATAFRAME [a, b] (5 rows)";
 
+const TOP_K: OptimizeOptions = OptimizeOptions::none().top_k(true);
+
 // The plan `lf` runs with the top-k rewrites alone.
 fn rewritten(lf: &LazyFrame) -> String {
-    lf.explain_optimized_with(OptimizeOptions::none().top_k(true))
-        .unwrap()
+    rewritten_by(TOP_K, lf)
 }
 
 // Asserts the rewritten plan's text, and that every setting gives `eager`.
 #[track_caller]
 fn assert_rewritten(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>, expected: &str) {
-    assert_eq!(rewritten(lf), expected, "plan as built:\n{}", lf.explain());
-    check_optimized(lf, eager);
+    assert_rewritten_by(TOP_K, lf, eager, expected);
 }
 
 #[test]

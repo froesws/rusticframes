@@ -1,5 +1,6 @@
 //! Lazy `sort_by*` and `head`.
 
+use super::top_k::every_sort_options;
 use super::{assert_same, check, fixture};
 use crate::test_util::assert_bit_identical;
 use crate::{DataFrame, RusticFramesError, Series, SortOptions, col, lit};
@@ -18,20 +19,6 @@ const BYS: [&[(&str, bool)]; 8] = [
     &[("u8", true), ("b", false)],
     &[("i64", false), ("i64", true)],
 ];
-
-fn every_sort_options() -> Vec<SortOptions> {
-    let mut out = Vec::new();
-    for nulls_last in [true, false] {
-        for nan_is_null in [true, false] {
-            out.push(
-                SortOptions::new()
-                    .nulls_last(nulls_last)
-                    .nan_is_null(nan_is_null),
-            );
-        }
-    }
-    out
-}
 
 #[test]
 fn test_sort_by_columns_matches_eager_for_every_option() {
