@@ -67,10 +67,15 @@ impl Groups {
         drop(seen);
 
         // `order[rank]` is the first-appearance id of the group with that
-        // rank in key order; `rank_of` is its inverse.
-        let mut sorted: Vec<(K, u32)> = distinct.into_iter().zip(0..).collect();
-        sorted.sort_unstable_by_key(|&(key, _)| key);
-        let order: Vec<u32> = sorted.into_iter().map(|(_, id)| id).collect();
+        // rank in key order; `rank_of` is its inverse. Keys that first
+        // appear in key order (a sorted key column) need no sort.
+        let order: Vec<u32> = if distinct.is_sorted() {
+            (0..distinct.len() as u32).collect()
+        } else {
+            let mut sorted: Vec<(K, u32)> = distinct.into_iter().zip(0..).collect();
+            sorted.sort_unstable_by_key(|&(key, _)| key);
+            sorted.into_iter().map(|(_, id)| id).collect()
+        };
         let mut rank_of = vec![0u32; order.len()];
         for (rank, &id) in order.iter().enumerate() {
             rank_of[id as usize] = rank as u32;
