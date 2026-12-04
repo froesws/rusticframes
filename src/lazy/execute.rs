@@ -10,7 +10,8 @@ use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
-use crate::{DataFrame, RusticFramesError, read_parquet};
+use crate::io::parquet::{read_scan, scan_schema};
+use crate::{DataFrame, RusticFramesError};
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use std::sync::Arc;
@@ -83,9 +84,19 @@ fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> 
             Mode::Data => df.clone(),
             Mode::Schema => df.head(0),
         }),
-        LogicalPlan::ParquetScan { path, schema } => match mode {
-            Mode::Data => read_scanned(path, schema),
-            Mode::Schema => batch_to_dataframe(schema, RecordBatch::new_empty(Arc::clone(schema))),
+        LogicalPlan::ParquetScan {
+            path,
+            schema,
+            projection,
+        } => match mode {
+            // The file must still have the schema the plan was checked
+            // against, or the result could break the plan's promises
+            // (`schema()`, and the validation `collect` did).
+            Mode::Data => read_scan(path, schema, projection.as_deref()),
+            Mode::Schema => {
+                let schema = scan_schema(schema, projection.as_deref())?;
+                batch_to_dataframe(&schema, RecordBatch::new_empty(Arc::clone(&schema)))
+            }
         },
         // An empty concat is the only inner node without inputs.
         _ => apply(node, Vec::new()),
@@ -148,41 +159,6 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
         LogicalPlan::DataFrameScan { .. } | LogicalPlan::ParquetScan { .. } => {
             unreachable!("leaves are read by `run`")
         }
-    }
-}
-
-// The file a `ParquetScan` names, read now; it must still have the schema
-// the plan was checked against, or the result could break the plan's
-// promises (`schema()`, and the validation `collect` did).
-fn read_scanned(path: &str, schema: &SchemaRef) -> Result<DataFrame, RusticFramesError> {
-    let df = read_parquet(path)?;
-    // Compared as names and `DataType`s, not as text: `DataType`'s
-    // `Display` does not escape nested field names, so different schemas
-    // can print alike.
-    let unchanged = df.columns().len() == schema.fields().len()
-        && df
-            .columns()
-            .iter()
-            .zip(schema.fields())
-            .all(|(s, f)| s.name() == f.name() && s.dtype() == f.data_type());
-    if unchanged {
-        Ok(df)
-    } else {
-        let then: Vec<String> = schema
-            .fields()
-            .iter()
-            .map(|f| format!("{}: {}", f.name(), f.data_type()))
-            .collect();
-        let now: Vec<String> = df
-            .columns()
-            .iter()
-            .map(|s| format!("{}: {}", s.name(), s.dtype()))
-            .collect();
-        Err(RusticFramesError::SchemaMismatch(format!(
-            "{path:?} changed after scan_parquet: its columns were [{}], now [{}]",
-            then.join(", "),
-            now.join(", ")
-        )))
     }
 }
 

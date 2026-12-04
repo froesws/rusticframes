@@ -37,7 +37,12 @@ fn line(plan: &LogicalPlan) -> String {
                 if rows == 1 { "" } else { "s" }
             )
         }
-        LogicalPlan::ParquetScan { path, .. } => format!("SCAN PARQUET \"{path}\""),
+        LogicalPlan::ParquetScan {
+            path, projection, ..
+        } => match projection {
+            None => format!("SCAN PARQUET \"{path}\""),
+            Some(columns) => format!("SCAN PARQUET \"{path}\" [{}]", columns.join(", ")),
+        },
         LogicalPlan::Filter { predicate, .. } => format!("FILTER {predicate}"),
         LogicalPlan::Select { exprs, .. } => format!("SELECT [{}]", list(exprs)),
         LogicalPlan::WithColumns { exprs, .. } => format!("WITH_COLUMNS [{}]", list(exprs)),

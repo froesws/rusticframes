@@ -18,8 +18,14 @@ pub(crate) enum LogicalPlan {
     /// A frame already in memory (its arrays are shared, not copied).
     DataFrameScan { df: DataFrame },
     /// [`read_parquet`](crate::read_parquet) of `path`, whose schema was
-    /// `schema` (from the footer) when the plan was built.
-    ParquetScan { path: Arc<str>, schema: SchemaRef },
+    /// `schema` (from the footer, every column) when the plan was built.
+    /// With a `projection` (non-empty, in file order), only those columns
+    /// are read; `None` reads them all.
+    ParquetScan {
+        path: Arc<str>,
+        schema: SchemaRef,
+        projection: Option<Vec<Arc<str>>>,
+    },
     /// [`DataFrame::filter`].
     Filter {
         input: Arc<LogicalPlan>,
@@ -104,9 +110,14 @@ impl LogicalPlan {
         let mut input = || inputs.next().expect("counted above");
         match self {
             LogicalPlan::DataFrameScan { df } => LogicalPlan::DataFrameScan { df: df.clone() },
-            LogicalPlan::ParquetScan { path, schema } => LogicalPlan::ParquetScan {
+            LogicalPlan::ParquetScan {
+                path,
+                schema,
+                projection,
+            } => LogicalPlan::ParquetScan {
                 path: Arc::clone(path),
                 schema: Arc::clone(schema),
+                projection: projection.clone(),
             },
             LogicalPlan::Filter { predicate, .. } => LogicalPlan::Filter {
                 input: input(),

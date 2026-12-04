@@ -28,7 +28,6 @@ fn assert_pruned(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>, ex
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_a_parquet_scan_reads_only_the_needed_columns_in_file_order() {
     // Every dtype, nulls, NaN, -0.0; the fixture, its first row, zero rows.
     for df in inputs() {
@@ -73,7 +72,6 @@ fn test_a_parquet_scan_reads_only_the_needed_columns_in_file_order() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_a_parquet_scan_needing_every_column_has_no_column_list() {
     let file = file_of(&fixture(), "proj_scan_all");
     let p = path(&file);
@@ -140,7 +138,6 @@ fn file_with_row_groups(df: &DataFrame, stem: &str, rows: usize) -> TempFile {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_a_projected_read_is_the_full_read_then_select_across_row_groups() {
     let n = 10_000i64;
     let floats = (0..n).map(|i| match i % 7 {
@@ -198,7 +195,6 @@ fn test_a_projected_read_is_the_full_read_then_select_across_row_groups() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_a_changed_file_gives_the_same_schema_mismatch_projected_or_not() {
     let file = file_of(&fixture(), "proj_scan_changed");
     let p = path(&file);
@@ -250,7 +246,6 @@ fn test_a_changed_file_gives_the_same_schema_mismatch_projected_or_not() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_a_scan_needed_only_for_its_row_count_reads_its_first_column() {
     for df in inputs() {
         let file = file_of(&df, "proj_scan_count");
@@ -265,7 +260,6 @@ fn test_a_scan_needed_only_for_its_row_count_reads_its_first_column() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_projected_scans_under_concat_and_a_self_join() {
     let file = file_of(&fixture(), "proj_scan_shared");
     let p = path(&file);
@@ -299,7 +293,6 @@ fn test_projected_scans_under_concat_and_a_self_join() {
 }
 
 #[test]
-#[ignore = "M3: projection pushdown into Parquet scans not implemented yet"]
 fn test_an_already_projected_scan_is_pruned_within_its_projection() {
     let file = file_of(&fixture(), "proj_scan_again");
     let p = path(&file);

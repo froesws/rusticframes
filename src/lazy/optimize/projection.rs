@@ -32,6 +32,8 @@
 //! - `Concat`: `R` from every input, each of which must then produce
 //!   exactly `R` (concat needs equal schemas), else it gets a `Select`.
 //! - `DataFrameScan`: a frame of the needed columns.
+//! - `ParquetScan`: a projection of the needed columns, in file order, so
+//!   only those are read; none when every column is needed.
 //!
 //! A node asked for no column at all (only its row count matters, as under
 //! `select_exprs([lit(1)])`) is asked for its first column instead: a
@@ -215,6 +217,33 @@ impl DownUp for Projection {
                     .collect();
                 Ok(Arc::new(LogicalPlan::DataFrameScan {
                     df: DataFrame::new(kept)?,
+                }))
+            }
+            (
+                LogicalPlan::ParquetScan {
+                    path,
+                    schema,
+                    projection,
+                },
+                State::Source(asked),
+            ) => {
+                // What the scan reads now (all of the file, or its
+                // projection from an earlier pass), in file order.
+                let read: Vec<Arc<str>> = match projection {
+                    Some(columns) => columns.clone(),
+                    None => schema
+                        .fields()
+                        .iter()
+                        .map(|f| Arc::from(f.name().as_str()))
+                        .collect(),
+                };
+                if read.iter().all(|name| asked.contains(name)) {
+                    return Ok(Arc::clone(node));
+                }
+                Ok(Arc::new(LogicalPlan::ParquetScan {
+                    path: Arc::clone(path),
+                    schema: Arc::clone(schema),
+                    projection: Some(read.into_iter().filter(|n| asked.contains(n)).collect()),
                 }))
             }
             (LogicalPlan::Select { exprs, .. }, State::Select(kept)) => {

@@ -55,8 +55,9 @@
 //!
 //! - **Projection pushdown**: every step gets only the columns the steps
 //!   after it need, so in-memory sources are narrowed to those columns
-//!   (their arrays are shared, not copied), and a `select_exprs` that
-//!   would only repeat its input's columns is removed.
+//!   (their arrays are shared, not copied), Parquet scans decode only
+//!   those columns, and a `select_exprs` that would only repeat its
+//!   input's columns is removed.
 //!
 //! ```
 //! use rusticframes::{DataFrame, Series, col, lit};
@@ -91,6 +92,12 @@
 //! As a last check, an optimized plan whose result would not have the
 //! plan's column names and dtypes is discarded, and the plan runs as
 //! built.
+//!
+//! One difference is accepted: a Parquet column the query does not need
+//! is not read, so a corrupt chunk in such a column no longer makes the
+//! query fail. The check that the file has not changed since
+//! [`scan_parquet`] still compares its whole footer schema, so a changed
+//! file gives the same [`RusticFramesError::SchemaMismatch`] either way.
 //!
 //! # Errors
 //!
@@ -177,7 +184,8 @@ impl DataFrame {
 ///
 /// The file's footer is read now, so the plan can be checked against its
 /// schema without reading data; the rows are read by each
-/// [`collect`](LazyFrame::collect).
+/// [`collect`](LazyFrame::collect), which decodes only the columns the
+/// query needs (see [`explain_optimized`](LazyFrame::explain_optimized)).
 ///
 /// # Errors
 ///
@@ -200,6 +208,22 @@ impl DataFrame {
 /// assert_eq!(lf.explain(), format!("FILTER x > 2\n  SCAN PARQUET \"{path}\"\n"));
 /// let eager = read_parquet(path).unwrap().filter(col("x").gt(lit(2))).unwrap();
 /// assert_eq!(lf.collect().unwrap(), eager);
+///
+/// // Only the columns the query needs are read, in file order.
+/// let wide = DataFrame::new(vec![
+///     Series::from("x", vec![1i32, 5, 3]),
+///     Series::from("y", vec!["a", "b", "c"]),
+///     Series::from("z", vec![0.5, 1.5, 2.5]),
+/// ])
+/// .unwrap();
+/// write_parquet(&wide, path).unwrap();
+/// let lf = scan_parquet(path).unwrap().filter(col("x").gt(lit(2))).select_exprs([col("z")]);
+/// assert_eq!(
+///     lf.explain_optimized().unwrap(),
+///     format!("SELECT [z]\n  FILTER x > 2\n    SCAN PARQUET \"{path}\" [x, z]\n")
+/// );
+/// let eager = read_parquet(path).unwrap().filter(col("x").gt(lit(2))).unwrap();
+/// assert_eq!(lf.collect().unwrap(), eager.select_exprs([col("z")]).unwrap());
 /// std::fs::remove_file(path).unwrap();
 /// ```
 ///
@@ -209,6 +233,7 @@ pub fn scan_parquet(path: &str) -> Result<LazyFrame, RusticFramesError> {
     Ok(LazyFrame::new(LogicalPlan::ParquetScan {
         path: Arc::from(path),
         schema,
+        projection: None,
     }))
 }
 

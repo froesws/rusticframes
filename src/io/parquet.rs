@@ -11,6 +11,7 @@ use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::fs::File;
 use std::io::BufWriter;
+use std::sync::Arc;
 
 /// Reads a Parquet file into a `DataFrame`.
 ///
@@ -35,6 +36,97 @@ pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
 /// alone (no data is read), with `read_parquet`'s errors.
 pub(crate) fn parquet_schema(path: &str) -> Result<SchemaRef, RusticFramesError> {
     Ok(open(path)?.schema().clone())
+}
+
+/// The file at `path` read for a lazy scan: first its whole footer schema
+/// is compared with `expected`, the schema it had when the plan was built
+/// (a [`RusticFramesError::SchemaMismatch`] naming both if it changed),
+/// then only the columns of `projection` are decoded, in file order
+/// (every column for `None`), as [`read_parquet`] would read them.
+pub(crate) fn read_scan(
+    path: &str,
+    expected: &SchemaRef,
+    projection: Option<&[Arc<str>]>,
+) -> Result<DataFrame, RusticFramesError> {
+    let builder = open(path)?;
+    let file_schema = builder.schema().clone();
+    check_unchanged(path, expected, &file_schema)?;
+    let Some(columns) = projection else {
+        let batch = read_all(builder, &file_schema)?;
+        return batch_to_dataframe(&file_schema, batch);
+    };
+    let (indices, schema) = project(&file_schema, columns)?;
+    let mask = ProjectionMask::roots(builder.parquet_schema(), indices);
+    let batch = read_all(builder.with_projection(mask), &schema)?;
+    batch_to_dataframe(&schema, batch)
+}
+
+/// The schema of a lazy scan of a file whose schema is `schema`, read
+/// with `projection` (see [`read_scan`]).
+pub(crate) fn scan_schema(
+    schema: &SchemaRef,
+    projection: Option<&[Arc<str>]>,
+) -> Result<SchemaRef, RusticFramesError> {
+    match projection {
+        None => Ok(Arc::clone(schema)),
+        Some(columns) => Ok(project(schema, columns)?.1),
+    }
+}
+
+// The indices of `columns` in `schema` (which must list them in its own
+// order) and the schema of those columns.
+fn project(
+    schema: &SchemaRef,
+    columns: &[Arc<str>],
+) -> Result<(Vec<usize>, SchemaRef), RusticFramesError> {
+    let indices = columns
+        .iter()
+        .map(|name| {
+            schema
+                .index_of(name)
+                .map_err(|_| RusticFramesError::ColumnNotFound(name.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    debug_assert!(
+        indices.is_sorted(),
+        "a projection lists columns in file order"
+    );
+    let projected = SchemaRef::new(schema.project(&indices)?);
+    Ok((indices, projected))
+}
+
+// `Ok` when the file at `path` still has the schema `expected` (from its
+// footer when the plan was built); `now` is its footer schema today.
+fn check_unchanged(
+    path: &str,
+    expected: &SchemaRef,
+    now: &SchemaRef,
+) -> Result<(), RusticFramesError> {
+    // Compared as names and `DataType`s, not as text: `DataType`'s
+    // `Display` does not escape nested field names, so different schemas
+    // can print alike.
+    let unchanged = now.fields().len() == expected.fields().len()
+        && now
+            .fields()
+            .iter()
+            .zip(expected.fields())
+            .all(|(n, e)| n.name() == e.name() && n.data_type() == e.data_type());
+    if unchanged {
+        return Ok(());
+    }
+    let text = |schema: &SchemaRef| {
+        schema
+            .fields()
+            .iter()
+            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(RusticFramesError::SchemaMismatch(format!(
+        "{path:?} changed after scan_parquet: its columns were [{}], now [{}]",
+        text(expected),
+        text(now)
+    )))
 }
 
 type Builder = ParquetRecordBatchReaderBuilder<File>;
