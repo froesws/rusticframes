@@ -20,49 +20,6 @@ use arrow::datatypes::{
 };
 use std::sync::Arc;
 
-/// Arithmetic operation kind. Carries the operator symbol and the operation
-/// semantics (division-by-zero check, i32-only), replacing the previous
-/// `&str` plus positional-boolean dispatch in `binary_op`.
-#[derive(Clone, Copy, PartialEq)]
-enum OpKind {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-}
-
-impl OpKind {
-    fn symbol(self) -> &'static str {
-        match self {
-            OpKind::Add => "+",
-            OpKind::Sub => "-",
-            OpKind::Mul => "*",
-            OpKind::Div => "/",
-            OpKind::Mod => "%",
-        }
-    }
-
-    fn kernel_op(self) -> Op {
-        match self {
-            OpKind::Add => Op::Add,
-            OpKind::Sub => Op::Sub,
-            OpKind::Mul => Op::Mul,
-            OpKind::Div => Op::Div,
-            OpKind::Mod => Op::Rem,
-        }
-    }
-
-    fn checks_division_by_zero(self) -> bool {
-        matches!(self, OpKind::Div | OpKind::Mod)
-    }
-
-    // Modulo is integer-only: the float arms are excluded from `OpKind::Mod`.
-    fn is_mod_op(self) -> bool {
-        self == OpKind::Mod
-    }
-}
-
 impl Series {
     /// Element-wise addition: `self[i] + other[i]`.
     ///
@@ -80,7 +37,7 @@ impl Series {
     /// assert_eq!(c.len(), 3);
     /// ```
     pub fn add(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(self, other, OpKind::Add)
+        binary_op(self, other, Op::Add)
     }
 
     /// Element-wise subtraction: `self[i] - other[i]`.
@@ -96,7 +53,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn subtract(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(self, other, OpKind::Sub)
+        binary_op(self, other, Op::Sub)
     }
 
     /// Element-wise multiplication: `self[i] * other[i]`.
@@ -112,7 +69,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn multiply(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(self, other, OpKind::Mul)
+        binary_op(self, other, Op::Mul)
     }
 
     /// Element-wise division: `self[i] / other[i]`.
@@ -130,7 +87,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn divide(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(self, other, OpKind::Div)
+        binary_op(self, other, Op::Div)
     }
 
     /// Element-wise modulo: `self[i] % other[i]`. Only supports `Int32`.
@@ -150,7 +107,7 @@ impl Series {
     /// assert_eq!(c.len(), 2);
     /// ```
     pub fn modulo(&self, other: &Series) -> Result<Series, RusticFramesError> {
-        binary_op(self, other, OpKind::Mod)
+        binary_op(self, other, Op::Rem)
     }
 }
 
@@ -158,21 +115,21 @@ impl Series {
 // between two Series of the same type: Int32, Int64, Float32 or Float64.
 // Null values propagate; overflow and division by zero return errors.
 //
-// `OpKind::Mod` is only supported for the integer types. Calling `.modulo()`
+// `Op::Rem` is only supported for the integer types. Calling `.modulo()`
 // on Float32/Float64 returns a type error rather than using Rust's `%`
 // operator on floats, which would be the remainder operation (not true
 // mathematical modulo).
-fn binary_op(s1: &Series, s2: &Series, op: OpKind) -> Result<Series, RusticFramesError> {
+fn binary_op(s1: &Series, s2: &Series, op: Op) -> Result<Series, RusticFramesError> {
     if s1.len() != s2.len() {
         return Err(RusticFramesError::MismatchedColumnLengths);
     }
     match (s1.dtype(), s2.dtype()) {
         (DataType::Int32, DataType::Int32) => typed_op::<Int32Type>(s1, s2, op, "Int32"),
         (DataType::Int64, DataType::Int64) => typed_op::<Int64Type>(s1, s2, op, "Int64"),
-        (DataType::Float32, DataType::Float32) if !op.is_mod_op() => {
+        (DataType::Float32, DataType::Float32) if op != Op::Rem => {
             typed_op::<Float32Type>(s1, s2, op, "Float32")
         }
-        (DataType::Float64, DataType::Float64) if !op.is_mod_op() => {
+        (DataType::Float64, DataType::Float64) if op != Op::Rem => {
             typed_op::<Float64Type>(s1, s2, op, "Float64")
         }
         _ => Err(RusticFramesError::TypeMismatch(format!(
@@ -187,7 +144,7 @@ fn binary_op(s1: &Series, s2: &Series, op: OpKind) -> Result<Series, RusticFrame
 fn typed_op<T>(
     s1: &Series,
     s2: &Series,
-    op: OpKind,
+    op: Op,
     type_label: &'static str,
 ) -> Result<Series, RusticFramesError>
 where
@@ -197,7 +154,7 @@ where
     let a = s1.downcast::<PrimitiveArray<T>>()?;
     let b = s2.downcast::<PrimitiveArray<T>>()?;
     let level = simd_level();
-    let (result, mut flags) = arith::binary(level, op.kernel_op(), a, b).ok_or_else(|| {
+    let (result, mut flags) = arith::binary(level, op, a, b).ok_or_else(|| {
         RusticFramesError::TypeMismatch(format!("{} not supported for {}", op.symbol(), type_label))
     })?;
     // Zero divisors in null rows are not errors: drop that flag cheaply
@@ -224,7 +181,7 @@ where
 fn first_error<T>(
     a: &PrimitiveArray<T>,
     b: &PrimitiveArray<T>,
-    op: OpKind,
+    op: Op,
     type_label: &'static str,
 ) -> Option<RusticFramesError>
 where
@@ -236,15 +193,15 @@ where
             continue;
         }
         let (x, y) = (a.value(i), b.value(i));
-        if op.checks_division_by_zero() && y.is_zero() {
+        if op.divides() && y.is_zero() {
             return Some(RusticFramesError::DivisionByZero);
         }
         let checked = match op {
-            OpKind::Add => x.add_checked(y),
-            OpKind::Sub => x.sub_checked(y),
-            OpKind::Mul => x.mul_checked(y),
-            OpKind::Div => x.div_checked(y),
-            OpKind::Mod => x.mod_checked(y),
+            Op::Add => x.add_checked(y),
+            Op::Sub => x.sub_checked(y),
+            Op::Mul => x.mul_checked(y),
+            Op::Div => x.div_checked(y),
+            Op::Rem => x.mod_checked(y),
         };
         if checked.is_err() {
             return Some(overflow_error(x, op.symbol(), y, i, type_label));

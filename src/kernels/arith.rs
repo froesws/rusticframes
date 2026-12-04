@@ -29,6 +29,24 @@ pub(crate) enum Op {
     Rem,
 }
 
+impl Op {
+    /// The operator as written in result names and error messages.
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Op::Add => "+",
+            Op::Sub => "-",
+            Op::Mul => "*",
+            Op::Div => "/",
+            Op::Rem => "%",
+        }
+    }
+
+    /// Whether a zero divisor is an error (`/` and `%`).
+    pub(crate) fn divides(self) -> bool {
+        matches!(self, Op::Div | Op::Rem)
+    }
+}
+
 type Kernel<N> = fn(SimdLevel, &[N], &[N], &mut [MaybeUninit<N>]) -> u8;
 
 // ------------------------------------------------------------- floats --
