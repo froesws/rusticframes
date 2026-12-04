@@ -337,14 +337,54 @@ impl LazyFrame {
     }
 
     /// The first `k` rows of the sort by `by`, as [`DataFrame::top_k`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("rev", vec![5.0, 9.0, 1.0, 7.0]),
+    ///     Series::from("day", vec![3i32, 1, 2, 4]),
+    /// ])
+    /// .unwrap();
+    /// let by = [("rev", false), ("day", true)];
+    /// let lf = df.lazy().top_k(&by, 2);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "TOP_K 2 BY [rev DESC, day ASC]\n  DATAFRAME [rev, day] (4 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.top_k(&by, 2).unwrap());
+    /// ```
     pub fn top_k(&self, by: &[(&str, bool)], k: usize) -> LazyFrame {
-        todo!("M2: LazyFrame::top_k {by:?} {k}")
+        self.top_k_with(by, k, SortOptions::default())
     }
 
     /// The first `k` rows of the sort by `by` with [`SortOptions`], as
-    /// [`DataFrame::top_k_with`].
+    /// [`DataFrame::top_k_with`]. Options other than the default show in
+    /// [`explain`](LazyFrame::explain).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, SortOptions};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![Some(2.0), None, Some(f64::NAN)])]).unwrap();
+    /// let nan_first = SortOptions::new().nan_is_null(false);
+    /// let lf = df.lazy().top_k_with(&[("x", false)], 1, nan_first);
+    /// assert_eq!(
+    ///     lf.explain(),
+    ///     "TOP_K 1 BY [x DESC] (nan_is_null=false)\n  DATAFRAME [x] (3 rows)\n"
+    /// );
+    /// assert_eq!(lf.collect().unwrap(), df.top_k_with(&[("x", false)], 1, nan_first).unwrap());
+    /// ```
     pub fn top_k_with(&self, by: &[(&str, bool)], k: usize, options: SortOptions) -> LazyFrame {
-        todo!("M2: LazyFrame::top_k_with {by:?} {k} {options:?}")
+        LazyFrame::new(LogicalPlan::TopK {
+            input: Arc::clone(&self.plan),
+            by: owned_pairs(by),
+            k,
+            options,
+        })
     }
 
     /// The first `n` rows (all of them when `n` is at least the row count),

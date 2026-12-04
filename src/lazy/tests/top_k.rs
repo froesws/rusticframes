@@ -42,7 +42,6 @@ fn big() -> DataFrame {
 }
 
 #[test]
-#[ignore = "M2: lazy top_k not implemented yet"]
 fn test_top_k_matches_eager_around_every_threshold() {
     let big = big();
     for by in BYS {
@@ -64,7 +63,6 @@ fn test_top_k_matches_eager_around_every_threshold() {
 }
 
 #[test]
-#[ignore = "M2: lazy top_k not implemented yet"]
 fn test_top_k_is_top_k_with_default_options() {
     let lf = fixture().lazy();
     for by in BYS {
@@ -76,7 +74,6 @@ fn test_top_k_is_top_k_with_default_options() {
 }
 
 #[test]
-#[ignore = "M2: lazy top_k not implemented yet"]
 fn test_top_k_after_other_steps_matches_the_eager_chain() {
     let big = big();
     let lazy = big
@@ -94,7 +91,6 @@ fn test_top_k_after_other_steps_matches_the_eager_chain() {
 }
 
 #[test]
-#[ignore = "M2: lazy top_k not implemented yet"]
 fn test_errors_match_eager() {
     type Lazy = fn(&DataFrame) -> LazyFrame;
     type Eager = fn(&DataFrame) -> Result<DataFrame, RusticFramesError>;
@@ -121,7 +117,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: lazy top_k not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3]),

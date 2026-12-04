@@ -44,6 +44,13 @@ pub(crate) enum LogicalPlan {
         by: Vec<(Arc<str>, bool)>,
         options: SortOptions,
     },
+    /// [`DataFrame::top_k_with`]; `by` holds `(column, ascending)`.
+    TopK {
+        input: Arc<LogicalPlan>,
+        by: Vec<(Arc<str>, bool)>,
+        k: usize,
+        options: SortOptions,
+    },
     /// [`DataFrame::head`].
     Head { input: Arc<LogicalPlan>, n: usize },
 }
@@ -59,6 +66,7 @@ impl LogicalPlan {
             | LogicalPlan::WithColumns { input, .. }
             | LogicalPlan::Aggregate { input, .. }
             | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::TopK { input, .. }
             | LogicalPlan::Head { input, .. } => vec![input],
         }
     }

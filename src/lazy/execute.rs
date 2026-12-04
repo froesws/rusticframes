@@ -74,6 +74,7 @@ fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, Rustic
         LogicalPlan::Sort { by, options, .. } => {
             inputs[0].sort_by_columns_with(&pairs(by), *options)
         }
+        LogicalPlan::TopK { by, k, options, .. } => inputs[0].top_k_with(&pairs(by), *k, *options),
         LogicalPlan::Head { n, .. } => Ok(inputs[0].head(*n)),
         LogicalPlan::DataFrameScan { .. } => {
             unreachable!("leaves are handled by `run`")

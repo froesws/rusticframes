@@ -60,6 +60,9 @@ fn line(plan: &LogicalPlan) -> String {
         LogicalPlan::Sort { by, options, .. } => {
             format!("SORT BY [{}]{}", sort_keys(by), sort_options(*options))
         }
+        LogicalPlan::TopK { by, k, options, .. } => {
+            format!("TOP_K {k} BY [{}]{}", sort_keys(by), sort_options(*options))
+        }
         LogicalPlan::Head { n, .. } => format!("HEAD {n}"),
     }
 }
