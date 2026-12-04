@@ -47,14 +47,16 @@ impl Groups {
                 "group_by supports fewer than {NO_GROUP} rows, got {len}"
             )));
         }
-        let mut seen: HashMap<Option<K>, u32> = HashMap::new();
-        let mut distinct: Vec<Option<K>> = Vec::new();
+        // Only present keys are hashed, and numbered in order of first
+        // appearance; rows with the missing key get `NO_GROUP` for now.
+        let mut seen: HashMap<K, u32> = HashMap::new();
+        let mut distinct: Vec<K> = Vec::new();
         let mut first_rows: Vec<usize> = Vec::new();
         let mut ids: Vec<u32> = Vec::with_capacity(len);
         for (row, key) in keys.enumerate() {
             let id = match key {
-                None if dropna => NO_GROUP,
-                key => *seen.entry(key).or_insert_with(|| {
+                None => NO_GROUP,
+                Some(key) => *seen.entry(key).or_insert_with(|| {
                     distinct.push(key);
                     first_rows.push(row);
                     (distinct.len() - 1) as u32
@@ -66,27 +68,43 @@ impl Groups {
 
         // `order[rank]` is the first-appearance id of the group with that
         // rank in key order; `rank_of` is its inverse.
-        let mut order: Vec<u32> = (0..distinct.len() as u32).collect();
-        order.sort_unstable_by(
-            |&a, &b| match (distinct[a as usize], distinct[b as usize]) {
-                (None, None) => std::cmp::Ordering::Equal,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (Some(x), Some(y)) => x.cmp(&y),
-            },
-        );
-        let mut rank_of = vec![0u32; distinct.len()];
+        let mut sorted: Vec<(K, u32)> = distinct.into_iter().zip(0..).collect();
+        sorted.sort_unstable_by_key(|&(key, _)| key);
+        let order: Vec<u32> = sorted.into_iter().map(|(_, id)| id).collect();
+        let mut rank_of = vec![0u32; order.len()];
         for (rank, &id) in order.iter().enumerate() {
             rank_of[id as usize] = rank as u32;
         }
-        let mut counts = vec![0usize; distinct.len()];
-        for id in &mut ids {
-            if *id != NO_GROUP {
-                *id = rank_of[*id as usize];
+        // Unless `dropna` is set, the missing key's rows form the last group.
+        let missing_first = if dropna {
+            None
+        } else {
+            ids.iter().position(|&id| id == NO_GROUP)
+        };
+        let mut counts = vec![0usize; order.len() + usize::from(missing_first.is_some())];
+        if missing_first.is_some() {
+            let missing = order.len() as u32;
+            for id in &mut ids {
+                *id = if *id == NO_GROUP {
+                    missing
+                } else {
+                    rank_of[*id as usize]
+                };
                 counts[*id as usize] += 1;
             }
+        } else {
+            for id in &mut ids {
+                if *id != NO_GROUP {
+                    *id = rank_of[*id as usize];
+                    counts[*id as usize] += 1;
+                }
+            }
         }
-        let firsts = order.iter().map(|&id| first_rows[id as usize]).collect();
+        let firsts = order
+            .iter()
+            .map(|&id| first_rows[id as usize])
+            .chain(missing_first)
+            .collect();
         Ok(Groups {
             ids,
             firsts,
@@ -138,13 +156,12 @@ pub(crate) fn dense_ids(
     }
     match KeyColumn::from_series(col)? {
         KeyColumn::Str(arr) => Groups::from_keys(arr.iter(), len, dropna),
-        KeyColumn::Num(keys) => {
+        KeyColumn::Num(keys) if nan_is_null && col.dtype().is_floating() => {
             let nan = nan_key();
-            let keys = keys
-                .into_iter()
-                .map(|k| k.filter(|&k| !(nan_is_null && k == nan)));
+            let keys = keys.into_iter().map(|k| k.filter(|&k| k != nan));
             Groups::from_keys(keys, len, dropna)
         }
+        KeyColumn::Num(keys) => Groups::from_keys(keys.into_iter(), len, dropna),
     }
 }
 

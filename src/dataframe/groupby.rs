@@ -53,19 +53,38 @@ where
     sums
 }
 
-// Exact per-group sums of the valid values of an integer column: each group
-// accumulates in `i128`, so no partial total can overflow and the row order
-// does not matter. `None` when a group total does not fit the result type
-// `W` (`i64` for signed columns, `u64` for unsigned ones).
+// Exact per-group sums of the valid values of an integer column. `None`
+// when a group total does not fit the result type `W` (`i64` for signed
+// columns, `u64` for unsigned ones).
+//
+// When the largest magnitude in the column times the largest group size
+// fits `W`, no partial total can overflow `W`, so the groups accumulate in
+// `W` directly. Otherwise they accumulate in `i128`, where no partial total
+// can overflow, so the row order never matters.
 fn group_sums_exact<T, W>(groups: &Groups, arr: &PrimitiveArray<T>) -> Option<Vec<W>>
 where
     T: ArrowPrimitiveType,
-    T::Native: Into<i128> + Copy,
-    W: TryFrom<i128>,
+    T::Native: Into<i128> + Into<W> + Copy,
+    W: Copy + Default + std::ops::Add<Output = W> + TryFrom<i128>,
 {
     let values = arr.values();
+    let max_abs = values
+        .iter()
+        .map(|&v| Into::<i128>::into(v).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    let max_count = groups.counts.iter().copied().max().unwrap_or(0) as u128;
+    let bounded = max_abs
+        .checked_mul(max_count)
+        .and_then(|bound| i128::try_from(bound).ok())
+        .is_some_and(|bound| W::try_from(bound).is_ok());
+    if bounded {
+        let mut sums = vec![W::default(); groups.len()];
+        groups.for_each_valid(arr, |g, row| sums[g] = sums[g] + values[row].into());
+        return Some(sums);
+    }
     let mut sums = vec![0i128; groups.len()];
-    groups.for_each_valid(arr, |g, row| sums[g] += values[row].into());
+    groups.for_each_valid(arr, |g, row| sums[g] += Into::<i128>::into(values[row]));
     sums.into_iter().map(|s| W::try_from(s).ok()).collect()
 }
 
@@ -126,27 +145,29 @@ where
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
 }
 
-// Whether `col` holds a missing key at `row`: null, or (with `nan_is_null`)
-// NaN in a float column.
-fn is_missing_key(col: &Series, row: usize, nan_is_null: bool) -> bool {
-    use arrow::array::{Array, Float32Array, Float64Array};
-    let data = col.data();
-    if data.is_null(row) {
-        return true;
+// `keys` with every NaN turned into null, for float arrays that hold a NaN;
+// `None` when there is nothing to change.
+fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> {
+    use arrow::array::{Array, AsArray};
+    use arrow::buffer::{BooleanBuffer, NullBuffer};
+    use arrow::datatypes::{Float32Type, Float64Type};
+    use std::sync::Arc;
+    fn convert<T: ArrowPrimitiveType>(
+        a: &PrimitiveArray<T>,
+        is_nan: fn(T::Native) -> bool,
+    ) -> Option<arrow::array::ArrayRef> {
+        let values = a.values();
+        if !values.iter().any(|&v| is_nan(v)) {
+            return None;
+        }
+        let not_nan = BooleanBuffer::collect_bool(values.len(), |i| !is_nan(values[i]));
+        let nulls = NullBuffer::union(a.nulls(), Some(&NullBuffer::new(not_nan)));
+        Some(Arc::new(PrimitiveArray::<T>::new(values.clone(), nulls)))
     }
-    if !nan_is_null {
-        return false;
-    }
-    match data.data_type() {
-        DataType::Float64 => data
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .is_some_and(|a| a.value(row).is_nan()),
-        DataType::Float32 => data
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .is_some_and(|a| a.value(row).is_nan()),
-        _ => false,
+    match keys.data_type() {
+        DataType::Float32 => convert(keys.as_primitive::<Float32Type>(), f32::is_nan),
+        DataType::Float64 => convert(keys.as_primitive::<Float64Type>(), f64::is_nan),
+        _ => None,
     }
 }
 
@@ -382,18 +403,17 @@ impl GroupedDataFrame {
     // A group whose key is missing in a column (null, or NaN when it counts
     // as null) shows null there, whichever row came first.
     fn key_series(&self) -> Result<Vec<Series>, RusticFramesError> {
+        let idx = crate::utils::indices_to_u32(&self.groups.firsts)?;
         self.group_columns
             .iter()
             .map(|name| {
                 let col = self.dataframe.select(name)?;
-                let firsts: Vec<Option<usize>> = self
-                    .groups
-                    .firsts
-                    .iter()
-                    .map(|&row| (!is_missing_key(col, row, self.nan_is_null)).then_some(row))
-                    .collect();
-                let idx = crate::utils::opt_indices_to_u32(&firsts)?;
-                let arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
+                // A null first row takes as null already; only a NaN that
+                // counts as null needs rewriting.
+                let mut arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
+                if self.nan_is_null {
+                    arr = nan_as_null(&arr).unwrap_or(arr);
+                }
                 Ok(col.with_data(arr))
             })
             .collect()

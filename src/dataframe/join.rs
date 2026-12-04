@@ -590,22 +590,28 @@ fn assign_ids<K: std::hash::Hash + Eq>(
     capacity: usize,
     nulls_equal: bool,
 ) -> PairIds {
-    // With `nulls_equal`, `None` (a null key) is a key like any other here.
-    let mut seen: HashMap<Option<K>, u32> = HashMap::with_capacity(capacity);
+    // Only present keys are hashed. With `nulls_equal`, `None` (a null key)
+    // is a key like any other here: it takes the next id when first seen.
+    let mut seen: HashMap<K, u32> = HashMap::with_capacity(capacity);
+    let mut null_id: Option<u32> = None;
+    let mut n_ids: u32 = 0;
     let mut ids = |keys: Vec<Option<K>>| -> Vec<Option<u32>> {
         keys.into_iter()
             .map(|key| {
-                if key.is_none() && !nulls_equal {
-                    return None;
-                }
-                let next = seen.len() as u32;
-                Some(*seen.entry(key).or_insert(next))
+                let next = n_ids;
+                let id = match key {
+                    Some(key) => *seen.entry(key).or_insert(next),
+                    None if nulls_equal => *null_id.get_or_insert(next),
+                    None => return None,
+                };
+                n_ids += u32::from(id == next);
+                Some(id)
             })
             .collect()
     };
     let left_ids = ids(left.into_iter().collect());
     let right_ids = ids(right.into_iter().collect());
-    (left_ids, right_ids, seen.len() as u64)
+    (left_ids, right_ids, u64::from(n_ids))
 }
 
 fn pair_ids(
