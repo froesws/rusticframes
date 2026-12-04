@@ -2,8 +2,14 @@
 
 use super::{assert_same, assert_schema_matches, check, fixture, inputs, on_small_stack};
 use crate::lazy::LazyFrame;
+use crate::lazy::explain::explain;
+use crate::lazy::plan::LogicalPlan;
 use crate::test_util::assert_bit_identical;
-use crate::{DataFrame, Expr, RusticFramesError, Series, col, lit, lit_date};
+use crate::{
+    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError, Series,
+    SortOptions, col, lit, lit_date,
+};
+use std::sync::Arc;
 
 fn predicates() -> Vec<Expr> {
     vec![
@@ -280,4 +286,83 @@ fn test_dropping_a_deep_plan() {
         drop(lf);
         drop(shared);
     });
+}
+
+// One plan of every node kind, each over fresh leaves and with arguments
+// that differ from the defaults.
+fn one_of_each_kind() -> Vec<Arc<LogicalPlan>> {
+    let df = fixture();
+    let leaf = || df.lazy();
+    let sort = SortOptions::new().nulls_last(false).nan_is_null(false);
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+        arrow::datatypes::Field::new("a", arrow::datatypes::DataType::Int64, true),
+        arrow::datatypes::Field::new("b", arrow::datatypes::DataType::Utf8, true),
+    ]));
+    let scan = LogicalPlan::ParquetScan {
+        path: Arc::from("some/file.parquet"),
+        schema,
+        projection: Some(vec![Arc::from("b")]),
+    };
+    let frames = vec![
+        leaf(),
+        LazyFrame::new(scan),
+        leaf().filter(col("i32").gt(lit(0))),
+        leaf().select_exprs([col("i32").alias("x"), col("f64") * lit(2.0)]),
+        leaf().with_columns([col("i32").is_in([1, 3]).alias("k")]),
+        leaf()
+            .group_by_with(
+                &["s", "b"],
+                GroupByOptions::new().dropna(false).nan_is_null(false),
+            )
+            .agg(&[
+                AggExpr::sum_with("f64", AggOptions::new().skipna(false)),
+                AggExpr::count(),
+            ]),
+        leaf().sort_by_columns_with(&[("i32", false), ("s", true)], sort),
+        leaf().top_k_with(&[("f64", true)], 4, sort),
+        leaf().head(3),
+        leaf().join_outer_with(
+            &leaf().filter(col("b")),
+            &["i32", "s"],
+            &["i32", "s"],
+            JoinOptions::new().nulls_equal(false).nan_is_null(false),
+        ),
+        LazyFrame::concat(&[leaf(), leaf().head(1), leaf().filter(col("b"))]),
+    ];
+    frames.into_iter().map(|lf| lf.plan).collect()
+}
+
+// `with_inputs` over new inputs equal to the old ones (but not the same
+// `Arc`s) copies every argument of the node and takes exactly the new
+// inputs, in order; a wrong number of inputs panics.
+#[test]
+fn test_with_inputs_keeps_every_argument_of_every_node_kind() {
+    let plans = one_of_each_kind();
+    let mut kinds = std::collections::HashSet::new();
+    for plan in &plans {
+        kinds.insert(std::mem::discriminant(&**plan));
+        let fresh: Vec<Arc<LogicalPlan>> = plan
+            .inputs()
+            .into_iter()
+            .map(|i| Arc::new(i.with_inputs(i.inputs().into_iter().cloned().collect())))
+            .collect();
+        let copy = plan.with_inputs(fresh.clone());
+        assert_eq!(format!("{copy:?}"), format!("{plan:?}"));
+        assert_eq!(explain(&copy), explain(plan));
+        let got = copy.inputs();
+        assert_eq!(got.len(), fresh.len());
+        for (got, new) in got.into_iter().zip(&fresh) {
+            assert!(Arc::ptr_eq(got, new));
+        }
+        for old in plan.inputs() {
+            assert!(!fresh.iter().any(|new| Arc::ptr_eq(old, new)));
+        }
+        let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut one_more = fresh.clone();
+            one_more.push(Arc::clone(plan));
+            drop(plan.with_inputs(one_more));
+        }));
+        assert!(wrong.is_err(), "one input too many for\n{copy:?}");
+    }
+    assert_eq!(kinds.len(), 11, "every kind of node");
 }
