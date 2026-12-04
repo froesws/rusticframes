@@ -506,6 +506,57 @@ impl Expr {
     }
 }
 
+// The sub-expressions of an expression, for the optimizer's walks: the
+// one place that lists which fields of each kind are sub-expressions.
+impl Expr {
+    /// The direct sub-expressions, left to right.
+    pub(crate) fn children(&self) -> [Option<&Expr>; 2] {
+        match self {
+            Expr::Column(_) | Expr::Literal(_) => [None, None],
+            Expr::Alias { expr, .. }
+            | Expr::Not(expr)
+            | Expr::IsIn { expr, .. }
+            | Expr::IsNull(expr)
+            | Expr::IsNotNull(expr)
+            | Expr::StartsWith { expr, .. } => [Some(expr), None],
+            Expr::Binary { left, right, .. } => [Some(left), Some(right)],
+        }
+    }
+
+    /// A copy with each direct sub-expression `c` replaced by `f(c)`,
+    /// called left to right; the node's own fields are cloned.
+    pub(crate) fn map_children(&self, mut f: impl FnMut(&Expr) -> Expr) -> Expr {
+        let mut new = |e: &Expr| Box::new(f(e));
+        match self {
+            Expr::Column(_) | Expr::Literal(_) => self.clone(),
+            Expr::Alias { expr, name } => Expr::Alias {
+                expr: new(expr),
+                name: Arc::clone(name),
+            },
+            Expr::Binary { op, left, right } => {
+                let left = new(left);
+                let right = new(right);
+                Expr::Binary {
+                    op: *op,
+                    left,
+                    right,
+                }
+            }
+            Expr::Not(e) => Expr::Not(new(e)),
+            Expr::IsIn { expr, values } => Expr::IsIn {
+                expr: new(expr),
+                values: values.clone(),
+            },
+            Expr::IsNull(e) => Expr::IsNull(new(e)),
+            Expr::IsNotNull(e) => Expr::IsNotNull(new(e)),
+            Expr::StartsWith { expr, prefix } => Expr::StartsWith {
+                expr: new(expr),
+                prefix: prefix.clone(),
+            },
+        }
+    }
+}
+
 macro_rules! impl_operator {
     ($trait:ident, $method:ident, $op:ident) => {
         impl $trait for Expr {

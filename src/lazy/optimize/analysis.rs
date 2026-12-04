@@ -20,18 +20,8 @@ pub(crate) fn column_refs(expr: &Expr) -> Vec<Arc<str>> {
                     out.push(Arc::clone(name));
                 }
             }
-            Expr::Literal(_) => {}
-            Expr::Alias { expr, .. }
-            | Expr::Not(expr)
-            | Expr::IsIn { expr, .. }
-            | Expr::IsNull(expr)
-            | Expr::IsNotNull(expr)
-            | Expr::StartsWith { expr, .. } => todo.push(expr),
-            Expr::Binary { left, right, .. } => {
-                // Right pushed first, so the left operand is visited first.
-                todo.push(right);
-                todo.push(left);
-            }
+            // Reversed, so the left operand is visited first.
+            _ => todo.extend(e.children().into_iter().rev().flatten()),
         }
     }
     out
@@ -51,12 +41,12 @@ pub(crate) fn may_fail(expr: &Expr, input: &DataFrame) -> bool {
         // No `_` arm: a new kind of expression must be classified here.
         match e {
             Expr::Column(_) | Expr::Literal(_) => {}
-            Expr::Alias { expr, .. }
-            | Expr::Not(expr)
-            | Expr::IsIn { expr, .. }
-            | Expr::IsNull(expr)
-            | Expr::IsNotNull(expr)
-            | Expr::StartsWith { expr, .. } => todo.push(expr),
+            Expr::Alias { .. }
+            | Expr::Not(_)
+            | Expr::IsIn { .. }
+            | Expr::IsNull(_)
+            | Expr::IsNotNull(_)
+            | Expr::StartsWith { .. } => todo.extend(e.children().into_iter().flatten()),
             Expr::Binary { op, left, right } => match op {
                 BinaryOp::Rem => return true,
                 // Integer arithmetic checks for overflow; float arithmetic
@@ -142,26 +132,17 @@ fn arithmetic_may_fail(expr: &Expr, input: &DataFrame) -> bool {
 }
 
 // The operands of `e` that `Expr::evaluate` evaluates before combining
-// them, left to right: every direct sub-expression, except an operand of
-// a binary operator that is a literal (looking through aliases), which
-// `evaluate` reads as a literal.
+// them, left to right: its [`evaluated`] direct sub-expressions.
 pub(in crate::lazy) fn operands(e: &Expr) -> [Option<&Expr>; 2] {
-    match e {
-        Expr::Column(_) | Expr::Literal(_) => [None, None],
-        Expr::Alias { expr, .. }
-        | Expr::Not(expr)
-        | Expr::IsIn { expr, .. }
-        | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr)
-        | Expr::StartsWith { expr, .. } => [Some(expr), None],
-        Expr::Binary { left, right, .. } => {
-            let evaluated = |o: &Expr| literal_of(o).is_none();
-            [
-                Some(&**left).filter(|o| evaluated(o)),
-                Some(&**right).filter(|o| evaluated(o)),
-            ]
-        }
-    }
+    e.children().map(|c| c.filter(|o| evaluated(e, o)))
+}
+
+// Whether `Expr::evaluate` evaluates the direct sub-expression `child` of
+// `e` before combining: always, except an operand of a binary operator
+// that is a literal (looking through aliases), which `evaluate` reads as
+// a literal. (An alias of a literal, on its own, is evaluated.)
+fn evaluated(e: &Expr, child: &Expr) -> bool {
+    !matches!(e, Expr::Binary { .. }) || literal_of(child).is_none()
 }
 
 // `e` evaluated on `input` (zero rows), given the zero-row results `args`
@@ -183,42 +164,14 @@ pub(in crate::lazy) fn evaluate_over(
         columns.push(arg.derived(name, arg.data().clone()));
     }
     let frame = DataFrame::new(columns).ok()?;
-    let mut placeholders = names.iter().map(|n| Box::new(Expr::Column(Arc::from(*n))));
-    let mut next = || placeholders.next().expect("one placeholder per operand");
-    let shallow = match e {
-        Expr::Column(_) | Expr::Literal(_) => unreachable!("no operands"),
-        Expr::Alias { name, .. } => Expr::Alias {
-            expr: next(),
-            name: Arc::clone(name),
-        },
-        Expr::Not(_) => Expr::Not(next()),
-        Expr::IsIn { values, .. } => Expr::IsIn {
-            expr: next(),
-            values: values.clone(),
-        },
-        Expr::IsNull(_) => Expr::IsNull(next()),
-        Expr::IsNotNull(_) => Expr::IsNotNull(next()),
-        Expr::StartsWith { prefix, .. } => Expr::StartsWith {
-            expr: next(),
-            prefix: prefix.clone(),
-        },
-        Expr::Binary { op, left, right } => {
-            let mut operand = |o: &Expr| {
-                if literal_of(o).is_some() {
-                    Box::new(o.clone())
-                } else {
-                    next()
-                }
-            };
-            let left = operand(left);
-            let right = operand(right);
-            Expr::Binary {
-                op: *op,
-                left,
-                right,
-            }
+    let mut placeholders = names.iter().map(|n| Expr::Column(Arc::from(*n)));
+    let shallow = e.map_children(|o| {
+        if evaluated(e, o) {
+            placeholders.next().expect("one placeholder per operand")
+        } else {
+            o.clone()
         }
-    };
+    });
     shallow.evaluate(&frame).ok()
 }
 
@@ -274,29 +227,8 @@ pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
 /// `expr` with every column `c` it reads replaced by `rename(c)`.
 pub(crate) fn rename_columns(expr: &Expr, rename: &impl Fn(&Arc<str>) -> Arc<str>) -> Expr {
     // Recursive over the expression's depth, as evaluating it is.
-    let renamed = |e: &Expr| Box::new(rename_columns(e, rename));
     match expr {
         Expr::Column(c) => Expr::Column(rename(c)),
-        Expr::Literal(_) => expr.clone(),
-        Expr::Alias { expr, name } => Expr::Alias {
-            expr: renamed(expr),
-            name: Arc::clone(name),
-        },
-        Expr::Binary { op, left, right } => Expr::Binary {
-            op: *op,
-            left: renamed(left),
-            right: renamed(right),
-        },
-        Expr::Not(e) => Expr::Not(renamed(e)),
-        Expr::IsIn { expr, values } => Expr::IsIn {
-            expr: renamed(expr),
-            values: values.clone(),
-        },
-        Expr::IsNull(e) => Expr::IsNull(renamed(e)),
-        Expr::IsNotNull(e) => Expr::IsNotNull(renamed(e)),
-        Expr::StartsWith { expr, prefix } => Expr::StartsWith {
-            expr: renamed(expr),
-            prefix: prefix.clone(),
-        },
+        _ => expr.map_children(|e| rename_columns(e, rename)),
     }
 }
