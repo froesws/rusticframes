@@ -108,9 +108,31 @@ impl ScalarValue {
     /// timestamps at or after the epoch as their raw count. `None` for
     /// negative values, floats and [`ScalarValue::Null`], like
     /// [`ScalarValue::as_i64`] for values out of its range.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::ScalarValue;
+    ///
+    /// assert_eq!(ScalarValue::from(u64::MAX).as_u64(), Some(u64::MAX));
+    /// assert_eq!(ScalarValue::from(-1i32).as_u64(), None);
+    /// assert_eq!(ScalarValue::from(1.0).as_u64(), None);
+    /// ```
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
-        todo!("followups: ScalarValue::as_u64({self:?})")
+        match self {
+            ScalarValue::Null | ScalarValue::Float32(_) | ScalarValue::Float64(_) => None,
+            ScalarValue::Int8(v) => u64::try_from(*v).ok(),
+            ScalarValue::Int16(v) => u64::try_from(*v).ok(),
+            ScalarValue::Int32(v) | ScalarValue::Date32(v) => u64::try_from(*v).ok(),
+            ScalarValue::Int64(v) | ScalarValue::Date64(v) | ScalarValue::Timestamp(v, _, _) => {
+                u64::try_from(*v).ok()
+            }
+            ScalarValue::UInt8(v) => Some(u64::from(*v)),
+            ScalarValue::UInt16(v) => Some(u64::from(*v)),
+            ScalarValue::UInt32(v) => Some(u64::from(*v)),
+            ScalarValue::UInt64(v) => Some(*v),
+        }
     }
 
     /// The Arrow data type of the value; `None` for [`ScalarValue::Null`].
@@ -140,7 +162,7 @@ macro_rules! scalar_from {
     ($($t:ty => $variant:ident),* $(,)?) => {$(
         impl From<$t> for ScalarValue {
             fn from(v: $t) -> Self {
-                todo!("followups: ScalarValue::from({v:?}) as {}", stringify!($variant))
+                ScalarValue::$variant(v)
             }
         }
     )*};
@@ -298,7 +320,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "followups: ScalarValue conversions not implemented yet"]
     fn as_u64_every_variant() {
         let expected = [
             None,
@@ -322,7 +343,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "followups: ScalarValue conversions not implemented yet"]
     fn as_u64_range_limits() {
         assert_eq!(ScalarValue::UInt64(u64::MAX).as_u64(), Some(u64::MAX));
         assert_eq!(ScalarValue::Int64(i64::MAX).as_u64(), Some(i64::MAX as u64));
@@ -342,7 +362,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "followups: ScalarValue conversions not implemented yet"]
     fn from_each_primitive_type() {
         assert_eq!(ScalarValue::from(-8i8), ScalarValue::Int8(-8));
         assert_eq!(ScalarValue::from(-16i16), ScalarValue::Int16(-16));
