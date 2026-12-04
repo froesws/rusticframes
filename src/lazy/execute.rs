@@ -1,0 +1,70 @@
+//! Running a logical plan with the eager API.
+//!
+//! [`apply`] is the only place that maps a node onto eager code: one public
+//! eager method per node, called with the arguments the user gave. Both
+//! [`collect`] and [`schema`] walk the plan with it, `schema` over zero-row
+//! copies of the sources, so a plan's schema, its errors and its results
+//! all come from the same eager code.
+
+use super::plan::LogicalPlan;
+use crate::{DataFrame, RusticFramesError};
+use arrow::datatypes::{Field, Schema, SchemaRef};
+use std::sync::Arc;
+
+// What a leaf gives the walk.
+#[derive(Clone, Copy)]
+enum Mode {
+    // The data itself.
+    Data,
+    // A zero-row frame with the leaf's schema.
+    Schema,
+}
+
+/// The result of `plan`, after validating the whole plan on zero rows, so a
+/// type error or an unknown column anywhere fails before any data is
+/// processed.
+pub(crate) fn collect(plan: &LogicalPlan) -> Result<DataFrame, RusticFramesError> {
+    run(plan, Mode::Schema)?;
+    run(plan, Mode::Data)
+}
+
+/// The names and dtypes of `plan`'s result, every field nullable.
+pub(crate) fn schema(plan: &LogicalPlan) -> Result<SchemaRef, RusticFramesError> {
+    let empty = run(plan, Mode::Schema)?;
+    let fields: Vec<Field> = empty
+        .columns()
+        .iter()
+        .map(|s| Field::new(s.name(), s.dtype().clone(), true))
+        .collect();
+    Ok(Arc::new(Schema::new(fields)))
+}
+
+// Post-order walk: the inputs from left to right, then the node, so the
+// first error is the one the same eager chain gives.
+fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
+    match plan {
+        LogicalPlan::DataFrameScan { df } => Ok(match mode {
+            Mode::Data => df.clone(),
+            Mode::Schema => df.head(0),
+        }),
+        node => {
+            let inputs = node
+                .inputs()
+                .into_iter()
+                .map(|input| run(input, mode))
+                .collect::<Result<Vec<_>, _>>()?;
+            apply(node, inputs)
+        }
+    }
+}
+
+// The one eager call of an inner node, over its inputs' results (in
+// `LogicalPlan::inputs` order).
+fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, RusticFramesError> {
+    match node {
+        LogicalPlan::Filter { predicate, .. } => inputs[0].filter(predicate.clone()),
+        LogicalPlan::DataFrameScan { .. } => {
+            unreachable!("leaves are handled by `run`")
+        }
+    }
+}

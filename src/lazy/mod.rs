@@ -1,49 +1,203 @@
 //! Lazy queries: build a plan first, run it with [`LazyFrame::collect`].
+//!
+//! A [`LazyFrame`] records operations instead of running them. Start one
+//! from a frame with [`DataFrame::lazy`], chain the same methods as on
+//! [`DataFrame`] (same names, same arguments), and call
+//! [`collect`](LazyFrame::collect) once at the end:
+//!
+//! ```
+//! use rusticframes::{DataFrame, Series, col, lit};
+//!
+//! let df = DataFrame::new(vec![
+//!     Series::from("qty", vec![10i32, 30, 50]),
+//!     Series::from("mode", vec!["MAIL", "AIR", "SHIP"]),
+//! ])
+//! .unwrap();
+//! let query = df
+//!     .lazy()
+//!     .filter(col("qty").lt(lit(40)))
+//!     .filter(col("mode").neq(lit("AIR")));
+//! assert_eq!(
+//!     query.explain(),
+//!     "FILTER mode != 'AIR'\n  FILTER qty < 40\n    DATAFRAME [qty, mode] (3 rows)\n"
+//! );
+//! let eager = df
+//!     .filter(col("qty").lt(lit(40)))
+//!     .unwrap()
+//!     .filter(col("mode").neq(lit("AIR")))
+//!     .unwrap();
+//! assert_eq!(query.collect().unwrap(), eager);
+//! ```
+//!
+//! # Lazy is eager, later
+//!
+//! Every plan node runs exactly one public eager method with the arguments
+//! that were given to the lazy method of the same name, so a collected
+//! result is the eager chain's result bit for bit: same values, names,
+//! dtypes and date formats, the same pandas defaults and the same options
+//! for Arrow behaviour, and the same independence from SIMD level, `rayon`
+//! and thread count. The plan executed is the plan built: nothing is
+//! reordered or merged.
+//!
+//! # Errors
+//!
+//! Building a plan never fails. [`LazyFrame::schema`] and
+//! [`LazyFrame::collect`] report the errors the eager chain would, with the
+//! same variants and messages. `collect` first checks the whole plan
+//! (unknown columns, type errors, duplicate names) on zero-row copies of
+//! its sources, so such a mistake in the last step of a long query fails
+//! before any data is processed. Only errors that depend on the values
+//! (integer overflow, division by zero) can occur while it runs, at the
+//! step where the eager chain would raise them.
+//!
+//! # Plans and sharing
+//!
+//! A `LazyFrame` is an `Arc` to an immutable plan: cloning it, or building
+//! a new step on it, is O(1), and it is `Send + Sync`. A frame given to
+//! [`DataFrame::lazy`] is held by sharing its arrays, not copying them. A
+//! plan can be collected any number of times.
+
+mod execute;
+mod explain;
+mod plan;
 
 #[cfg(test)]
 mod tests;
 
 use crate::{DataFrame, Expr, RusticFramesError};
 use arrow::datatypes::SchemaRef;
+use plan::LogicalPlan;
+use std::sync::Arc;
 
 /// A query plan over [`DataFrame`]s, run by [`LazyFrame::collect`].
+///
+/// See the [module documentation](self) for how lazy results relate to the
+/// eager API.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{DataFrame, LazyFrame, Series, col, lit};
+///
+/// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+/// let lf: LazyFrame = df.clone().into();
+/// let big = lf.filter(col("x").gt(lit(2))).collect().unwrap();
+/// assert_eq!(big.shape(), (2, 1));
+/// ```
 #[derive(Clone, Debug)]
 pub struct LazyFrame {
-    _todo: (),
+    plan: Arc<LogicalPlan>,
 }
 
 impl DataFrame {
-    /// A lazy query starting from this frame.
+    /// A lazy query starting from this frame. The frame's arrays are
+    /// shared, not copied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 2])]).unwrap();
+    /// assert_eq!(df.lazy().collect().unwrap(), df);
+    /// ```
     pub fn lazy(&self) -> LazyFrame {
-        todo!("M2: DataFrame::lazy {:?}", self.shape())
+        LazyFrame::from(self.clone())
     }
 }
 
 impl From<DataFrame> for LazyFrame {
     fn from(df: DataFrame) -> LazyFrame {
-        todo!("M2: LazyFrame::from {:?}", df.shape())
+        LazyFrame::new(LogicalPlan::DataFrameScan { df })
     }
 }
 
 impl LazyFrame {
-    /// Keeps the rows for which `predicate` is true, as
-    /// [`DataFrame::filter`].
-    pub fn filter(&self, predicate: Expr) -> LazyFrame {
-        todo!("M2: LazyFrame::filter {predicate:?}")
+    fn new(plan: LogicalPlan) -> LazyFrame {
+        LazyFrame {
+            plan: Arc::new(plan),
+        }
     }
 
-    /// The names and dtypes of the result, without running the query.
+    /// Keeps the rows for which `predicate` is true, as
+    /// [`DataFrame::filter`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+    /// let lf = df.lazy().filter(col("x").gt(lit(2)));
+    /// assert_eq!(lf.collect().unwrap(), df.filter(col("x").gt(lit(2))).unwrap());
+    /// ```
+    pub fn filter(&self, predicate: Expr) -> LazyFrame {
+        LazyFrame::new(LogicalPlan::Filter {
+            input: Arc::clone(&self.plan),
+            predicate,
+        })
+    }
+
+    /// The names and dtypes of the result, in order, without running the
+    /// query on any data. Nullability is not tracked: every field is
+    /// nullable.
+    ///
+    /// # Errors
+    ///
+    /// The error [`LazyFrame::collect`] would give for a mistake in the
+    /// plan (unknown column, type error, duplicate name).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arrow::datatypes::DataType;
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5])]).unwrap();
+    /// let schema = df.lazy().filter(col("x").gt(lit(2))).schema().unwrap();
+    /// assert_eq!(schema.field(0).name(), "x");
+    /// assert_eq!(schema.field(0).data_type(), &DataType::Int32);
+    /// assert!(df.lazy().filter(col("y").gt(lit(2))).schema().is_err());
+    /// ```
     pub fn schema(&self) -> Result<SchemaRef, RusticFramesError> {
-        todo!("M2: LazyFrame::schema")
+        execute::schema(&self.plan)
     }
 
     /// Runs the query: the eager chain's result, bit for bit.
+    ///
+    /// # Errors
+    ///
+    /// The eager chain's errors. Mistakes in the plan are found before any
+    /// data is processed (see the [module documentation](self#errors)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, RusticFramesError, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+    /// let out = df.lazy().filter(col("x").gt(lit(2))).collect().unwrap();
+    /// assert_eq!(out.shape(), (2, 1));
+    /// let typo = df.lazy().filter(col("z").gt(lit(2))).collect();
+    /// assert!(matches!(typo, Err(RusticFramesError::ColumnNotFound(_))));
+    /// ```
     pub fn collect(&self) -> Result<DataFrame, RusticFramesError> {
-        todo!("M2: LazyFrame::collect")
+        execute::collect(&self.plan)
     }
 
-    /// The plan as text, one node per line.
+    /// The plan as text, one node per line with its inputs indented
+    /// below it, as built. Reads no data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 5, 3])]).unwrap();
+    /// let lf = df.lazy().filter(col("x").gt(lit(2)));
+    /// assert_eq!(lf.explain(), "FILTER x > 2\n  DATAFRAME [x] (3 rows)\n");
+    /// ```
     pub fn explain(&self) -> String {
-        todo!("M2: LazyFrame::explain")
+        explain::explain(&self.plan)
     }
 }

@@ -28,7 +28,6 @@ fn predicates() -> Vec<Expr> {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_a_source_collects_to_itself() {
     for df in inputs() {
         let lf = df.lazy();
@@ -49,7 +48,6 @@ fn test_a_source_collects_to_itself() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_from_data_frame_is_lazy() {
     let df = fixture();
     let lf = LazyFrame::from(df.clone());
@@ -60,7 +58,6 @@ fn test_from_data_frame_is_lazy() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_filter_matches_eager() {
     for p in predicates() {
         assert!(
@@ -72,7 +69,6 @@ fn test_filter_matches_eager() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_chained_filters_match_the_eager_chain() {
     let ps = predicates();
     for (a, b) in ps.iter().zip(ps.iter().skip(3)) {
@@ -97,7 +93,6 @@ fn test_chained_filters_match_the_eager_chain() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_errors_match_eager() {
     let bad = [
         // Unknown column.
@@ -133,7 +128,6 @@ fn test_errors_match_eager() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_the_plan_is_validated_before_any_data_is_processed() {
     let df = DataFrame::new(vec![Series::from("x", vec![1i32, i32::MAX])]).unwrap();
     let overflow = (col("x") + lit(1)).gt(lit(0));
@@ -163,7 +157,6 @@ fn test_the_plan_is_validated_before_any_data_is_processed() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_schema_is_known_on_zero_rows() {
     let df = fixture();
     for p in predicates() {
@@ -176,7 +169,6 @@ fn test_schema_is_known_on_zero_rows() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_explain() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2, 3]),
@@ -217,7 +209,6 @@ fn test_explain() {
 }
 
 #[test]
-#[ignore = "M2: LazyFrame core not implemented yet"]
 fn test_lazy_frame_is_send_sync_clone_and_reusable() {
     fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
     assert_send_sync_clone::<LazyFrame>();

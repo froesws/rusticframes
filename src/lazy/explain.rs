@@ -1,0 +1,40 @@
+//! The text of [`LazyFrame::explain`](super::LazyFrame::explain): one node
+//! per line, children indented by two spaces under their parent, in
+//! `LogicalPlan::inputs` order. The format is stable (tests pin it
+//! exactly); options are printed only when they differ from the default.
+
+use super::plan::LogicalPlan;
+use std::fmt::Write;
+
+/// The plan as text, every line `'\n'`-terminated.
+pub(crate) fn explain(plan: &LogicalPlan) -> String {
+    let mut out = String::new();
+    write_node(plan, 0, &mut out);
+    out
+}
+
+fn write_node(plan: &LogicalPlan, depth: usize, out: &mut String) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    // Writing to a String cannot fail.
+    let _ = writeln!(out, "{}", line(plan));
+    for input in plan.inputs() {
+        write_node(input, depth + 1, out);
+    }
+}
+
+// The node's own line, without indentation.
+fn line(plan: &LogicalPlan) -> String {
+    match plan {
+        LogicalPlan::DataFrameScan { df } => {
+            let rows = df.shape().0;
+            format!(
+                "DATAFRAME [{}] ({rows} row{})",
+                df.column_names().join(", "),
+                if rows == 1 { "" } else { "s" }
+            )
+        }
+        LogicalPlan::Filter { predicate, .. } => format!("FILTER {predicate}"),
+    }
+}

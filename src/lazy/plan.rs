@@ -1,0 +1,34 @@
+//! The logical plan: what a [`LazyFrame`](super::LazyFrame) will compute,
+//! as pure data.
+//!
+//! Each node holds exactly the arguments of the one eager method it runs
+//! (see `execute::apply`), nothing derived from its inputs, so there is
+//! nothing to keep in sync. Children are `Arc`s: plans are immutable, a
+//! `LazyFrame` method builds a new node over the old plan in O(1), and a
+//! subplan can be shared by several plans.
+
+use crate::{DataFrame, Expr};
+use std::sync::Arc;
+
+/// One node of a logical plan.
+#[derive(Debug)]
+pub(crate) enum LogicalPlan {
+    /// A frame already in memory (its arrays are shared, not copied).
+    DataFrameScan { df: DataFrame },
+    /// [`DataFrame::filter`].
+    Filter {
+        input: Arc<LogicalPlan>,
+        predicate: Expr,
+    },
+}
+
+impl LogicalPlan {
+    /// The node's inputs, in the order `execute::apply` receives them
+    /// (left before right for a join). Empty for a leaf.
+    pub(crate) fn inputs(&self) -> Vec<&Arc<LogicalPlan>> {
+        match self {
+            LogicalPlan::DataFrameScan { .. } => Vec::new(),
+            LogicalPlan::Filter { input, .. } => vec![input],
+        }
+    }
+}
