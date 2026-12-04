@@ -144,7 +144,7 @@ fn arithmetic_may_fail(expr: &Expr, input: &DataFrame) -> bool {
 // them, left to right: every direct sub-expression, except an operand of
 // a binary operator that is a literal (looking through aliases), which
 // `evaluate` reads as a literal.
-fn operands(e: &Expr) -> [Option<&Expr>; 2] {
+pub(in crate::lazy) fn operands(e: &Expr) -> [Option<&Expr>; 2] {
     match e {
         Expr::Column(_) | Expr::Literal(_) => [None, None],
         Expr::Alias { expr, .. }
@@ -167,7 +167,11 @@ fn operands(e: &Expr) -> [Option<&Expr>; 2] {
 // of its [`operands`]: `e` with each operand replaced by a column holding
 // its result, evaluated over those columns. `None` if `e` or an operand
 // does not evaluate.
-fn evaluate_over(e: &Expr, args: Vec<Option<Series>>, input: &DataFrame) -> Option<Series> {
+pub(in crate::lazy) fn evaluate_over(
+    e: &Expr,
+    args: Vec<Option<Series>>,
+    input: &DataFrame,
+) -> Option<Series> {
     if args.is_empty() {
         return e.evaluate(input).ok();
     }

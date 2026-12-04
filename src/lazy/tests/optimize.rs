@@ -384,3 +384,234 @@ fn test_classifying_deep_arithmetic_is_fast() {
         crate::test_util::assert_bit_identical(&lf.collect().unwrap(), &eager.unwrap());
     });
 }
+
+// ---- the arithmetic classifier against direct evaluation ----
+
+// The dtypes of the random frames below: integers (whose `+`, `-`, `*`
+// overflow and whose `%` divides by zero), floats, and two that no
+// arithmetic accepts.
+const CLASSIFIED_DTYPES: [arrow::datatypes::DataType; 8] = {
+    use arrow::datatypes::DataType::*;
+    [
+        Int32, Int64, UInt32, UInt64, Float32, Float64, Utf8, Boolean,
+    ]
+};
+
+// A column of `dtype` with `rows` values, mostly the type's limits and
+// small numbers, so that integer arithmetic overflows often.
+fn extreme_column(
+    rng: &mut rand::rngs::StdRng,
+    name: &str,
+    dtype: &arrow::datatypes::DataType,
+    rows: usize,
+) -> Series {
+    use arrow::datatypes::DataType;
+    use rand::RngExt;
+    fn signed<T: From<i8> + Copy>(rng: &mut rand::rngs::StdRng, min: T, max: T) -> T {
+        match rng.random_range(0..4) {
+            0 => min,
+            1 => max,
+            _ => T::from(rng.random_range(-2..=3i8)),
+        }
+    }
+    fn unsigned<T: From<u8> + Copy>(rng: &mut rand::rngs::StdRng, max: T) -> T {
+        if rng.random_bool(0.4) {
+            max
+        } else {
+            T::from(rng.random_range(0..=3u8))
+        }
+    }
+    match dtype {
+        DataType::Int32 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| signed(rng, i32::MIN, i32::MAX))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Int64 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| signed(rng, i64::MIN, i64::MAX))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::UInt32 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| unsigned(rng, u32::MAX))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::UInt64 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| unsigned(rng, u64::MAX))
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Float32 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| [f32::MAX, -1.5, 0.0, f32::NAN][rng.random_range(0..4)])
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Float64 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| [f64::MAX, -1.5, 0.0, f64::NAN][rng.random_range(0..4)])
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Utf8 => Series::from(
+            name,
+            (0..rows)
+                .map(|_| ["", "a"][rng.random_range(0..2)])
+                .collect::<Vec<_>>(),
+        ),
+        DataType::Boolean => Series::from(
+            name,
+            (0..rows).map(|_| rng.random_bool(0.5)).collect::<Vec<_>>(),
+        ),
+        other => unreachable!("no generator for {other}"),
+    }
+}
+
+// A random `+ - * % /` expression over the columns `home` and `others`,
+// one to `depth` operators deep, with integer and float literals (some
+// aliased, which evaluation still reads as literals), a few string
+// literals, and aliased sub-expressions. `home` columns are picked more
+// often than the others, so that many expressions have one dtype and the
+// rest mix dtypes.
+fn random_arithmetic(
+    rng: &mut rand::rngs::StdRng,
+    home: &[String],
+    others: &[String],
+    depth: usize,
+) -> Expr {
+    use rand::RngExt;
+    let left = random_operand(rng, home, others, depth - 1);
+    let right = random_operand(rng, home, others, depth - 1);
+    let e = match rng.random_range(0..5) {
+        0 => left + right,
+        1 => left - right,
+        2 => left * right,
+        3 => left % right,
+        _ => left / right,
+    };
+    if rng.random_bool(0.15) {
+        e.alias("a")
+    } else {
+        e
+    }
+}
+
+// An operand for [`random_arithmetic`]: a column, a literal, or up to
+// `depth` operators.
+fn random_operand(
+    rng: &mut rand::rngs::StdRng,
+    home: &[String],
+    others: &[String],
+    depth: usize,
+) -> Expr {
+    use rand::RngExt;
+    if depth > 0 && rng.random_bool(0.6) {
+        return random_arithmetic(rng, home, others, depth);
+    }
+    let int = |rng: &mut rand::rngs::StdRng| match rng.random_range(0..10) {
+        0 => i64::MAX,
+        1 => i64::MIN,
+        _ => rng.random_range(-2..=3i64),
+    };
+    match rng.random_range(0..50) {
+        0..=35 => col(&home[rng.random_range(0..home.len())]),
+        36 | 37 => col(&others[rng.random_range(0..others.len())]),
+        38..=42 => lit(int(rng)),
+        43 | 44 => lit([0.0, -1.5, 2.0][rng.random_range(0..3)]),
+        45..=47 => lit(int(rng)).alias("k"),
+        48 => lit(1.5).alias("k"),
+        _ => lit("a"),
+    }
+}
+
+// `e`'s zero-row result as the classifier derives it, bottom up from its
+// operands' results (as `may_fail` does for `+`, `-` and `*`); checks at
+// every sub-expression it derives that the dtype is the one direct
+// evaluation gives, or that both fail.
+fn derive_checked(e: &Expr, zero: &DataFrame, checked: &mut usize) -> Option<Series> {
+    use crate::lazy::optimize::analysis::{evaluate_over, operands};
+    let args = operands(e)
+        .into_iter()
+        .flatten()
+        .map(|o| derive_checked(o, zero, checked))
+        .collect();
+    let derived = evaluate_over(e, args, zero);
+    let direct = e.evaluate(zero).ok();
+    assert_eq!(
+        derived.as_ref().map(|s| s.dtype().clone()),
+        direct.as_ref().map(|s| s.dtype().clone()),
+        "classifier and evaluation disagree on {e:?} over {zero:?}"
+    );
+    *checked += 1;
+    derived
+}
+
+#[test]
+fn test_the_arithmetic_classifier_agrees_with_evaluation() {
+    // Random arithmetic over random frames: the classifier's bottom-up
+    // pass (`operands` and `evaluate_over`, which copy `evaluate`'s rule
+    // for literal operands) must derive, for every sub-expression, the
+    // dtype `evaluate` gives on zero rows, or fail where it fails; and an
+    // expression that evaluates on zero rows but fails on rows at the
+    // limits of their types must be one `may_fail` reports.
+    use crate::lazy::optimize::analysis::may_fail;
+    use rand::{RngExt, SeedableRng};
+    const FRAMES: usize = 120;
+    const EXPRS: usize = 25;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x0C1A_55E5);
+    let (mut checked, mut typed, mut mistyped, mut overflowed, mut flagged) = (0, 0, 0, 0, 0);
+    for _ in 0..FRAMES {
+        let mut dtypes: Vec<_> = (0..rng.random_range(2..=4))
+            .map(|_| CLASSIFIED_DTYPES[rng.random_range(0..CLASSIFIED_DTYPES.len())].clone())
+            .collect();
+        // Mostly an integer home dtype: the one whose arithmetic fails.
+        if rng.random_bool(0.6) {
+            dtypes[0] = CLASSIFIED_DTYPES[rng.random_range(0..4)].clone();
+        }
+        let columns = dtypes
+            .iter()
+            .enumerate()
+            .map(|(i, t)| extreme_column(&mut rng, &format!("c{i}"), t, 16))
+            .collect();
+        let extreme = DataFrame::new(columns).unwrap();
+        let zero = extreme.head(0);
+        let home_dtype = &dtypes[0];
+        let (home, others): (Vec<String>, Vec<String>) = (0..dtypes.len())
+            .map(|i| format!("c{i}"))
+            .partition(|n| zero.select(n).unwrap().dtype() == home_dtype);
+        let others = if others.is_empty() {
+            home.clone()
+        } else {
+            others
+        };
+        for _ in 0..EXPRS {
+            let e = random_arithmetic(&mut rng, &home, &others, 3);
+            let typed_ok = derive_checked(&e, &zero, &mut checked).is_some();
+            let fails = may_fail(&e, &zero);
+            flagged += usize::from(fails);
+            if !typed_ok {
+                mistyped += 1;
+                continue;
+            }
+            typed += 1;
+            if e.evaluate(&extreme).is_err() {
+                overflowed += 1;
+                assert!(fails, "{e:?} fails on {extreme:?} but may_fail is false");
+            }
+        }
+    }
+    // The generator reaches every case.
+    assert!(checked > 5 * FRAMES * EXPRS, "{checked} sub-expressions");
+    assert!(typed > FRAMES * EXPRS / 8, "{typed} typed");
+    assert!(mistyped > FRAMES * EXPRS / 4, "{mistyped} type errors");
+    assert!(
+        overflowed > FRAMES * EXPRS / 20,
+        "{overflowed} value errors"
+    );
+    assert!(flagged > overflowed, "{flagged} flagged");
+}
