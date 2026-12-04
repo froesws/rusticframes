@@ -23,6 +23,14 @@ fn ids(df: &DataFrame) -> Vec<usize> {
         .collect()
 }
 
+// A column of a dtype that cannot be sorted.
+fn unsupported_column(name: &str) -> Series {
+    Series::new(
+        name,
+        std::sync::Arc::new(arrow::array::LargeStringArray::from(vec!["x", "y"])),
+    )
+}
+
 fn rows(df: &DataFrame) -> Vec<Vec<String>> {
     (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
 }
@@ -207,7 +215,8 @@ fn test_all_columns_are_reordered_together() {
 fn test_errors() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),
-        Series::from("u", vec![1u32, 2]),
+        // LargeUtf8 is a dtype that stays unsupported.
+        unsupported_column("u"),
     ])
     .unwrap();
     assert!(matches!(
@@ -529,7 +538,8 @@ fn test_top_k_matches_full_sort_head() {
 fn test_top_k_errors_match_sort_by_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),
-        Series::from("u", vec![1u32, 2]),
+        // LargeUtf8 is a dtype that stays unsupported.
+        unsupported_column("u"),
     ])
     .unwrap();
     for k in [0, 1, 5] {
@@ -1012,7 +1022,8 @@ fn test_nulls_last_false_applies_to_every_dtype_and_direction() {
 fn test_sort_options_errors_match_sort_by_columns() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 2]),
-        Series::from("u", vec![1u32, 2]),
+        // LargeUtf8 is a dtype that stays unsupported.
+        unsupported_column("u"),
     ])
     .unwrap();
     let o = opts(false, false);
