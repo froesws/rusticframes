@@ -17,6 +17,10 @@
 //! assert_eq!(df.shape(), (3, 2));
 //! ```
 //!
+//! [`DataFrame::lazy`] and [`scan_parquet`] start a [`LazyFrame`]: the same
+//! operations recorded as a plan and run by [`LazyFrame::collect`], with the
+//! eager result bit for bit (see the [`lazy`] module).
+//!
 //! ## Features
 //!
 //! Both features are enabled by default:

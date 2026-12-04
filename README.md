@@ -201,6 +201,7 @@ for col in df.columns() {
 ```rust
 let row = df.row(1).unwrap(); // ["Bob", "30"]
 let rows = df.rows(&[0, 1]).unwrap();
+let first = df.head(1);       // first n rows (all of them if n >= len), like pandas head
 ```
 
 ### Column Management
@@ -311,7 +312,20 @@ let sum     = grouped.sum("yield").unwrap();       // sum of yield per group
 let avg     = grouped.mean("salary").unwrap();     // mean salary per group
 let hi      = grouped.max("salary").unwrap();      // max salary per group
 let lo      = grouped.min("salary").unwrap();      // min salary per group
+
+// Several aggregations in one frame: the keys, then one column per AggExpr
+use rusticframes::AggExpr;
+let summary = grouped
+    .agg(&[
+        AggExpr::mean("salary").alias("avg_salary"),
+        AggExpr::max("salary"),
+        AggExpr::count(),
+    ])
+    .unwrap();
+// columns: position, avg_salary, salary_max, count
 ```
+
+`AggExpr` has `count`, `sum`, `sum_with`, `mean`, `mean_with`, `min` and `max`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
 
 Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count` counts the rows of each group. The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are null. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
 
@@ -365,6 +379,105 @@ use rusticframes::{read_parquet, write_parquet};
 let df = read_parquet("data.parquet").unwrap();
 write_parquet(&df, "copy.parquet").unwrap();
 ```
+
+## Lazy Queries
+
+A `LazyFrame` records operations as a plan instead of running them, and
+runs the whole plan when you call `collect()`. Start one from a frame with
+`DataFrame::lazy()` or from a Parquet file with `scan_parquet(path)`, then
+chain the `DataFrame` methods under the same names and with the same
+arguments. Adding a step never fails, so there is no `unwrap()` or `?`
+until `collect()`.
+
+```rust
+use rusticframes::{AggExpr, DataFrame, Series, col, lit};
+
+let lineitem = DataFrame::new(vec![
+    Series::from("l_orderkey", vec![1i32, 1, 2, 3, 3]),
+    Series::from("l_price", vec![100.0, 200.0, 50.0, 80.0, 40.0]),
+    Series::from("l_discount", vec![0.1, 0.0, 0.05, 0.2, 0.0]),
+    Series::from("l_shipmode", vec!["MAIL", "AIR", "MAIL", "SHIP", "MAIL"]),
+])
+.unwrap();
+let orders = DataFrame::new(vec![
+    Series::from("o_orderkey", vec![1i32, 2, 3]),
+    Series::from("o_priority", vec!["1-URGENT", "2-HIGH", "1-URGENT"]),
+])
+.unwrap();
+
+let revenue = (col("l_price") * (lit(1.0) - col("l_discount"))).alias("revenue");
+let query = lineitem
+    .lazy()
+    .filter(col("l_shipmode").neq(lit("AIR")))
+    .with_columns([revenue])
+    .join_inner(&orders.lazy(), "l_orderkey", "o_orderkey")
+    .group_by("o_priority")
+    .agg([AggExpr::sum("revenue").alias("total"), AggExpr::count()])
+    .top_k(&[("total", false)], 10);
+
+let schema = query.schema().unwrap(); // o_priority: Utf8, total: Float64, count: Int64
+let result = query.collect().unwrap(); // 1-URGENT 194 3, 2-HIGH 47.5 1
+```
+
+The plan steps are `filter`, `select_exprs`, `with_columns`, `group_by` /
+`group_by_columns` / `group_by_with` followed by `agg([...])` or
+`count`/`sum`/`mean`/`min`/`max` (and `sum_with`/`mean_with`), `sort_by*`,
+`sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/
+`join_outer` families (`_on` for several keys, `_with` for `JoinOptions`),
+and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
+names and dtypes without reading any data.
+
+`explain()` prints the plan as built, one node per line with its inputs
+indented below it. For the query above:
+
+```text
+TOP_K 10 BY [total DESC]
+  AGGREGATE BY [o_priority] [sum(revenue) AS total, count()]
+    JOIN INNER ON [l_orderkey = o_orderkey]
+      WITH_COLUMNS [l_price * (1.0 - l_discount) AS revenue]
+        FILTER l_shipmode != 'AIR'
+          DATAFRAME [l_orderkey, l_price, l_discount, l_shipmode] (5 rows)
+      DATAFRAME [o_orderkey, o_priority] (3 rows)
+```
+
+Expressions and aggregates print the same way on their own: `Expr` and
+`AggExpr` implement `Display`.
+
+From a file, the footer is read when the plan is built and the rows on
+each `collect()`:
+
+```rust
+use rusticframes::{col, scan_parquet};
+
+let top = scan_parquet("lineitem.parquet")
+    .unwrap()
+    .select_exprs([col("l_orderkey"), col("l_price")])
+    .sort_by_desc("l_price")
+    .head(3)
+    .collect()
+    .unwrap();
+```
+
+**Lazy results equal eager results, bit for bit.** Each plan node runs the
+eager method of the same name with the same arguments, so `collect()`
+returns exactly what the eager chain returns: same values, names, dtypes,
+pandas defaults and options, and the same independence from SIMD level,
+`rayon` and thread count.
+
+**Plans are checked before they run.** `collect()` first validates the
+whole plan (unknown columns, type errors, duplicate names) on zero-row
+copies of its sources, so a typo in the last step of a long query fails
+before any data is processed, with the error the eager chain would give.
+Only value-dependent errors (integer overflow, division by zero) appear
+while it runs.
+
+Not yet in this release:
+
+- **No optimizer**: the plan runs as built, with nothing reordered,
+  merged or pushed into the scan (planned for M3).
+- **No streaming**: each step materializes its whole result, as the
+  eager API does (planned for M4).
+- **No `scan_csv`**: use `read_csv(path)?.lazy()`.
 
 ## Complete Example
 
