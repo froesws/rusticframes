@@ -193,7 +193,6 @@ fn test_many_to_many_duplicates() {
 // A missing key matches a missing key on the other side, as in pandas
 // `merge`. With several keys this applies per key column.
 #[test]
-#[ignore = "parity: null join keys not implemented yet"]
 fn test_null_in_a_key_column_matches_null_in_the_same_column() {
     let l = DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1)]),
@@ -241,7 +240,6 @@ fn test_null_in_a_key_column_matches_null_in_the_same_column() {
 }
 
 #[test]
-#[ignore = "parity: null join keys not implemented yet"]
 fn test_null_and_nan_are_one_missing_key_in_float_columns() {
     let l = DataFrame::new(vec![
         Series::from("k", vec![None, Some(f64::NAN), Some(1.0)]),
@@ -306,7 +304,6 @@ fn test_nan_matches_nan_in_a_composite_key() {
 }
 
 #[test]
-#[ignore = "parity: null join keys not implemented yet"]
 fn test_null_keys_match_for_int_and_string_single_keys() {
     let ints_l = DataFrame::new(vec![
         Series::from("k", vec![Some(1i64), None, Some(2)]),
@@ -514,7 +511,6 @@ fn test_composite_outer_join_matches_single_key_join_on_a_copied_column() {
 }
 
 #[test]
-#[ignore = "parity: null join keys not implemented yet"]
 fn test_large_multi_key_inner_join_matches_a_nested_loop() {
     const NAMES: [&str; 7] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6"];
     let (nl, nr) = (70_000usize, 150usize);

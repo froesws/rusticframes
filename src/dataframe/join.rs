@@ -14,9 +14,14 @@
 //! Numeric keys compare by exact value (see `utils::numeric_keys`):
 //! `Int32 1`, `Int64 1`, and `Float64 1.0` match each other, NaN matches
 //! NaN, and integers never lose precision (IDs above 2^53 stay distinct).
-//! A null key never matches anything, not even another null (pandas merges
-//! None with None); with several keys, a null in any key column is enough.
-//! Left and outer joins keep such rows, unmatched.
+//!
+//! A missing key matches a missing key on the other side, as in pandas
+//! `merge` (which merges None with None and NaN with NaN). In a float key
+//! column null and NaN are the same missing value, so they match each
+//! other; they never match a number. With several keys this applies to each
+//! key column separately: a row matches when, in every key column, both keys
+//! are equal or both are missing. Left and outer joins still keep rows
+//! without a match.
 //!
 //! # Examples
 //!
@@ -38,8 +43,8 @@
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
 use crate::utils::{
-    KeyColumn, KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, opt_indices_to_u32,
-    take_rows,
+    KeyColumn, KeyDomain, NumKey, indices_to_u32_with_sentinel, key_domain, missing_to_na,
+    opt_indices_to_u32, take_rows,
 };
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
@@ -64,33 +69,40 @@ type JoinIndexLists = (Vec<usize>, Vec<Option<usize>>);
 // the same dual-HashMap pattern used in `groupby.rs::GroupedDataFrame`.
 enum JoinMap {
     Int(HashMap<NumKey, Vec<usize>>),
-    Str(HashMap<String, Vec<usize>>),
+    // The distinct strings, and the rows whose key is null (they match
+    // each other).
+    Str(HashMap<String, Vec<usize>>, Vec<usize>),
 }
 
 impl JoinMap {
     fn lookup_int(&self, key: NumKey) -> Option<&Vec<usize>> {
         match self {
             JoinMap::Int(map) => map.get(&key),
-            JoinMap::Str(_) => None,
+            JoinMap::Str(..) => None,
         }
     }
 
-    fn lookup_str(&self, key: &str) -> Option<&Vec<usize>> {
-        match self {
-            JoinMap::Str(map) => map.get(key),
-            JoinMap::Int(_) => None,
+    // `None` is a null key, which matches the null keys of the map.
+    fn lookup_str(&self, key: Option<&str>) -> Option<&Vec<usize>> {
+        match (self, key) {
+            (JoinMap::Str(map, _), Some(key)) => map.get(key),
+            (JoinMap::Str(_, na), None) => Some(na).filter(|rows| !rows.is_empty()),
+            (JoinMap::Int(_), _) => None,
         }
     }
 
     fn build(col: &Series) -> Result<Self, RusticFramesError> {
-        match KeyColumn::from_series(col)? {
+        match join_keys(col)? {
             KeyColumn::Str(arr) => {
                 // Borrow the &str keys from the array and materialize owned
                 // Strings only for the distinct keys.
                 let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(arr.len());
+                let mut na = Vec::new();
                 for i in 0..arr.len() {
                     if arr.is_valid(i) {
                         borrowed.entry(arr.value(i)).or_default().push(i);
+                    } else {
+                        na.push(i);
                     }
                 }
                 Ok(JoinMap::Str(
@@ -98,13 +110,15 @@ impl JoinMap {
                         .into_iter()
                         .map(|(k, v)| (k.to_string(), v))
                         .collect(),
+                    na,
                 ))
             }
             KeyColumn::Num(keys) => Ok(JoinMap::from_num_keys(&keys)),
         }
     }
 
-    // Map of the rows of each distinct key; null keys are left out.
+    // Map of the rows of each distinct key. Missing keys have already been
+    // mapped to `NA_KEY` (see `join_keys`), so they form a key like any other.
     fn from_num_keys(keys: &[Option<NumKey>]) -> Self {
         let mut map: HashMap<NumKey, Vec<usize>> = HashMap::with_capacity(keys.len());
         for (i, key) in keys.iter().enumerate() {
@@ -114,6 +128,19 @@ impl JoinMap {
         }
         JoinMap::Int(map)
     }
+}
+
+// The keys of one join column. Numeric keys have missing values (null and
+// NaN) mapped to one `NA_KEY`, so they match each other and nothing else;
+// string nulls are handled by `JoinMap` and `pair_ids`.
+fn join_keys(col: &Series) -> Result<KeyColumn<'_>, RusticFramesError> {
+    Ok(match KeyColumn::from_series(col)? {
+        KeyColumn::Num(mut keys) => {
+            missing_to_na(&mut keys);
+            KeyColumn::Num(keys)
+        }
+        str_keys => str_keys,
+    })
 }
 
 // Returns a deduplicated column name for a right-side join column. Appends
@@ -169,16 +196,12 @@ fn emit_match(
     }
 }
 
-// Right rows matching left row `i`; null keys match nothing.
+// Right rows matching left row `i`; a missing key matches missing keys.
 fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
     match keys {
-        KeyColumn::Str(arr) => {
-            if arr.is_valid(i) {
-                map.lookup_str(arr.value(i)).map(Vec::as_slice)
-            } else {
-                None
-            }
-        }
+        KeyColumn::Str(arr) => map
+            .lookup_str(arr.is_valid(i).then(|| arr.value(i)))
+            .map(Vec::as_slice),
         KeyColumn::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)).map(Vec::as_slice),
     }
 }
@@ -330,8 +353,10 @@ fn common_key_type(left: &DataType, right: &DataType) -> DataType {
 }
 
 // For outer joins, overlays right-key values onto the left key column for
-// right-only rows. The zip kernel keeps the left value where present and
-// falls back to the right value otherwise. When the key types differ
+// right-only rows (`left_present` is false there). The zip kernel keeps the
+// left value where `left_present` and takes the right one otherwise; a
+// matched row keeps its left key even when that is null (a null key can
+// match a NaN one). When the key types differ
 // (e.g. Int32 vs Int64), both sides are first cast to a common type.
 fn overlay_outer_key(
     new_columns: &mut [Series],
@@ -339,6 +364,7 @@ fn overlay_outer_key(
     left_on: &str,
     right_key: &Series,
     right_idx_array: &arrow::array::UInt32Array,
+    left_present: &arrow::array::BooleanArray,
 ) -> Result<(), RusticFramesError> {
     let left_taken = new_columns[key_pos].data();
     let right_taken = take_rows(right_key.data().as_ref(), right_idx_array)?;
@@ -368,8 +394,7 @@ fn overlay_outer_key(
     };
     let left_taken = &cast(left_taken)?;
     let right_taken = cast(&right_taken)?;
-    let mask = arrow::compute::is_not_null(left_taken.as_ref())?;
-    let overlaid = arrow::compute::kernels::zip::zip(&mask, left_taken, &right_taken)?;
+    let overlaid = arrow::compute::kernels::zip::zip(left_present, left_taken, &right_taken)?;
     new_columns[key_pos] = new_columns[key_pos].derived(left_on, overlaid);
     Ok(())
 }
@@ -454,10 +479,7 @@ fn join_impl(
     // One key pair joins on the columns directly; several are first folded
     // into one composite id per row.
     let (left_keys, right_map) = match key_pairs[..] {
-        [(left_col, right_col)] => (
-            KeyColumn::from_series(left_col)?,
-            JoinMap::build(right_col)?,
-        ),
+        [(left_col, right_col)] => (join_keys(left_col)?, JoinMap::build(right_col)?),
         _ => {
             let (left_ids, right_ids) = composite_ids(&key_pairs)?;
             (KeyColumn::Num(left_ids), JoinMap::from_num_keys(&right_ids))
@@ -480,6 +502,10 @@ fn join_impl(
     new_columns.extend(left.take(&left_idx_array)?.columns);
 
     if join_type == JoinType::Outer {
+        let left_present: arrow::array::BooleanArray = out_left_indices
+            .iter()
+            .map(|&i| Some(i < left_rows))
+            .collect();
         for (&left_name, &(_, right_key)) in left_on.iter().zip(&key_pairs) {
             let key_pos = left
                 .columns()
@@ -492,6 +518,7 @@ fn join_impl(
                 left_name,
                 right_key,
                 &right_idx_array,
+                &left_present,
             )?;
         }
     }
@@ -508,8 +535,9 @@ fn join_impl(
 }
 
 // Ids of the distinct values of one key pair, shared by both sides so equal
-// values (under the join's exact comparison) get the same id. Null keys get
-// `None`. Returns the left ids, the right ids and the number of ids.
+// values (under the join's exact comparison) get the same id. Null keys share
+// one id of their own. Returns the left ids, the right ids and the number of
+// ids.
 type PairIds = (Vec<Option<u32>>, Vec<Option<u32>>, u64);
 
 // Numbers the distinct keys of both sides in order of appearance.
@@ -518,14 +546,13 @@ fn assign_ids<K: std::hash::Hash + Eq>(
     right: impl IntoIterator<Item = Option<K>>,
     capacity: usize,
 ) -> PairIds {
-    let mut seen: HashMap<K, u32> = HashMap::with_capacity(capacity);
+    // `None` (a null key) is a key like any other here.
+    let mut seen: HashMap<Option<K>, u32> = HashMap::with_capacity(capacity);
     let mut ids = |keys: Vec<Option<K>>| -> Vec<Option<u32>> {
         keys.into_iter()
             .map(|key| {
-                key.map(|key| {
-                    let next = seen.len() as u32;
-                    *seen.entry(key).or_insert(next)
-                })
+                let next = seen.len() as u32;
+                Some(*seen.entry(key).or_insert(next))
             })
             .collect()
     };
@@ -536,10 +563,7 @@ fn assign_ids<K: std::hash::Hash + Eq>(
 
 fn pair_ids(left: &Series, right: &Series) -> Result<PairIds, RusticFramesError> {
     let capacity = left.len() + right.len();
-    match (
-        KeyColumn::from_series(left)?,
-        KeyColumn::from_series(right)?,
-    ) {
+    match (join_keys(left)?, join_keys(right)?) {
         (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity)),
         (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity)),
         _ => Err(crate::expected_array("matching key columns")),
@@ -550,8 +574,8 @@ fn pair_ids(left: &Series, right: &Series) -> Result<PairIds, RusticFramesError>
 type CompositeKeys = (Vec<Option<NumKey>>, Vec<Option<NumKey>>);
 
 // Folds several key pairs into one composite key per row on each side:
-// rows get equal composite keys exactly when all their keys are equal, and
-// rows with a null in any key column get none. Each pair's ids are combined
+// rows get equal composite keys exactly when, in every key column, their
+// keys are equal or both missing. Each pair's ids are combined
 // with the running composite as `composite * n_ids + id`, and the composite
 // is renumbered densely before the next pair, so the arithmetic stays below
 // 2^64 however many keys there are.
@@ -673,8 +697,9 @@ impl DataFrame {
     /// [`RusticFramesError::OperationNotSupported`] is returned), and each pair follows the
     /// single-key rules: same key domain or a
     /// [`RusticFramesError::TypeMismatch`], numeric keys compared by exact
-    /// value across widths, NaN matching NaN, and a null in any key column
-    /// matching nothing (also not another null). Output layout, `_right`
+    /// value across widths, and a missing key (null, or NaN in a float column)
+    /// matching a missing key in the same key column, as in pandas `merge`.
+    /// Output layout, `_right`
     /// renaming and row order are those of [`DataFrame::join_inner`].
     ///
     /// # Examples

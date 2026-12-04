@@ -170,6 +170,22 @@ fn f64_key(v: f64) -> NumKey {
     int_key(fl as i128) | u128::from(frac.to_bits())
 }
 
+/// Key of a missing value (null, and NaN when it counts as missing): above
+/// every key a value can have, NaN's included.
+pub(crate) const NA_KEY: NumKey = NumKey::MAX;
+
+/// Replaces missing keys (nulls, and NaN: one missing value, as in pandas)
+/// with [`NA_KEY`], so missing values compare equal to each other and
+/// differ from every value.
+pub(crate) fn missing_to_na(keys: &mut [Option<NumKey>]) {
+    let nan = f64_key(f64::NAN);
+    for key in keys {
+        if key.is_none_or(|k| k == nan) {
+            *key = Some(NA_KEY);
+        }
+    }
+}
+
 // Fills `keys` with the `NumKey`s of one primitive array type, converting
 // each value with `convert`. Columns longer than `PAR_MIN_LEN` take the
 // parallel path when the `rayon` feature is enabled.
