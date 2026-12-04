@@ -163,6 +163,95 @@ fn test_sugar_is_agg_of_one() {
 }
 
 #[test]
+#[ignore = "M2: single group-by aggregates failing like agg of one not fixed yet"]
+fn test_single_aggregates_fail_like_agg_of_one() {
+    // Keys named like the aggregate's default name and its `_agg` variant,
+    // so the output name clashes, over an aggregate that also fails on its
+    // own (unsupported dtype, unknown column): every form must give the
+    // error of `agg(&[one])`, which checks names first.
+    let df = DataFrame::new(vec![
+        Series::from("s", vec!["a", "b", "a"]),
+        Series::from("s_sum", vec![1i32, 2, 1]),
+        Series::from("s_sum_agg", vec![1i32, 2, 1]),
+        Series::from("s_mean", vec![1i32, 2, 1]),
+        Series::from("s_mean_agg", vec![1i32, 2, 1]),
+        Series::from("nope_min", vec![1i32, 2, 1]),
+        Series::from("nope_min_agg", vec![1i32, 2, 1]),
+        Series::from("s_max", vec![1i32, 2, 1]),
+        Series::from("s_max_agg", vec![1i32, 2, 1]),
+        Series::from("count", vec![1i32, 2, 1]),
+        Series::from("count_agg", vec![1i32, 2, 1]),
+    ])
+    .unwrap();
+    let skip = AggOptions::new().skipna(false);
+    type Eager =
+        fn(&crate::dataframe::groupby::GroupedDataFrame) -> Result<DataFrame, RusticFramesError>;
+    type Sugar = fn(&crate::lazy::LazyGroupBy) -> LazyFrame;
+    let cases: [(&[&str], Eager, Sugar, AggExpr, &str); 7] = [
+        (
+            &["s_sum", "s_sum_agg"],
+            |g| g.sum("s"),
+            |g| g.sum("s"),
+            AggExpr::sum("s"),
+            "s_sum_agg",
+        ),
+        (
+            &["s_sum", "s_sum_agg"],
+            |g| g.sum_with("s", AggOptions::new().skipna(false)),
+            |g| g.sum_with("s", AggOptions::new().skipna(false)),
+            AggExpr::sum_with("s", skip),
+            "s_sum_agg",
+        ),
+        (
+            &["s_mean", "s_mean_agg"],
+            |g| g.mean("s"),
+            |g| g.mean("s"),
+            AggExpr::mean("s"),
+            "s_mean_agg",
+        ),
+        (
+            &["s_mean", "s_mean_agg"],
+            |g| g.mean_with("s", AggOptions::new().skipna(false)),
+            |g| g.mean_with("s", AggOptions::new().skipna(false)),
+            AggExpr::mean_with("s", skip),
+            "s_mean_agg",
+        ),
+        (
+            &["nope_min", "nope_min_agg"],
+            |g| g.min("nope"),
+            |g| g.min("nope"),
+            AggExpr::min("nope"),
+            "nope_min_agg",
+        ),
+        (
+            &["s_max", "s_max_agg"],
+            |g| g.max("s"),
+            |g| g.max("s"),
+            AggExpr::max("s"),
+            "s_max_agg",
+        ),
+        (
+            &["count", "count_agg"],
+            |g| g.count(),
+            |g| g.count(),
+            AggExpr::count(),
+            "count_agg",
+        ),
+    ];
+    for (keys, eager, sugar, agg, name) in cases {
+        let grouped = df.group_by_columns(keys).unwrap();
+        let single = eager(&grouped);
+        let of_one = grouped.agg(std::slice::from_ref(&agg));
+        assert_eq!(format!("{single:?}"), format!("{of_one:?}"), "{agg}");
+        assert!(
+            matches!(&single, Err(RusticFramesError::DuplicateColumnName(n)) if n == name),
+            "{agg}: {single:?}"
+        );
+        assert_same(&sugar(&df.lazy().group_by_columns(keys)), single);
+    }
+}
+
+#[test]
 fn test_schema() {
     let df = fixture();
     let lf = df.lazy().group_by("s").agg([
