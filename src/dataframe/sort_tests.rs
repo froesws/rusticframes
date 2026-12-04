@@ -4,7 +4,7 @@
 //! `id` column holding the original row number, so tests can read back the
 //! resulting order.
 
-use crate::{DataFrame, RusticFramesError, Series};
+use crate::{DataFrame, RusticFramesError, Series, SortOptions};
 use std::cmp::Ordering;
 
 fn id_column(n: usize) -> Series {
@@ -784,4 +784,250 @@ fn test_large_four_key_sort_and_top_k_match_a_stable_reference() {
             "top_k {k}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// SortOptions: `nulls_last` and `nan_is_null`, in all four combinations.
+// `-0.0 == 0.0` holds in every mode.
+// ---------------------------------------------------------------------------
+
+fn opts(nulls_last: bool, nan_is_null: bool) -> SortOptions {
+    SortOptions {
+        nulls_last,
+        nan_is_null,
+    }
+}
+
+const ALL_OPTIONS: [(bool, bool); 4] = [(true, true), (false, true), (true, false), (false, false)];
+
+fn option_frame() -> DataFrame {
+    DataFrame::new(vec![
+        Series::from(
+            "x",
+            vec![
+                Some(1.0f64),
+                Some(f64::NAN),
+                None,
+                Some(f64::NEG_INFINITY),
+                Some(0.0),
+                Some(-0.0),
+                Some(f64::INFINITY),
+                Some(f64::NAN),
+                None,
+                Some(-1.0),
+            ],
+        ),
+        id_column(10),
+    ])
+    .unwrap()
+}
+
+#[test]
+#[ignore = "parity: sort options not implemented yet"]
+fn test_default_options_are_pandas_and_match_the_plain_methods() {
+    let o = SortOptions::default();
+    assert!(o.nulls_last && o.nan_is_null);
+    let df = option_frame();
+    for asc in [true, false] {
+        let by = [("x", asc)];
+        assert_eq!(
+            ids(&df.sort_by_columns_with(&by, o).unwrap()),
+            ids(&df.sort_by_columns(&by).unwrap())
+        );
+        assert_eq!(
+            ids(&df.top_k_with(&by, 4, o).unwrap()),
+            ids(&df.top_k(&by, 4).unwrap())
+        );
+    }
+}
+
+#[test]
+#[ignore = "parity: sort options not implemented yet"]
+fn test_sort_options_order_nulls_and_nan_in_every_combination() {
+    let df = option_frame();
+    // Present numbers ascending: -inf(3), -1(9), 0.0(4) and -0.0(5) tied in
+    // row order, 1(0), inf(6). Missing: NaN rows 1 and 7, null rows 2 and 8.
+    // (nulls_last, nan_is_null), ascending ids, descending ids.
+    type Case = ((bool, bool), [usize; 10], [usize; 10]);
+    let cases: [Case; 4] = [
+        // nulls last, NaN is null: all four missing rows last, row order.
+        (
+            (true, true),
+            [3, 9, 4, 5, 0, 6, 1, 2, 7, 8],
+            [6, 0, 4, 5, 9, 3, 1, 2, 7, 8],
+        ),
+        // nulls first, NaN is null.
+        (
+            (false, true),
+            [1, 2, 7, 8, 3, 9, 4, 5, 0, 6],
+            [1, 2, 7, 8, 6, 0, 4, 5, 9, 3],
+        ),
+        // nulls last, NaN is a number above +inf: NaN last ascending and
+        // first descending; nulls last either way.
+        (
+            (true, false),
+            [3, 9, 4, 5, 0, 6, 1, 7, 2, 8],
+            [1, 7, 6, 0, 4, 5, 9, 3, 2, 8],
+        ),
+        // nulls first, NaN is a number.
+        (
+            (false, false),
+            [2, 8, 3, 9, 4, 5, 0, 6, 1, 7],
+            [2, 8, 1, 7, 6, 0, 4, 5, 9, 3],
+        ),
+    ];
+    for ((nulls_last, nan_is_null), asc, desc) in cases {
+        let o = opts(nulls_last, nan_is_null);
+        for (ascending, want) in [(true, asc), (false, desc)] {
+            let by = [("x", ascending)];
+            let label =
+                format!("nulls_last={nulls_last} nan_is_null={nan_is_null} asc={ascending}");
+            let sorted = df.sort_by_columns_with(&by, o).unwrap();
+            assert_eq!(ids(&sorted), want, "{label}");
+            for k in 0..=11 {
+                let top = df.top_k_with(&by, k, o).unwrap();
+                assert_eq!(ids(&top), want[..k.min(10)], "{label} k={k}");
+            }
+        }
+    }
+}
+
+// Stable reference with the option semantics, written independently of the
+// library: missing = null (and NaN when `nan_is_null`), NaN above +inf
+// otherwise, `-0.0 == 0.0`.
+fn naive_order_with(n: usize, keys: &[(Vec<Option<f64>>, bool)], o: SortOptions) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.sort_by(|&a, &b| {
+        for (col, asc) in keys {
+            let missing = |v: Option<f64>| v.filter(|x| !(o.nan_is_null && x.is_nan()));
+            let ord = match (missing(col[a]), missing(col[b])) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) if o.nulls_last => Ordering::Greater,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) if o.nulls_last => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(x), Some(y)) => {
+                    let ord = match (x.is_nan(), y.is_nan()) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => Ordering::Greater,
+                        (false, true) => Ordering::Less,
+                        (false, false) => x.partial_cmp(&y).unwrap(),
+                    };
+                    if *asc { ord } else { ord.reverse() }
+                }
+            };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        Ordering::Equal
+    });
+    idx
+}
+
+#[test]
+#[ignore = "parity: sort options not implemented yet"]
+fn test_sort_options_match_a_naive_reference_on_random_floats() {
+    let n = 250;
+    let mut rng = Lcg(31337);
+    let f1 = gen_floats(&mut rng, n);
+    let f2 = gen_floats(&mut rng, n);
+    let i = gen_ints(&mut rng, n, 4);
+    let df = DataFrame::new(vec![
+        Series::from("f1", f1.clone()),
+        Series::from("f2", f2.clone()),
+        Series::from(
+            "f32",
+            f1.iter().map(|v| v.map(|x| x as f32)).collect::<Vec<_>>(),
+        ),
+        Series::from("i", i.clone()),
+        id_column(n),
+    ])
+    .unwrap();
+    let ints: Vec<Option<f64>> = i.iter().map(|v| v.map(f64::from)).collect();
+    let f32s: Vec<Option<f64>> = f1.iter().map(|v| v.map(|x| x as f32 as f64)).collect();
+    for (nulls_last, nan_is_null) in ALL_OPTIONS {
+        let o = opts(nulls_last, nan_is_null);
+        for (da, db) in [(true, true), (true, false), (false, true), (false, false)] {
+            type Keys = Vec<(Vec<Option<f64>>, bool)>;
+            let cases: Vec<(Vec<(&str, bool)>, Keys)> = vec![
+                (vec![("f1", da)], vec![(f1.clone(), da)]),
+                (vec![("f32", da)], vec![(f32s.clone(), da)]),
+                (
+                    vec![("f1", da), ("f2", db)],
+                    vec![(f1.clone(), da), (f2.clone(), db)],
+                ),
+                (
+                    vec![("i", da), ("f1", db), ("f2", da)],
+                    vec![(ints.clone(), da), (f1.clone(), db), (f2.clone(), da)],
+                ),
+            ];
+            for (by, keys) in cases {
+                let want = naive_order_with(n, &keys, o);
+                let got = df.sort_by_columns_with(&by, o).unwrap();
+                let label = format!("{by:?} {o:?}");
+                assert_eq!(ids(&got), want, "{label}");
+                for k in [0, 1, 3, 20, 31, 32, 100, 249, 250, 251] {
+                    let top = df.top_k_with(&by, k, o).unwrap();
+                    assert_eq!(ids(&top), want[..k.min(n)], "{label} k={k}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "parity: sort options not implemented yet"]
+fn test_nulls_last_false_applies_to_every_dtype_and_direction() {
+    let df = DataFrame::new(vec![
+        Series::from("i", vec![Some(2i32), None, Some(1), None]),
+        Series::from("s", vec![Some("b"), None, Some("a"), None]),
+        Series::from("b", vec![Some(true), None, Some(false), None]),
+        id_column(4),
+    ])
+    .unwrap();
+    for col in ["i", "s", "b"] {
+        let first = opts(false, true);
+        assert_eq!(
+            ids(&df.sort_by_columns_with(&[(col, true)], first).unwrap()),
+            vec![1, 3, 2, 0],
+            "{col} asc"
+        );
+        assert_eq!(
+            ids(&df.sort_by_columns_with(&[(col, false)], first).unwrap()),
+            vec![1, 3, 0, 2],
+            "{col} desc"
+        );
+        assert_eq!(
+            ids(&df.top_k_with(&[(col, false)], 3, first).unwrap()),
+            vec![1, 3, 0],
+            "{col} top_k"
+        );
+        let last = opts(true, false);
+        assert_eq!(
+            ids(&df.sort_by_columns_with(&[(col, false)], last).unwrap()),
+            vec![0, 2, 1, 3],
+            "{col} last"
+        );
+    }
+}
+
+#[test]
+#[ignore = "parity: sort options not implemented yet"]
+fn test_sort_options_errors_match_sort_by_columns() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 2]),
+        Series::from("u", vec![1u32, 2]),
+    ])
+    .unwrap();
+    let o = opts(false, false);
+    assert!(matches!(
+        df.sort_by_columns_with(&[], o),
+        Err(RusticFramesError::OperationNotSupported(_))
+    ));
+    assert!(matches!(
+        df.top_k_with(&[("nope", true)], 1, o),
+        Err(RusticFramesError::ColumnNotFound(_))
+    ));
+    assert!(df.sort_by_columns_with(&[("u", true)], o).is_err());
 }

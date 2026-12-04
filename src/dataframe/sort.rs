@@ -292,7 +292,52 @@ where
 // radix/rank sort beats selecting k rows with per-row comparators.
 const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 
+/// Options for [`DataFrame::sort_by_columns_with`] and
+/// [`DataFrame::top_k_with`].
+///
+/// The default is pandas' behaviour: missing values last, NaN missing.
+#[derive(Debug, Clone, Copy)]
+pub struct SortOptions {
+    /// Put missing values last (the default) or first, in both directions.
+    pub nulls_last: bool,
+    /// Treat NaN in float columns as null (the default, as in pandas). When
+    /// `false`, NaN is a number greater than `+inf`: last ascending and
+    /// first descending, as in Arrow's total order; nulls then follow
+    /// `nulls_last` on their own.
+    pub nan_is_null: bool,
+}
+
+impl Default for SortOptions {
+    fn default() -> Self {
+        SortOptions {
+            nulls_last: true,
+            nan_is_null: true,
+        }
+    }
+}
+
 impl DataFrame {
+    /// Like [`DataFrame::sort_by_columns`], with [`SortOptions`].
+    pub fn sort_by_columns_with(
+        &self,
+        by: &[(&str, bool)],
+        options: SortOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (by, options);
+        todo!("parity: sort options")
+    }
+
+    /// Like [`DataFrame::top_k`], with [`SortOptions`].
+    pub fn top_k_with(
+        &self,
+        by: &[(&str, bool)],
+        k: usize,
+        options: SortOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (by, k, options);
+        todo!("parity: sort options")
+    }
+
     /// Sorts the `DataFrame` by a column. Set `ascending: true` for
     /// smallest-first, `false` for largest-first. Missing values (nulls, and
     /// NaN in float columns) always sort last, regardless of direction, like
