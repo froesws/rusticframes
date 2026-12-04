@@ -2435,7 +2435,6 @@ fn assert_head_of(df: &DataFrame, head: &DataFrame, n: usize) {
 }
 
 #[test]
-#[ignore = "M2: DataFrame::head not implemented yet"]
 fn test_head_takes_the_first_n_rows() {
     let df = head_sample();
     let head = df.head(2);
@@ -2445,7 +2444,6 @@ fn test_head_takes_the_first_n_rows() {
 }
 
 #[test]
-#[ignore = "M2: DataFrame::head not implemented yet"]
 fn test_head_of_exactly_len_rows_is_the_whole_frame() {
     let df = head_sample();
     let head = df.head(5);
@@ -2454,7 +2452,6 @@ fn test_head_of_exactly_len_rows_is_the_whole_frame() {
 }
 
 #[test]
-#[ignore = "M2: DataFrame::head not implemented yet"]
 fn test_head_past_the_end_is_the_whole_frame() {
     let df = head_sample();
     for n in [6, 100, usize::MAX] {
@@ -2465,7 +2462,6 @@ fn test_head_past_the_end_is_the_whole_frame() {
 }
 
 #[test]
-#[ignore = "M2: DataFrame::head not implemented yet"]
 fn test_head_of_zero_keeps_names_dtypes_and_date_formats() {
     let df = head_sample();
     let head = df.head(0);
@@ -2478,7 +2474,6 @@ fn test_head_of_zero_keeps_names_dtypes_and_date_formats() {
 }
 
 #[test]
-#[ignore = "M2: DataFrame::head not implemented yet"]
 fn test_head_of_an_empty_frame() {
     let no_columns = DataFrame::new(vec![]).unwrap();
     assert_eq!(no_columns.head(3).shape(), (0, 0));

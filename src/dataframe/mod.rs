@@ -128,8 +128,26 @@ impl DataFrame {
     ///
     /// Columns keep their names, dtypes and date formats; the arrays are
     /// sliced, not copied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![1i32, 2, 3])]).unwrap();
+    /// assert_eq!(df.head(2).shape(), (2, 1));
+    /// assert_eq!(df.head(10).shape(), (3, 1));
+    /// assert_eq!(df.head(0).column_names(), ["x"]);
+    /// ```
     pub fn head(&self, n: usize) -> DataFrame {
-        todo!("M2: DataFrame::head({n})")
+        let n = n.min(self.shape().0);
+        let columns = self
+            .columns
+            .iter()
+            .map(|s| s.with_data(s.data().slice(0, n)))
+            .collect();
+        // Same columns, all cut to the same length: still a valid frame.
+        DataFrame { columns }
     }
 
     /// Returns a vector of all column names in order.
