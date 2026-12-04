@@ -576,6 +576,11 @@ impl LazyFrame {
         })
     }
 
+    /// The rows of `frames` stacked in order, as [`DataFrame::concat`].
+    pub fn concat(frames: &[LazyFrame]) -> LazyFrame {
+        todo!("M2: LazyFrame::concat {frames:?}")
+    }
+
     /// The names and dtypes of the result, in order, without running the
     /// query on any data. Nullability is not tracked: every field is
     /// nullable.
