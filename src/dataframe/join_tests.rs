@@ -330,3 +330,135 @@ fn test_join_outer_rejects_repeated_keys() {
     assert_repeated_key_rejected(l.join_outer_on(&r, &["a", "a"], &["a", "r"]), "left");
     assert_repeated_key_rejected(l.join_outer_on(&r, &["a", "l"], &["a", "a"]), "right");
 }
+
+// ---------------------------------------------------------------------------
+// The composite-id path against the direct single-key path, and against a
+// nested-loop reference on more than 65,536 rows.
+// ---------------------------------------------------------------------------
+
+// The formatted values of one column.
+fn column(df: &DataFrame, name: &str) -> Vec<String> {
+    let col = df.select(name).unwrap();
+    (0..col.len()).map(|i| col.value_to_string(i)).collect()
+}
+
+fn copy_key_frames() -> (DataFrame, DataFrame) {
+    let lk: Vec<Option<i32>> = (0..60)
+        .map(|i| (i % 9 != 4).then_some(i * 7 % 11))
+        .collect();
+    let rk: Vec<Option<i32>> = (0..25)
+        .map(|i| (i % 6 != 5).then_some(i * 5 % 13))
+        .collect();
+    let left = DataFrame::new(vec![
+        Series::from("k", lk.clone()),
+        Series::from("k_copy", lk),
+        Series::from("l", (0..60).collect::<Vec<i32>>()),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", rk.clone()),
+        Series::from("k_copy", rk),
+        Series::from("r", (0..25).collect::<Vec<i32>>()),
+    ])
+    .unwrap();
+    (left, right)
+}
+
+#[test]
+fn test_composite_inner_join_matches_single_key_join_on_a_copied_column() {
+    let (l, r) = copy_key_frames();
+    let single = l.join_inner(&r, "k", "k").unwrap();
+    let both = l
+        .join_inner_on(&r, &["k", "k_copy"], &["k", "k_copy"])
+        .unwrap();
+    assert!(single.shape().0 > 0);
+    for name in ["k", "k_copy", "l", "r"] {
+        assert_eq!(column(&both, name), column(&single, name), "{name}");
+    }
+}
+
+#[test]
+fn test_composite_left_join_matches_single_key_join_on_a_copied_column() {
+    let (l, r) = copy_key_frames();
+    let single = l.join_left(&r, "k", "k").unwrap();
+    let both = l
+        .join_left_on(&r, &["k", "k_copy"], &["k", "k_copy"])
+        .unwrap();
+    assert!(single.shape().0 > 0);
+    for name in ["k", "k_copy", "l", "r"] {
+        assert_eq!(column(&both, name), column(&single, name), "{name}");
+    }
+}
+
+#[test]
+fn test_composite_outer_join_matches_single_key_join_on_a_copied_column() {
+    let (l, r) = copy_key_frames();
+    let single = l.join_outer(&r, "k", "k").unwrap();
+    let both = l
+        .join_outer_on(&r, &["k", "k_copy"], &["k", "k_copy"])
+        .unwrap();
+    assert!(single.shape().0 > 0);
+    for name in ["k", "l", "r"] {
+        assert_eq!(column(&both, name), column(&single, name), "{name}");
+    }
+    // Both left key columns are filled for the right-only rows.
+    assert_eq!(column(&both, "k_copy"), column(&both, "k"));
+}
+
+#[test]
+fn test_large_multi_key_inner_join_matches_a_nested_loop() {
+    const NAMES: [&str; 7] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6"];
+    let (nl, nr) = (70_000usize, 150usize);
+    let left_key = |i: usize| (i % 300, i % 7, !i.is_multiple_of(13));
+    let right_key = |j: usize| (j * 2 % 300, j % 7, !j.is_multiple_of(17));
+    let left = DataFrame::new(vec![
+        Series::from(
+            "a",
+            (0..nl).map(|i| left_key(i).0 as i32).collect::<Vec<_>>(),
+        ),
+        Series::from(
+            "b",
+            (0..nl)
+                .map(|i| left_key(i).2.then(|| NAMES[left_key(i).1]))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("l", (0..nl as i32).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from(
+            "a",
+            (0..nr).map(|j| right_key(j).0 as i32).collect::<Vec<_>>(),
+        ),
+        Series::from(
+            "b",
+            (0..nr)
+                .map(|j| right_key(j).2.then(|| NAMES[right_key(j).1]))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("r", (0..nr as i32).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+
+    let (mut want_l, mut want_r) = (Vec::new(), Vec::new());
+    for i in 0..nl {
+        let (la, lb, lvalid) = left_key(i);
+        if !lvalid {
+            continue;
+        }
+        for j in 0..nr {
+            let (ra, rb, rvalid) = right_key(j);
+            if rvalid && la == ra && lb == rb {
+                want_l.push(i.to_string());
+                want_r.push(j.to_string());
+            }
+        }
+    }
+    assert!(!want_l.is_empty());
+
+    let out = left
+        .join_inner_on(&right, &["a", "b"], &["a", "b"])
+        .unwrap();
+    assert_eq!(column(&out, "l"), want_l);
+    assert_eq!(column(&out, "r"), want_r);
+}

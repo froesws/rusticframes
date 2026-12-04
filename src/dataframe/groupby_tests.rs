@@ -483,3 +483,38 @@ fn test_invalid_column_lists() {
     ));
     assert!(df.group_by_columns(&["a", "b", "a"]).is_err());
 }
+
+#[test]
+fn test_two_keys_with_a_copied_column_match_the_single_key_group_by() {
+    let keys: Vec<Option<i64>> = (0..500usize)
+        .map(|i| (i % 13 != 0).then(|| (i * 37 % 41) as i64))
+        .collect();
+    let vals: Vec<Option<f64>> = (0..500usize)
+        .map(|i| (i % 5 != 0).then(|| i as f64 / 4.0 - 20.0))
+        .collect();
+    let df = DataFrame::new(vec![
+        Series::from("k", keys.clone()),
+        Series::from("k_copy", keys),
+        Series::from("v", vals),
+    ])
+    .unwrap();
+
+    let single = df.group_by("k").unwrap();
+    let both = df.group_by_columns(&["k", "k_copy"]).unwrap();
+    let pairs = [
+        (single.count().unwrap(), both.count().unwrap()),
+        (single.sum("v").unwrap(), both.sum("v").unwrap()),
+        (single.mean("v").unwrap(), both.mean("v").unwrap()),
+        (single.min("v").unwrap(), both.min("v").unwrap()),
+        (single.max("v").unwrap(), both.max("v").unwrap()),
+    ];
+    for (s, b) in pairs {
+        assert_eq!(s.shape().0, b.shape().0);
+        assert!(s.shape().0 > 1);
+        for (i, (sr, br)) in rows(&s).iter().zip(rows(&b)).enumerate() {
+            assert_eq!(sr[0], br[0], "key {i}");
+            assert_eq!(br[0], br[1], "copied key {i}");
+            assert_eq!(sr.last(), br.last(), "aggregate {i}");
+        }
+    }
+}

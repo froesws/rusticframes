@@ -637,3 +637,88 @@ fn test_sort_and_top_k_timestamps_in_every_unit() {
         TimestampMillisecondArray::from(int_pattern(|v| base * 1_000 + v)).with_timezone("UTC");
     check_sortable(Series::new("c", Arc::new(zoned)), &INT_ASC, &INT_DESC);
 }
+
+// ---------------------------------------------------------------------------
+// Two keys that are copies of each other against the single-key sort, and
+// more than 65,536 rows (parallel paths, packed ranks) against a naive
+// stable reference.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_two_keys_with_a_copied_column_match_the_single_key_sort() {
+    let keys: Vec<Option<i32>> = (0..300usize)
+        .map(|i| (i % 11 != 0).then(|| (i * 31 % 17) as i32))
+        .collect();
+    let df = DataFrame::new(vec![
+        Series::from("k", keys.clone()),
+        Series::from("k_copy", keys),
+        id_column(300),
+    ])
+    .unwrap();
+    for asc in [true, false] {
+        let single = df.sort_by("k", asc).unwrap();
+        let both = df.sort_by_columns(&[("k", asc), ("k_copy", asc)]).unwrap();
+        assert_eq!(ids(&both), ids(&single), "ascending={asc}");
+    }
+}
+
+// Nulls first in both directions, then the value in the given direction.
+fn cmp_opt<T: Ord>(a: &Option<T>, b: &Option<T>, asc: bool) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, _) => Ordering::Less,
+        (_, None) => Ordering::Greater,
+        (Some(x), Some(y)) if asc => x.cmp(y),
+        (Some(x), Some(y)) => y.cmp(x),
+    }
+}
+
+#[test]
+fn test_large_four_key_sort_and_top_k_match_a_stable_reference() {
+    let n = 70_000usize;
+    let a: Vec<Option<i32>> = (0..n)
+        .map(|i| (i % 19 != 0).then(|| (i * 7_919 % 50) as i32))
+        .collect();
+    let names = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"];
+    let b: Vec<Option<&str>> = (0..n)
+        .map(|i| (i % 23 != 0).then(|| names[i * 31 % 9]))
+        .collect();
+    // Totally ordered stand-in for a float key: scaled integers.
+    let c: Vec<Option<i64>> = (0..n)
+        .map(|i| (i % 29 != 0).then(|| (i * 13 % 101) as i64 - 50))
+        .collect();
+    let d: Vec<Option<i64>> = (0..n)
+        .map(|i| (i % 31 != 0).then(|| (i * 3 % 1_000) as i64))
+        .collect();
+    let df = DataFrame::new(vec![
+        Series::from("a", a.clone()),
+        Series::from("b", b.clone()),
+        Series::from(
+            "c",
+            c.iter()
+                .map(|v| v.map(|v| v as f64 / 4.0))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("d", d.clone()),
+        id_column(n),
+    ])
+    .unwrap();
+    let by = [("a", true), ("b", false), ("c", true), ("d", false)];
+
+    let mut want: Vec<usize> = (0..n).collect();
+    want.sort_by(|&i, &j| {
+        cmp_opt(&a[i], &a[j], true)
+            .then_with(|| cmp_opt(&b[i], &b[j], false))
+            .then_with(|| cmp_opt(&c[i], &c[j], true))
+            .then_with(|| cmp_opt(&d[i], &d[j], false))
+    });
+
+    assert_eq!(ids(&df.sort_by_columns(&by).unwrap()), want);
+    for k in [1usize, 100, 5_000, 40_000] {
+        assert_eq!(
+            ids(&df.top_k(&by, k).unwrap()),
+            want[..k].to_vec(),
+            "top_k {k}"
+        );
+    }
+}
