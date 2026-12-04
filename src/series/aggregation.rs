@@ -179,49 +179,16 @@ impl Series {
         }
     }
 
-    /// Minimum non-null value. NaN values are ignored. Returns `None` if
-    /// all values are null or the `Series` is empty.
-    ///
-    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The
-    /// comparison is exact in the column's own type; the winner is then
-    /// converted to `f64`, so `Int64`/`UInt64` values above 2^53 are rounded.
-    /// Always returns `Option<f64>`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use rusticframes::Series;
-    ///
-    /// let s = Series::from("x", vec![3i32, 1, 4, 2]);
-    /// assert_eq!(s.min().unwrap(), Some(1.0));
-    ///
-    /// let bytes = Series::from("b", vec![200u8, 7]);
-    /// assert_eq!(bytes.min().unwrap(), Some(7.0));
-    /// ```
-    pub fn min(&self) -> Result<Option<f64>, RusticFramesError> {
-        self.min_max(false)
+    /// Minimum non-null value, in the column's own type (see the feature
+    /// commit for the full contract).
+    pub fn min(&self) -> Result<ScalarValue, RusticFramesError> {
+        todo!("parity: typed Series::min")
     }
 
-    /// Maximum non-null value. NaN values are ignored. Returns `None` if
-    /// all values are null or the `Series` is empty.
-    ///
-    /// Supports every integer width, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The
-    /// comparison is exact in the column's own type; the winner is then
-    /// converted to `f64`, so `Int64`/`UInt64` values above 2^53 are rounded.
-    /// Always returns `Option<f64>`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use rusticframes::Series;
-    ///
-    /// let s = Series::from("x", vec![3i32, 1, 4, 2]);
-    /// assert_eq!(s.max().unwrap(), Some(4.0));
-    /// ```
-    pub fn max(&self) -> Result<Option<f64>, RusticFramesError> {
-        self.min_max(true)
+    /// Maximum non-null value, in the column's own type (see the feature
+    /// commit for the full contract).
+    pub fn max(&self) -> Result<ScalarValue, RusticFramesError> {
+        todo!("parity: typed Series::max")
     }
 
     /// Total number of elements (including nulls). Same as [`Series::len`].
@@ -324,7 +291,9 @@ impl Series {
     }
 
     // Shared min/max dispatch: compares in the native type, converts the
-    // winner to f64 at the end.
+    // winner to f64 at the end. Replaced by the typed version in the commit
+    // that implements `min`/`max`.
+    #[allow(dead_code)]
     fn min_max(&self, is_max: bool) -> Result<Option<f64>, RusticFramesError> {
         use arrow::datatypes::TimeUnit;
         let level = simd_level();

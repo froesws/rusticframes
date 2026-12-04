@@ -132,11 +132,11 @@ fn main() {
     println!("Mean salary:   ${:>9.2}", salary.mean().unwrap());
     println!(
         "Min salary:    ${:>9.2}",
-        salary.min().unwrap().unwrap_or(0.0)
+        salary.min().unwrap().as_f64().unwrap_or(0.0)
     );
     println!(
         "Max salary:    ${:>9.2}",
-        salary.max().unwrap().unwrap_or(0.0)
+        salary.max().unwrap().as_f64().unwrap_or(0.0)
     );
     println!("Std deviation: ${:>9.2}", salary.std().unwrap());
     println!("Variance:      ${:>9.2}", salary.var().unwrap());
@@ -146,11 +146,11 @@ fn main() {
     println!("Mean age:     {:>6.1} years", age.mean().unwrap());
     println!(
         "Min age:      {:>6.0} years",
-        age.min().unwrap().unwrap_or(0.0)
+        age.min().unwrap().as_f64().unwrap_or(0.0)
     );
     println!(
         "Max age:      {:>6.0} years",
-        age.max().unwrap().unwrap_or(0.0)
+        age.max().unwrap().as_f64().unwrap_or(0.0)
     );
     println!("Std deviation:{:>6.1} years", age.std().unwrap());
 
@@ -159,11 +159,11 @@ fn main() {
     println!("Mean yield:   {:>8.1}", yield_col.mean().unwrap());
     println!(
         "Min yield:    {:>8.0}",
-        yield_col.min().unwrap().unwrap_or(0.0)
+        yield_col.min().unwrap().as_f64().unwrap_or(0.0)
     );
     println!(
         "Max yield:    {:>8.0}",
-        yield_col.max().unwrap().unwrap_or(0.0)
+        yield_col.max().unwrap().as_f64().unwrap_or(0.0)
     );
 
     println!("\nTotal rows checked with count(): {}", age.count());
@@ -199,7 +199,7 @@ fn main() {
     );
     println!(
         "Senior max salary:  ${:>9.2}",
-        senior_salary.max().unwrap().unwrap_or(0.0)
+        senior_salary.max().unwrap().as_f64().unwrap_or(0.0)
     );
 
     print_separator("High Performers (yield > 9000)");
@@ -309,11 +309,11 @@ fn main() {
     );
     println!(
         "Min age in slice: {}",
-        first_100_ages.min().unwrap().unwrap_or(0.0)
+        first_100_ages.min().unwrap().as_f64().unwrap_or(0.0)
     );
     println!(
         "Max age in slice: {}",
-        first_100_ages.max().unwrap().unwrap_or(0.0)
+        first_100_ages.max().unwrap().as_f64().unwrap_or(0.0)
     );
 
     // ---- Boolean mask: all true / all false ----

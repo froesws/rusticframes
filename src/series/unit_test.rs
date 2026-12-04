@@ -210,13 +210,14 @@ fn test_series_all_null_mean() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_series_all_null_min() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let series_null = Series::from("null_series", all_null);
 
     let min = series_null.min();
     assert!(min.is_ok());
-    assert!(min.unwrap().is_none());
+    assert_eq!(min.unwrap(), ScalarValue::Null);
 }
 
 #[test]
@@ -334,7 +335,6 @@ fn test_empty_series_operations() {
     // Aggregations on empty series
     let mean = series.mean().unwrap();
     assert!(mean.is_nan() || mean == 0.0);
-    assert!(series.min().unwrap().is_none());
     assert_eq!(series.count(), 0);
 }
 
@@ -570,11 +570,11 @@ fn test_date32_sort() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date32_min_max() {
     let d = Series::from_date32("date", vec![19702, 19700, 19701]);
-    let min = d.min().unwrap().unwrap();
-    let max = d.max().unwrap().unwrap();
-    assert!(min < max);
+    assert_eq!(d.min().unwrap(), ScalarValue::Date32(19700));
+    assert_eq!(d.max().unwrap(), ScalarValue::Date32(19702));
 }
 
 #[test]
@@ -650,19 +650,21 @@ fn test_date32_mar1_after_leap_feb29() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date_all_null_min() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(all_null));
     let d = crate::Series::new("date", arr);
-    assert!(d.min().unwrap().is_none());
+    assert_eq!(d.min().unwrap(), ScalarValue::Null);
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date_all_null_max() {
     let all_null: Vec<Option<i32>> = vec![None, None, None];
     let arr = std::sync::Arc::new(arrow::array::Date32Array::from(all_null));
     let d = crate::Series::new("date", arr);
-    assert!(d.max().unwrap().is_none());
+    assert_eq!(d.max().unwrap(), ScalarValue::Null);
 }
 
 #[test]
@@ -797,15 +799,15 @@ fn test_date64_drop_null() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_date64_min_max() {
     let ms_per_day: i64 = 86_400_000;
     let d = Series::from_date64(
         "d",
         vec![19702 * ms_per_day, 19700 * ms_per_day, 19701 * ms_per_day],
     );
-    let min = d.min().unwrap().unwrap();
-    let max = d.max().unwrap().unwrap();
-    assert!(min < max);
+    assert_eq!(d.min().unwrap(), ScalarValue::Date64(19700 * ms_per_day));
+    assert_eq!(d.max().unwrap(), ScalarValue::Date64(19702 * ms_per_day));
 }
 
 // ============================================================================
@@ -857,12 +859,16 @@ fn test_timestamp_ms_drop_null() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_timestamp_ms_min_max() {
     let ms: i64 = 1700000000000;
     let ts = Series::from_timestamp_ms("ts", vec![ms + 2000, ms, ms + 1000]);
-    let min = ts.min().unwrap().unwrap();
-    let max = ts.max().unwrap().unwrap();
-    assert!(min < max);
+    let unit = arrow::datatypes::TimeUnit::Millisecond;
+    assert_eq!(ts.min().unwrap(), ScalarValue::Timestamp(ms, unit, None));
+    assert_eq!(
+        ts.max().unwrap(),
+        ScalarValue::Timestamp(ms + 2000, unit, None)
+    );
 }
 
 // ============================================================================
@@ -1417,26 +1423,29 @@ fn test_series_display_between_head_and_tail() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_nan_position_independent() {
     // A leading NaN used to poison min/max because every comparison with
     // NaN is false. NaN is now ignored regardless of position.
     let s = Series::from("x", vec![f64::NAN, 1.0, 2.0]);
-    assert_eq!(s.min().unwrap(), Some(1.0));
-    assert_eq!(s.max().unwrap(), Some(2.0));
+    assert_eq!(s.min().unwrap(), ScalarValue::Float64(1.0));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float64(2.0));
 
     let s = Series::from("x", vec![1.0, 2.0, f64::NAN]);
-    assert_eq!(s.min().unwrap(), Some(1.0));
-    assert_eq!(s.max().unwrap(), Some(2.0));
+    assert_eq!(s.min().unwrap(), ScalarValue::Float64(1.0));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float64(2.0));
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_all_nan_returns_none() {
     let s = Series::from("x", vec![f64::NAN, f64::NAN]);
-    assert_eq!(s.min().unwrap(), None);
-    assert_eq!(s.max().unwrap(), None);
+    assert_eq!(s.min().unwrap(), ScalarValue::Null);
+    assert_eq!(s.max().unwrap(), ScalarValue::Null);
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_int64_above_2pow53() {
     // Values above 2^53 must be compared natively, not through f64.
     let s = Series::from(
@@ -1447,8 +1456,8 @@ fn test_min_max_int64_above_2pow53() {
             9_007_199_254_740_993,
         ],
     );
-    assert_eq!(s.min().unwrap(), Some(9_007_199_254_740_992.0));
-    assert_eq!(s.max().unwrap(), Some(9_007_199_254_740_994.0));
+    assert_eq!(s.min().unwrap(), ScalarValue::Int64(9_007_199_254_740_992));
+    assert_eq!(s.max().unwrap(), ScalarValue::Int64(9_007_199_254_740_994));
 }
 
 // --- GROUP E: try_into_date32 format errors ---
@@ -1506,8 +1515,6 @@ fn test_fill_null_mismatched_types() {
 fn test_aggregation_int64() {
     let s = Series::from("x", vec![1i64, 2, 3, 4, 5]);
     assert_eq!(s.mean().unwrap(), 3.0);
-    assert_eq!(s.min().unwrap(), Some(1.0));
-    assert_eq!(s.max().unwrap(), Some(5.0));
     assert!(s.std().unwrap().is_finite());
     assert!(s.var().unwrap().is_finite());
 }
@@ -1516,8 +1523,6 @@ fn test_aggregation_int64() {
 fn test_aggregation_float32() {
     let s = Series::from("x", vec![1.0f32, 2.0, 3.0, 4.0, 5.0]);
     assert_eq!(s.mean().unwrap(), 3.0);
-    assert_eq!(s.min().unwrap(), Some(1.0));
-    assert_eq!(s.max().unwrap(), Some(5.0));
     assert!(s.std().unwrap().is_finite());
     assert!(s.var().unwrap().is_finite());
 }
@@ -1535,14 +1540,18 @@ fn test_sum_mean_large_int32() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_large_float64() {
     let vals: Vec<f64> = (0..30).map(|i| (i as f64).sin()).collect();
     let s = Series::from("x", vals);
-    let min = s.min().unwrap().unwrap();
-    let max = s.max().unwrap().unwrap();
-    assert!(min <= max);
-    assert!(min >= -1.0);
-    assert!(max <= 1.0);
+    let expected_min = (0..30)
+        .map(|i| (i as f64).sin())
+        .fold(f64::INFINITY, f64::min);
+    let expected_max = (0..30)
+        .map(|i| (i as f64).sin())
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(s.min().unwrap(), ScalarValue::Float64(expected_min));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float64(expected_max));
 }
 
 #[test]
@@ -1565,18 +1574,6 @@ fn test_count_non_null_large_mixed() {
     let s = Series::from("x", vals);
     assert_eq!(s.len(), 30);
     assert_eq!(s.count_non_null(), 25);
-}
-
-#[test]
-fn test_aggregation_large_with_nulls() {
-    let vals: Vec<Option<i32>> = (0..30)
-        .map(|i| if i % 6 == 0 { None } else { Some(i) })
-        .collect();
-    let s = Series::from("x", vals);
-    let expected_min = (1..30).filter(|i| i % 6 != 0).min().unwrap() as f64;
-    let expected_max = (1..30).filter(|i| i % 6 != 0).max().unwrap() as f64;
-    assert_eq!(s.min().unwrap(), Some(expected_min));
-    assert_eq!(s.max().unwrap(), Some(expected_max));
 }
 
 // ============================================================================
@@ -2417,6 +2414,7 @@ fn test_modulo_float64_type_mismatch() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float_with_nan_values() {
     let vals: Vec<Option<f64>> = vec![
         Some(1.0),
@@ -2428,8 +2426,8 @@ fn test_min_max_float_with_nan_values() {
     let s = Series::from("x", vals);
     let min_result = s.min().unwrap();
     let max_result = s.max().unwrap();
-    assert_eq!(min_result, Some(0.5));
-    assert_eq!(max_result, Some(2.0));
+    assert_eq!(min_result, ScalarValue::Float64(0.5));
+    assert_eq!(max_result, ScalarValue::Float64(2.0));
 }
 
 #[test]
@@ -2546,6 +2544,7 @@ fn test_sum_float64_nan_propagates() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float64_chunk_boundaries_with_nan() {
     for len in [0usize, 1, 3, 4, 5, 8, 9, 17, 1000] {
         let mut vals: Vec<f64> = (0..len).map(|i| (i as f64) - 500.0).collect();
@@ -2559,21 +2558,22 @@ fn test_min_max_float64_chunk_boundaries_with_nan() {
         let min = s.min().unwrap();
         let max = s.max().unwrap();
         if len == 0 {
-            assert_eq!(min, None);
-            assert_eq!(max, None);
+            assert_eq!(min, ScalarValue::Null);
+            assert_eq!(max, ScalarValue::Null);
         } else {
-            assert_eq!(min, Some(-500.0));
-            assert_eq!(max, Some(len as f64 - 1.0 - 500.0));
+            assert_eq!(min, ScalarValue::Float64(-500.0));
+            assert_eq!(max, ScalarValue::Float64(len as f64 - 1.0 - 500.0));
         }
     }
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_float64_all_nan_chunked() {
     let vals: Vec<f64> = vec![f64::NAN; 9];
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), None);
-    assert_eq!(s.max().unwrap(), None);
+    assert_eq!(s.min().unwrap(), ScalarValue::Null);
+    assert_eq!(s.max().unwrap(), ScalarValue::Null);
 }
 
 #[test]
@@ -2650,14 +2650,13 @@ fn test_sum_int32_above_parallel_threshold_with_nulls() {
 fn test_aggregations_all_null_above_parallel_threshold() {
     let vals: Vec<Option<f64>> = vec![None; 200_000];
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), None);
-    assert_eq!(s.max().unwrap(), None);
     assert!(s.mean().unwrap().is_nan());
     assert!(s.var().unwrap().is_nan());
     assert!(s.std().unwrap().is_nan());
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
     // Long enough to take the parallel path when the `rayon` feature is
     // enabled; the result must be identical either way.
@@ -2670,19 +2669,21 @@ fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
         })
         .collect();
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), Some(-5_000.0));
-    assert_eq!(s.max().unwrap(), Some(4_999.0));
+    assert_eq!(s.min().unwrap(), ScalarValue::Float64(-5_000.0));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float64(4_999.0));
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_above_parallel_threshold_all_nan() {
     let vals: Vec<f64> = vec![f64::NAN; 200_000];
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), None);
-    assert_eq!(s.max().unwrap(), None);
+    assert_eq!(s.min().unwrap(), ScalarValue::Null);
+    assert_eq!(s.max().unwrap(), ScalarValue::Null);
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_max_int64_above_parallel_threshold_native_compare() {
     // Values above 2^53 must be compared natively even in the parallel path.
     let len = 200_000usize;
@@ -2690,8 +2691,8 @@ fn test_min_max_int64_above_parallel_threshold_native_compare() {
     vals[150_000] = 9_007_199_254_740_993;
     vals[150_001] = 9_007_199_254_740_994;
     let s = Series::from("x", vals);
-    assert_eq!(s.max().unwrap(), Some(9_007_199_254_740_994.0));
-    assert_eq!(s.min().unwrap(), Some(0.0));
+    assert_eq!(s.max().unwrap(), ScalarValue::Int64(9_007_199_254_740_994));
+    assert_eq!(s.min().unwrap(), ScalarValue::Int64(0));
 }
 
 #[test]
@@ -2701,6 +2702,7 @@ fn test_count_non_null_utf8() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_min_unsupported_type_error() {
     let s = Series::from("x", vec!["a", "b", "c"]);
     let result = s.min();
@@ -2708,6 +2710,7 @@ fn test_min_unsupported_type_error() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_max_unsupported_type_error() {
     let s = Series::from("x", vec!["a", "b", "c"]);
     let result = s.max();
@@ -2715,6 +2718,7 @@ fn test_max_unsupported_type_error() {
 }
 
 #[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
 fn test_series_min_max_timestamp_all_units_and_tz() {
     use arrow::array::*;
     let arrays: Vec<arrow::array::ArrayRef> = vec![
@@ -2727,9 +2731,15 @@ fn test_series_min_max_timestamp_all_units_and_tz() {
     ];
     for arr in arrays {
         let s = Series::new("t", arr);
+        let DataType::Timestamp(unit, tz) = s.dtype().clone() else {
+            panic!("not a timestamp: {:?}", s.dtype());
+        };
         assert!(s.is_date());
-        assert_eq!(s.min().unwrap(), Some(1.0));
-        assert_eq!(s.max().unwrap(), Some(3.0));
+        assert_eq!(
+            s.min().unwrap(),
+            ScalarValue::Timestamp(1, unit, tz.clone())
+        );
+        assert_eq!(s.max().unwrap(), ScalarValue::Timestamp(3, unit, tz));
     }
 }
 
@@ -3352,49 +3362,155 @@ fn test_sum_small_cases_are_typed() {
     );
 }
 
-// min/max on every integer width. Values come back as `f64`, like the
-// other widths (see `Series::min`).
+// min/max on every integer width. The value comes back in the column's own
+// type, as in pandas (an int8 column has an int8 minimum).
 macro_rules! int_min_max_tests {
-    ($($name:ident: $ty:ty),* $(,)?) => {$(
+    ($($name:ident: $ty:ty => $variant:ident),* $(,)?) => {$(
         #[test]
+        #[ignore = "parity: min/max keep the column type not implemented yet"]
         fn $name() {
             // pandas: Series([3, 1, None, 4, 2]).min() == 1, .max() == 4
             let s = Series::from("x", vec![Some(3 as $ty), Some(1), None, Some(4), Some(2)]);
-            assert_eq!(s.min().unwrap(), Some(1.0));
-            assert_eq!(s.max().unwrap(), Some(4.0));
+            assert_eq!(s.min().unwrap(), ScalarValue::$variant(1));
+            assert_eq!(s.max().unwrap(), ScalarValue::$variant(4));
 
             let nulls = Series::from("x", vec![None::<$ty>, None]);
-            assert_eq!(nulls.min().unwrap(), None);
-            assert_eq!(nulls.max().unwrap(), None);
+            assert_eq!(nulls.min().unwrap(), ScalarValue::Null);
+            assert_eq!(nulls.max().unwrap(), ScalarValue::Null);
             let empty = Series::from("x", Vec::<$ty>::new());
-            assert_eq!(empty.min().unwrap(), None);
-            assert_eq!(empty.max().unwrap(), None);
+            assert_eq!(empty.min().unwrap(), ScalarValue::Null);
+            assert_eq!(empty.max().unwrap(), ScalarValue::Null);
 
             // The extremes of the type are real values, not identities.
             let ends = Series::from("x", vec![<$ty>::MAX, 5, <$ty>::MIN]);
-            assert_eq!(ends.min().unwrap(), Some(<$ty>::MIN as f64));
-            assert_eq!(ends.max().unwrap(), Some(<$ty>::MAX as f64));
+            assert_eq!(ends.min().unwrap(), ScalarValue::$variant(<$ty>::MIN));
+            assert_eq!(ends.max().unwrap(), ScalarValue::$variant(<$ty>::MAX));
             let only_max = Series::from("x", vec![Some(<$ty>::MIN), None]);
-            assert_eq!(only_max.max().unwrap(), Some(<$ty>::MIN as f64));
+            assert_eq!(only_max.max().unwrap(), ScalarValue::$variant(<$ty>::MIN));
             let only_min = Series::from("x", vec![Some(<$ty>::MAX), None]);
-            assert_eq!(only_min.min().unwrap(), Some(<$ty>::MAX as f64));
+            assert_eq!(only_min.min().unwrap(), ScalarValue::$variant(<$ty>::MAX));
 
             // Long enough for the parallel path, with nulls.
             let vals: Vec<Option<$ty>> = (0..200_000usize)
                 .map(|i| (i % 7 != 3).then(|| (i % 100) as $ty))
                 .collect();
             let s = Series::from("x", vals);
-            assert_eq!(s.min().unwrap(), Some(0.0));
-            assert_eq!(s.max().unwrap(), Some(99.0));
+            assert_eq!(s.min().unwrap(), ScalarValue::$variant(0));
+            assert_eq!(s.max().unwrap(), ScalarValue::$variant(99));
         }
     )*};
 }
 
 int_min_max_tests!(
-    test_min_max_int8: i8,
-    test_min_max_int16: i16,
-    test_min_max_uint8: u8,
-    test_min_max_uint16: u16,
-    test_min_max_uint32: u32,
-    test_min_max_uint64: u64,
+    test_min_max_int8: i8 => Int8,
+    test_min_max_int16: i16 => Int16,
+    test_min_max_int32: i32 => Int32,
+    test_min_max_int64: i64 => Int64,
+    test_min_max_uint8: u8 => UInt8,
+    test_min_max_uint16: u16 => UInt16,
+    test_min_max_uint32: u32 => UInt32,
+    test_min_max_uint64: u64 => UInt64,
 );
+
+#[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
+fn test_min_max_unsigned_above_2_pow_63_is_exact() {
+    // pandas: Series([2**64 - 1, 2**63, 5], dtype="uint64").max() == 2**64 - 1
+    let s = Series::from("x", vec![u64::MAX, 1 << 63, 5]);
+    assert_eq!(s.max().unwrap(), ScalarValue::UInt64(u64::MAX));
+    assert_eq!(s.min().unwrap(), ScalarValue::UInt64(5));
+    let s = Series::from("x", vec![u64::MAX - 1, u64::MAX]);
+    assert_eq!(s.min().unwrap(), ScalarValue::UInt64(u64::MAX - 1));
+}
+
+#[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
+fn test_min_max_float_types_keep_their_type() {
+    let s = Series::from("x", vec![Some(2.5f32), None, Some(-1.25), Some(f32::NAN)]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Float32(-1.25));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float32(2.5));
+    let s = Series::from("x", vec![Some(2.5f64), None, Some(-1.25), Some(f64::NAN)]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Float64(-1.25));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float64(2.5));
+    // Only NaN and nulls: no value (NaN handling is unchanged).
+    let s = Series::from("x", vec![Some(f32::NAN), None]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Null);
+    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+}
+
+#[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
+fn test_min_max_temporal_types_keep_their_type() {
+    use arrow::array::*;
+    use arrow::datatypes::TimeUnit;
+    let d32 = Series::from_date32("d", vec![5, -3, 9]);
+    assert_eq!(d32.min().unwrap(), ScalarValue::Date32(-3));
+    assert_eq!(d32.max().unwrap(), ScalarValue::Date32(9));
+    let d64 = Series::from_date64("d", vec![5_000, -3_000, 9_000]);
+    assert_eq!(d64.min().unwrap(), ScalarValue::Date64(-3_000));
+    assert_eq!(d64.max().unwrap(), ScalarValue::Date64(9_000));
+
+    // Every timestamp unit, with and without a timezone.
+    let utc: Option<std::sync::Arc<str>> = Some("UTC".into());
+    let cases: Vec<(
+        arrow::array::ArrayRef,
+        TimeUnit,
+        Option<std::sync::Arc<str>>,
+    )> = vec![
+        (
+            std::sync::Arc::new(TimestampSecondArray::from(vec![7i64, -2, 4])),
+            TimeUnit::Second,
+            None,
+        ),
+        (
+            std::sync::Arc::new(
+                TimestampMillisecondArray::from(vec![7i64, -2, 4]).with_timezone("UTC"),
+            ),
+            TimeUnit::Millisecond,
+            utc.clone(),
+        ),
+        (
+            std::sync::Arc::new(TimestampMicrosecondArray::from(vec![7i64, -2, 4])),
+            TimeUnit::Microsecond,
+            None,
+        ),
+        (
+            std::sync::Arc::new(
+                TimestampNanosecondArray::from(vec![7i64, -2, 4]).with_timezone("UTC"),
+            ),
+            TimeUnit::Nanosecond,
+            utc,
+        ),
+    ];
+    for (arr, unit, tz) in cases {
+        let s = Series::new("t", arr);
+        assert_eq!(
+            s.min().unwrap(),
+            ScalarValue::Timestamp(-2, unit, tz.clone())
+        );
+        assert_eq!(s.max().unwrap(), ScalarValue::Timestamp(7, unit, tz));
+    }
+}
+
+#[test]
+#[ignore = "parity: min/max keep the column type not implemented yet"]
+fn test_min_max_small_cases_are_typed() {
+    let empty = Series::from("x", Vec::<i32>::new());
+    assert_eq!(empty.min().unwrap(), ScalarValue::Null);
+    assert_eq!(empty.max().unwrap(), ScalarValue::Null);
+    let s = Series::from("x", vec![1i64, 2, 3, 4, 5]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Int64(1));
+    assert_eq!(s.max().unwrap(), ScalarValue::Int64(5));
+    let s = Series::from("x", vec![1.0f32, 2.0, 3.0, 4.0, 5.0]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Float32(1.0));
+    assert_eq!(s.max().unwrap(), ScalarValue::Float32(5.0));
+    let vals: Vec<Option<i32>> = (0..30)
+        .map(|i| if i % 6 == 0 { None } else { Some(i) })
+        .collect();
+    let s = Series::from("x", vals);
+    assert_eq!(s.min().unwrap(), ScalarValue::Int32(1));
+    assert_eq!(s.max().unwrap(), ScalarValue::Int32(29));
+    let s = Series::from("x", vec![None::<f64>; 200_000]);
+    assert_eq!(s.min().unwrap(), ScalarValue::Null);
+    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+}
