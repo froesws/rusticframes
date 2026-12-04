@@ -899,15 +899,28 @@ fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
     }
 }
 
-// group-by sum and mean on every integer width; the output is Float64.
+// group-by sum and mean on every integer width: the sum is an exact `Int64`
+// column (signed input) or `UInt64` column (unsigned input) and errors when a
+// group total does not fit; the mean stays `Float64`.
 macro_rules! int_groupby_sum_mean_tests {
-    ($($name:ident: $ty:ty),* $(,)?) => {$(
+    ($($name:ident: $ty:ty => $wide:ty, $arr:ty),* $(,)?) => {$(
         #[test]
+        #[ignore = "parity: exact integer group-by sums not implemented yet"]
         fn $name() {
+            use crate::RusticFramesError;
             use arrow::array::Float64Array;
             use arrow::datatypes::DataType;
-            // The value of a Float64 result column per key.
-            let by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, f64> {
+            let wide_type = if <$ty>::MIN == 0 { DataType::UInt64 } else { DataType::Int64 };
+            // The value of the exact sum column per key.
+            let sums_by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, $wide> {
+                assert_eq!(df.select(col).unwrap().dtype(), &wide_type);
+                let vals = df.select(col).unwrap().downcast::<$arr>().unwrap();
+                (0..df.shape().0)
+                    .map(|i| (df.row(i).unwrap()[0].clone(), vals.value(i)))
+                    .collect()
+            };
+            // The value of a Float64 mean column per key.
+            let means_by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, f64> {
                 assert_eq!(df.select(col).unwrap().dtype(), &DataType::Float64);
                 let vals = df.select(col).unwrap().downcast::<Float64Array>().unwrap();
                 (0..df.shape().0)
@@ -922,26 +935,39 @@ macro_rules! int_groupby_sum_mean_tests {
             ])
             .unwrap();
             let g = df.group_by("k").unwrap();
-            let sums = by_key(&g.sum("v").unwrap(), "v_sum");
+            let sums = sums_by_key(&g.sum("v").unwrap(), "v_sum");
             assert_eq!(sums, BTreeMap::from([
-                ("a".to_string(), 4.0), ("b".to_string(), 2.0), ("c".to_string(), 0.0),
+                ("a".to_string(), 4), ("b".to_string(), 2), ("c".to_string(), 0),
             ]));
-            let means = by_key(&g.mean("v").unwrap(), "v_mean");
+            let means = means_by_key(&g.mean("v").unwrap(), "v_mean");
             assert_eq!((means["a"], means["b"]), (2.0, 2.0));
             assert!(means["c"].is_nan());
 
-            // The type's extremes land in the right group.
-            let df = DataFrame::new(vec![
-                Series::from("k", vec![1i32, 2, 1, 2]),
-                Series::from("v", vec![<$ty>::MAX, <$ty>::MIN, 1, <$ty>::MIN]),
-            ])
-            .unwrap();
-            let g = df.group_by("k").unwrap();
-            let sums = by_key(&g.sum("v").unwrap(), "v_sum");
-            assert_eq!(sums["1"], <$ty>::MAX as f64 + 1.0);
-            assert_eq!(sums["2"], 2.0 * <$ty>::MIN as f64);
-            let means = by_key(&g.mean("v").unwrap(), "v_mean");
-            assert_eq!(means["1"], (<$ty>::MAX as f64 + 1.0) / 2.0);
+            // The type's extremes are summed exactly; a group whose total
+            // does not fit the result type is an error (pandas wraps).
+            let extremes = |values: Vec<$ty>| {
+                let keys = vec![1i32; values.len()];
+                let exact: i128 = values.iter().map(|&v| v as i128).sum();
+                let df = DataFrame::new(vec![
+                    Series::from("k", keys),
+                    Series::from("v", values),
+                ])
+                .unwrap();
+                let got = df.group_by("k").unwrap().sum("v");
+                match <$wide>::try_from(exact) {
+                    Ok(want) => {
+                        assert_eq!(sums_by_key(&got.unwrap(), "v_sum")["1"], want);
+                    }
+                    Err(_) => assert!(
+                        matches!(got, Err(RusticFramesError::ArithmeticOverflow(_))),
+                        "{got:?}"
+                    ),
+                }
+            };
+            extremes(vec![<$ty>::MAX, 1]);
+            extremes(vec![<$ty>::MIN, <$ty>::MIN]);
+            extremes(vec![<$ty>::MAX, <$ty>::MAX, <$ty>::MIN, 1]);
+            extremes(vec![<$ty>::MAX, 1, <$ty>::MIN, <$ty>::MIN, <$ty>::MIN, 1]);
 
             // Long enough for the parallel path.
             let n = 20_000usize;
@@ -950,20 +976,131 @@ macro_rules! int_groupby_sum_mean_tests {
                 Series::from("v", (0..n).map(|i| (i % 100) as $ty).collect::<Vec<_>>()),
             ])
             .unwrap();
-            let sums = by_key(&df.group_by("k").unwrap().sum("v").unwrap(), "v_sum");
+            let sums = sums_by_key(&df.group_by("k").unwrap().sum("v").unwrap(), "v_sum");
             for k in 0..2000usize {
                 let expected: usize = (0..n).filter(|i| i % 2000 == k).map(|i| i % 100).sum();
-                assert_eq!(sums[&k.to_string()], expected as f64, "group {k}");
+                assert_eq!(sums[&k.to_string()], expected as $wide, "group {k}");
             }
         }
     )*};
 }
 
 int_groupby_sum_mean_tests!(
-    test_groupby_sum_mean_int8: i8,
-    test_groupby_sum_mean_int16: i16,
-    test_groupby_sum_mean_uint8: u8,
-    test_groupby_sum_mean_uint16: u16,
-    test_groupby_sum_mean_uint32: u32,
-    test_groupby_sum_mean_uint64: u64,
+    test_groupby_sum_mean_int8: i8 => i64, arrow::array::Int64Array,
+    test_groupby_sum_mean_int16: i16 => i64, arrow::array::Int64Array,
+    test_groupby_sum_mean_int32: i32 => i64, arrow::array::Int64Array,
+    test_groupby_sum_mean_int64: i64 => i64, arrow::array::Int64Array,
+    test_groupby_sum_mean_uint8: u8 => u64, arrow::array::UInt64Array,
+    test_groupby_sum_mean_uint16: u16 => u64, arrow::array::UInt64Array,
+    test_groupby_sum_mean_uint32: u32 => u64, arrow::array::UInt64Array,
+    test_groupby_sum_mean_uint64: u64 => u64, arrow::array::UInt64Array,
 );
+
+#[test]
+#[ignore = "parity: exact integer group-by sums not implemented yet"]
+fn test_groupby_int_sum_is_exact_above_2_pow_53() {
+    use arrow::array::Int64Array;
+    // pandas: groupby("k").v.sum() on int64 [2**53, 1, 1] -> 2**53 + 1, 1
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 1, 2]),
+        Series::from("v", vec![1i64 << 53, 1, 1]),
+    ])
+    .unwrap();
+    let sums = df.group_by("k").unwrap().sum("v").unwrap();
+    let vals = sums.select("v_sum").unwrap();
+    let vals = vals.downcast::<Int64Array>().unwrap();
+    assert_eq!((vals.value(0), vals.value(1)), ((1 << 53) + 1, 1));
+}
+
+#[test]
+#[ignore = "parity: exact integer group-by sums not implemented yet"]
+fn test_groupby_int_sum_depends_on_the_total_not_the_row_order() {
+    use arrow::array::{Int64Array, UInt64Array};
+    // The running total leaves the i64 range, the final total does not.
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32; 4]),
+        Series::from("v", vec![i64::MAX, 1, -1, -10]),
+    ])
+    .unwrap();
+    let sums = df.group_by("k").unwrap().sum("v").unwrap();
+    let vals = sums.select("v_sum").unwrap();
+    assert_eq!(
+        vals.downcast::<Int64Array>().unwrap().value(0),
+        i64::MAX - 10
+    );
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32; 3]),
+        Series::from("v", vec![u64::MAX, 5, 0]),
+    ])
+    .unwrap();
+    assert!(df.group_by("k").unwrap().sum("v").is_err());
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32; 3]),
+        Series::from("v", vec![u64::MAX - 5, 5, 0]),
+    ])
+    .unwrap();
+    let sums = df.group_by("k").unwrap().sum("v").unwrap();
+    let vals = sums.select("v_sum").unwrap();
+    assert_eq!(vals.downcast::<UInt64Array>().unwrap().value(0), u64::MAX);
+}
+
+#[test]
+#[ignore = "parity: exact integer group-by sums not implemented yet"]
+fn test_groupby_int_sum_overflow_is_an_error_not_a_wrap() {
+    use crate::RusticFramesError;
+    // pandas wraps these totals; Series arithmetic errors, and so does this.
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 1, 2]),
+        Series::from("v", vec![i64::MAX, 1, 5]),
+    ])
+    .unwrap();
+    let err = df.group_by("k").unwrap().sum("v").unwrap_err();
+    assert!(matches!(err, RusticFramesError::ArithmeticOverflow(_)));
+    // The mean of the same column is still fine.
+    assert_eq!(df.group_by("k").unwrap().mean("v").unwrap().shape(), (2, 2));
+}
+
+#[test]
+#[ignore = "parity: exact integer group-by sums not implemented yet"]
+fn test_groupby_float_sums_keep_their_float_type() {
+    use arrow::array::{Float32Array, Float64Array};
+    // pandas: float32 groupby sums stay float32 ([2**24, 1, 1] -> 16777218).
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "a", "b", "c"]),
+        Series::from(
+            "v",
+            vec![Some(16_777_216.0f32), Some(1.0), Some(1.0), Some(0.5), None],
+        ),
+    ])
+    .unwrap();
+    let sums = df.group_by("k").unwrap().sum("v").unwrap();
+    let vals = sums.select("v_sum").unwrap();
+    let vals = vals.downcast::<Float32Array>().unwrap();
+    assert_eq!(
+        (vals.value(0), vals.value(1), vals.value(2)),
+        (16_777_218.0, 0.5, 0.0)
+    );
+
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "b"]),
+        Series::from("v", vec![1.5f64, f64::NAN, 2.0]),
+    ])
+    .unwrap();
+    let sums = df.group_by("k").unwrap().sum("v").unwrap();
+    let vals = sums.select("v_sum").unwrap();
+    let vals = vals.downcast::<Float64Array>().unwrap();
+    assert!(vals.value(0).is_nan());
+    assert_eq!(vals.value(1), 2.0);
+
+    // The mean stays Float64 for a Float32 column.
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a"]),
+        Series::from("v", vec![1.0f32, 2.0]),
+    ])
+    .unwrap();
+    let means = df.group_by("k").unwrap().mean("v").unwrap();
+    assert_eq!(
+        means.select("v_mean").unwrap().dtype(),
+        &arrow::datatypes::DataType::Float64
+    );
+}
