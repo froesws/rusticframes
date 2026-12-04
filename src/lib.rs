@@ -42,6 +42,7 @@ pub mod expr;
 pub mod io;
 mod kernels;
 pub mod numeric;
+pub mod scalar;
 pub mod series;
 pub mod utils;
 
@@ -55,6 +56,7 @@ pub use io::csv::{read_csv, write_csv};
 pub use io::parquet::{read_parquet, read_parquet_columns, write_parquet};
 pub use kernels::{SimdLevel, simd_level};
 pub use numeric::Numeric;
+pub use scalar::ScalarValue;
 pub use series::IntoDatum;
 pub use series::IntoSeries;
 pub use series::Series;
