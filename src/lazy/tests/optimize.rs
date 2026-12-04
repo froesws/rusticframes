@@ -2,9 +2,10 @@
 //! `explain_optimized` and `explain_optimized_with`.
 
 use super::{
-    check_all_optimized, check_optimized, fixture, inputs, on_small_stack, optimize_options,
+    check_all_optimized, check_optimized, fixture, inputs, on_small_stack, optimize_options, within,
 };
 use crate::lazy::optimize::verify;
+use crate::lazy::plan::LogicalPlan;
 use crate::lazy::{LazyFrame, OptimizeOptions};
 use crate::{AggExpr, DataFrame, Expr, RusticFramesError, Series, col, lit};
 use std::sync::Arc;
@@ -343,4 +344,44 @@ fn test_verification_falls_back_to_the_plan_as_built() {
     let narrower: Vec<Expr> = vec![col("i32")];
     let other = df.lazy().select_exprs(narrower).plan;
     assert!(Arc::ptr_eq(&verify(&plan, other), &plan));
+}
+
+#[test]
+#[ignore = "M3: may_fail is cubic in the depth of float arithmetic"]
+fn test_classifying_deep_arithmetic_is_fast() {
+    // `b + b + ... + b` over floats, 1 500 operators deep, cannot fail on
+    // values, so the filter on `a` moves below it. In a debug build the
+    // whole test takes about 4.5 s when each expression is classified in
+    // one pass, and over two minutes per optimization when each `+`
+    // evaluates the expression below it (cubic in the depth). Evaluating
+    // the expression recurses over its depth: a large stack.
+    within(std::time::Duration::from_secs(60), 64 << 20, || {
+        const DEPTH: usize = 1500;
+        let df = DataFrame::new(vec![
+            Series::from("a", vec![1i32, 5, 3]),
+            Series::from("b", vec![0.5, -0.0, f64::NAN]),
+        ])
+        .unwrap();
+        let mut sum = col("b");
+        for _ in 0..DEPTH {
+            sum = sum + col("b");
+        }
+        let z = [sum.alias("z")];
+        let lf = df
+            .lazy()
+            .with_columns(z.clone())
+            .filter(col("a").gt(lit(1)));
+        let plan = super::optimized(&lf, OptimizeOptions::default()).plan;
+        let LogicalPlan::WithColumns { input, .. } = &*plan else {
+            panic!("not a with_columns");
+        };
+        let LogicalPlan::Filter { input, .. } = &**input else {
+            panic!("not a filter");
+        };
+        assert!(matches!(&**input, LogicalPlan::DataFrameScan { .. }));
+        let eager = df
+            .with_columns(z)
+            .and_then(|d| d.filter(col("a").gt(lit(1))));
+        crate::test_util::assert_bit_identical(&lf.collect().unwrap(), &eager.unwrap());
+    });
 }
