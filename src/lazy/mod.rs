@@ -64,7 +64,10 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use crate::{AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError, SortOptions};
+use crate::{
+    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError,
+    SortOptions,
+};
 use arrow::datatypes::SchemaRef;
 use plan::LogicalPlan;
 use std::sync::Arc;
@@ -408,6 +411,84 @@ impl LazyFrame {
             input: Arc::clone(&self.plan),
             n,
         })
+    }
+
+    /// Inner join on one key column per side, as [`DataFrame::join_inner`].
+    pub fn join_inner(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
+        todo!("M2: LazyFrame::join_inner {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Left join on one key column per side, as [`DataFrame::join_left`].
+    pub fn join_left(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
+        todo!("M2: LazyFrame::join_left {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Outer join on one key column per side, as [`DataFrame::join_outer`].
+    pub fn join_outer(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
+        todo!("M2: LazyFrame::join_outer {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Inner join on several key columns, as [`DataFrame::join_inner_on`].
+    pub fn join_inner_on(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_inner_on {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Left join on several key columns, as [`DataFrame::join_left_on`].
+    pub fn join_left_on(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_left_on {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Outer join on several key columns, as [`DataFrame::join_outer_on`].
+    pub fn join_outer_on(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_outer_on {other:?} {left_on:?} {right_on:?}")
+    }
+
+    /// Inner join with [`JoinOptions`], as [`DataFrame::join_inner_with`].
+    pub fn join_inner_with(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_inner_with {other:?} {left_on:?} {right_on:?} {options:?}")
+    }
+
+    /// Left join with [`JoinOptions`], as [`DataFrame::join_left_with`].
+    pub fn join_left_with(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_left_with {other:?} {left_on:?} {right_on:?} {options:?}")
+    }
+
+    /// Outer join with [`JoinOptions`], as [`DataFrame::join_outer_with`].
+    pub fn join_outer_with(
+        &self,
+        other: &LazyFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        options: JoinOptions,
+    ) -> LazyFrame {
+        todo!("M2: LazyFrame::join_outer_with {other:?} {left_on:?} {right_on:?} {options:?}")
     }
 
     /// The names and dtypes of the result, in order, without running the
