@@ -452,7 +452,7 @@ pub struct GroupedDataFrame {
 }
 
 // What an `AggExpr` computes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AggKind {
     Count,
     Sum,
@@ -495,8 +495,20 @@ impl AggKind {
 /// assert_eq!(AggExpr::mean("q").alias("avg_qty").to_string(), "mean(q) AS avg_qty");
 /// assert_eq!(AggExpr::count().to_string(), "count()");
 /// ```
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
+///
+/// It is `Eq` and `Hash`, like the options structs, so aggregates can be
+/// deduplicated or used as map keys:
+///
+/// ```
+/// use rusticframes::AggExpr;
+/// use std::collections::HashSet;
+///
+/// let aggs = [AggExpr::sum("v"), AggExpr::count(), AggExpr::sum("v")];
+/// let distinct: HashSet<&AggExpr> = aggs.iter().collect();
+/// assert_eq!(distinct.len(), 2);
+/// assert_ne!(AggExpr::sum("v"), AggExpr::sum("v").alias("total"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AggExpr {
     kind: AggKind,
     column: Option<Arc<str>>,
