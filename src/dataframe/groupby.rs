@@ -25,10 +25,14 @@
 //! are missing.
 //!
 //! Values are accumulated in row order within each group, so results do not
-//! depend on the number of groups or threads. `sum` and `mean` return
-//! `Float64` columns (so `i64` sums above 2^53 lose precision). `min` and
-//! `max` keep the aggregated column's data type and return null for groups
-//! without a valid value.
+//! depend on the number of groups or threads. `sum` keeps the column's
+//! family: signed integers sum exactly to `Int64`, unsigned ones to `UInt64`
+//! (a group total outside that type is an
+//! [`ArithmeticOverflow`](RusticFramesError::ArithmeticOverflow) error where
+//! pandas wraps), `Float32` to `Float32` and `Float64` to `Float64`; groups
+//! without a valid value sum to 0. `mean` returns a `Float64` column. `min`
+//! and `max` keep the aggregated column's data type and return null for
+//! groups without a valid value.
 
 use super::keys::{Groups, combine_ids, dense_ids};
 use crate::utils::ToF64;
@@ -36,7 +40,8 @@ use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
-// Per-group sums of the valid values, accumulated in f64 in row order.
+// Per-group sums of the valid values of a float column, accumulated in f64 in
+// row order.
 fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
 where
     T: ArrowPrimitiveType,
@@ -46,6 +51,22 @@ where
     let mut sums = vec![0.0f64; groups.len()];
     groups.for_each_valid(arr, |g, row| sums[g] += values[row].to_f64());
     sums
+}
+
+// Exact per-group sums of the valid values of an integer column: each group
+// accumulates in `i128`, so no partial total can overflow and the row order
+// does not matter. `None` when a group total does not fit the result type
+// `W` (`i64` for signed columns, `u64` for unsigned ones).
+fn group_sums_exact<T, W>(groups: &Groups, arr: &PrimitiveArray<T>) -> Option<Vec<W>>
+where
+    T: ArrowPrimitiveType,
+    T::Native: Into<i128> + Copy,
+    W: TryFrom<i128>,
+{
+    let values = arr.values();
+    let mut sums = vec![0i128; groups.len()];
+    groups.for_each_valid(arr, |g, row| sums[g] += values[row].into());
+    sums.into_iter().map(|s| W::try_from(s).ok()).collect()
 }
 
 // Per-group means of the valid values; NaN for a group without any.
@@ -440,6 +461,58 @@ impl GroupedDataFrame {
         self.with_keys(agg_col.derived(&name, values))
     }
 
+    // Per-group sums that keep the column's family: exact `Int64` for signed
+    // integers and exact `UInt64` for unsigned ones (an error when a group
+    // total does not fit), `Float32` for `Float32` and `Float64` for
+    // `Float64`. Groups without a valid value sum to zero.
+    fn agg_sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        use arrow::datatypes::*;
+        let agg_col = self.dataframe.select(column_name)?;
+        let name = self.agg_name(&format!("{}{}", column_name, AggKind::Sum.suffix()));
+        macro_rules! exact {
+            ($t:ty, $wide:ty) => {{
+                let arr = agg_col.downcast::<PrimitiveArray<$t>>()?;
+                let sums = group_sums_exact::<$t, $wide>(&self.groups, arr).ok_or_else(|| {
+                    RusticFramesError::ArithmeticOverflow(format!(
+                        "sum of column '{}' ({:?}) does not fit in {} for some group",
+                        column_name,
+                        agg_col.dtype(),
+                        stringify!($wide)
+                    ))
+                })?;
+                Series::from(name.as_str(), sums)
+            }};
+        }
+        let out = match agg_col.dtype() {
+            DataType::Int8 => exact!(Int8Type, i64),
+            DataType::Int16 => exact!(Int16Type, i64),
+            DataType::Int32 => exact!(Int32Type, i64),
+            DataType::Int64 => exact!(Int64Type, i64),
+            DataType::UInt8 => exact!(UInt8Type, u64),
+            DataType::UInt16 => exact!(UInt16Type, u64),
+            DataType::UInt32 => exact!(UInt32Type, u64),
+            DataType::UInt64 => exact!(UInt64Type, u64),
+            DataType::Float32 => {
+                let arr = agg_col.downcast::<PrimitiveArray<Float32Type>>()?;
+                let sums = group_sums(&self.groups, arr);
+                // Accumulated in f64, rounded to f32 once per group.
+                let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
+                Series::from(name.as_str(), sums)
+            }
+            DataType::Float64 => {
+                let arr = agg_col.downcast::<PrimitiveArray<Float64Type>>()?;
+                Series::from(name.as_str(), group_sums(&self.groups, arr))
+            }
+            other => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "sum() not supported for {:?}",
+                    other
+                )));
+            }
+        };
+        self.with_keys(out)
+    }
+
     // Computes a numeric aggregation over each group and assembles the
     // result DataFrame with the typed key column.
     fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
@@ -499,7 +572,7 @@ impl GroupedDataFrame {
             };
         }
         let out = match kind {
-            AggKind::Sum => apply!(group_sums),
+            AggKind::Sum => return self.agg_sum(column_name),
             AggKind::Mean => apply!(group_means),
             AggKind::Min | AggKind::Max => {
                 return self.agg_extreme(column_name, matches!(kind, AggKind::Max));
@@ -532,8 +605,16 @@ impl GroupedDataFrame {
 
     /// Computes the sum of a numeric column for each group.
     ///
-    /// Supports every integer width, `Float32` and `Float64` columns.
-    /// The result column is always `Float64`.
+    /// Supports every integer width, `Float32` and `Float64` columns. The
+    /// result column is `Int64` for signed integers and `UInt64` for unsigned
+    /// ones, summed exactly (no rounding through `f64`), `Float32` for
+    /// `Float32` and `Float64` for `Float64`. Groups with no valid value sum
+    /// to 0.
+    ///
+    /// # Errors
+    ///
+    /// A group total outside the range of `i64` (or `u64`) returns
+    /// [`RusticFramesError::ArithmeticOverflow`]; pandas wraps instead.
     ///
     /// # Examples
     ///
@@ -545,8 +626,9 @@ impl GroupedDataFrame {
     /// let df = DataFrame::new(vec![cat, val]).unwrap();
     /// let grouped = df.group_by("cat").unwrap();
     /// let result = grouped.sum("val").unwrap();
-    /// // a=40, b=20
+    /// // a=40, b=20, as an exact Int64 column
     /// assert_eq!(result.shape().0, 2);
+    /// assert_eq!(result.select("val_sum").unwrap().dtype(), &arrow::datatypes::DataType::Int64);
     /// ```
     pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.agg_series(column_name, AggKind::Sum)

@@ -905,7 +905,6 @@ fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
 macro_rules! int_groupby_sum_mean_tests {
     ($($name:ident: $ty:ty => $wide:ty, $arr:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: exact integer group-by sums not implemented yet"]
         fn $name() {
             use crate::RusticFramesError;
             use arrow::array::Float64Array;
@@ -997,7 +996,6 @@ int_groupby_sum_mean_tests!(
 );
 
 #[test]
-#[ignore = "parity: exact integer group-by sums not implemented yet"]
 fn test_groupby_int_sum_is_exact_above_2_pow_53() {
     use arrow::array::Int64Array;
     // pandas: groupby("k").v.sum() on int64 [2**53, 1, 1] -> 2**53 + 1, 1
@@ -1013,7 +1011,6 @@ fn test_groupby_int_sum_is_exact_above_2_pow_53() {
 }
 
 #[test]
-#[ignore = "parity: exact integer group-by sums not implemented yet"]
 fn test_groupby_int_sum_depends_on_the_total_not_the_row_order() {
     use arrow::array::{Int64Array, UInt64Array};
     // The running total leaves the i64 range, the final total does not.
@@ -1045,7 +1042,6 @@ fn test_groupby_int_sum_depends_on_the_total_not_the_row_order() {
 }
 
 #[test]
-#[ignore = "parity: exact integer group-by sums not implemented yet"]
 fn test_groupby_int_sum_overflow_is_an_error_not_a_wrap() {
     use crate::RusticFramesError;
     // pandas wraps these totals; Series arithmetic errors, and so does this.
@@ -1061,7 +1057,6 @@ fn test_groupby_int_sum_overflow_is_an_error_not_a_wrap() {
 }
 
 #[test]
-#[ignore = "parity: exact integer group-by sums not implemented yet"]
 fn test_groupby_float_sums_keep_their_float_type() {
     use arrow::array::{Float32Array, Float64Array};
     // pandas: float32 groupby sums stay float32 ([2**24, 1, 1] -> 16777218).
