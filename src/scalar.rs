@@ -104,6 +104,15 @@ impl ScalarValue {
         }
     }
 
+    /// The value as a `u64`: non-negative integers, and dates and
+    /// timestamps at or after the epoch as their raw count. `None` for
+    /// negative values, floats and [`ScalarValue::Null`], like
+    /// [`ScalarValue::as_i64`] for values out of its range.
+    #[must_use]
+    pub fn as_u64(&self) -> Option<u64> {
+        todo!("followups: ScalarValue::as_u64({self:?})")
+    }
+
     /// The Arrow data type of the value; `None` for [`ScalarValue::Null`].
     #[must_use]
     pub fn data_type(&self) -> Option<DataType> {
@@ -125,6 +134,30 @@ impl ScalarValue {
         })
     }
 }
+
+// A Rust value becomes the variant of its own type.
+macro_rules! scalar_from {
+    ($($t:ty => $variant:ident),* $(,)?) => {$(
+        impl From<$t> for ScalarValue {
+            fn from(v: $t) -> Self {
+                todo!("followups: ScalarValue::from({v:?}) as {}", stringify!($variant))
+            }
+        }
+    )*};
+}
+
+scalar_from!(
+    i8 => Int8,
+    i16 => Int16,
+    i32 => Int32,
+    i64 => Int64,
+    u8 => UInt8,
+    u16 => UInt16,
+    u32 => UInt32,
+    u64 => UInt64,
+    f32 => Float32,
+    f64 => Float64,
+);
 
 impl std::fmt::Display for ScalarValue {
     // Formats the value through a one-row `Series`, so numbers, dates and
@@ -262,6 +295,72 @@ mod tests {
         assert_eq!(ScalarValue::Int64(i64::MIN).as_i64(), Some(i64::MIN));
         assert_eq!(ScalarValue::UInt32(u32::MAX).as_i64(), Some(4_294_967_295));
         assert_eq!(ScalarValue::Float64(3.0).as_i64(), None);
+    }
+
+    #[test]
+    #[ignore = "followups: ScalarValue conversions not implemented yet"]
+    fn as_u64_every_variant() {
+        let expected = [
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(8),
+            Some(16),
+            Some(32),
+            Some(64),
+            None,
+            None,
+            Some(19_000),
+            Some(86_400_000),
+            Some(1_700_000_000_000),
+        ];
+        for (v, e) in all_variants().iter().zip(expected) {
+            assert_eq!(v.as_u64(), e, "{v:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "followups: ScalarValue conversions not implemented yet"]
+    fn as_u64_range_limits() {
+        assert_eq!(ScalarValue::UInt64(u64::MAX).as_u64(), Some(u64::MAX));
+        assert_eq!(ScalarValue::Int64(i64::MAX).as_u64(), Some(i64::MAX as u64));
+        assert_eq!(ScalarValue::Int8(0).as_u64(), Some(0));
+        assert_eq!(ScalarValue::Int8(-1).as_u64(), None);
+        assert_eq!(ScalarValue::Int16(i16::MAX).as_u64(), Some(32_767));
+        assert_eq!(ScalarValue::Int32(i32::MIN).as_u64(), None);
+        assert_eq!(ScalarValue::Int64(-1).as_u64(), None);
+        assert_eq!(ScalarValue::Date32(-1).as_u64(), None);
+        assert_eq!(ScalarValue::Date64(-1).as_u64(), None);
+        assert_eq!(
+            ScalarValue::Timestamp(-1, TimeUnit::Second, None).as_u64(),
+            None
+        );
+        assert_eq!(ScalarValue::Float64(3.0).as_u64(), None);
+        assert_eq!(ScalarValue::Float32(3.0).as_u64(), None);
+    }
+
+    #[test]
+    #[ignore = "followups: ScalarValue conversions not implemented yet"]
+    fn from_each_primitive_type() {
+        assert_eq!(ScalarValue::from(-8i8), ScalarValue::Int8(-8));
+        assert_eq!(ScalarValue::from(-16i16), ScalarValue::Int16(-16));
+        assert_eq!(ScalarValue::from(-32i32), ScalarValue::Int32(-32));
+        assert_eq!(ScalarValue::from(i64::MIN), ScalarValue::Int64(i64::MIN));
+        assert_eq!(ScalarValue::from(8u8), ScalarValue::UInt8(8));
+        assert_eq!(ScalarValue::from(16u16), ScalarValue::UInt16(16));
+        assert_eq!(ScalarValue::from(32u32), ScalarValue::UInt32(32));
+        assert_eq!(ScalarValue::from(u64::MAX), ScalarValue::UInt64(u64::MAX));
+        assert_eq!(ScalarValue::from(1.5f32), ScalarValue::Float32(1.5));
+        assert_eq!(ScalarValue::from(2.5f64), ScalarValue::Float64(2.5));
+        // `into()` works where a ScalarValue is expected.
+        let v: ScalarValue = 7i64.into();
+        assert_eq!(v.as_i64(), Some(7));
+        // NaN is kept (it is a value, not Null).
+        let nan = ScalarValue::from(f64::NAN);
+        assert!(!nan.is_null());
+        assert!(nan.as_f64().unwrap().is_nan());
     }
 
     #[test]
