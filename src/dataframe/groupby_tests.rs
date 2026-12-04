@@ -903,7 +903,6 @@ fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
 macro_rules! int_groupby_sum_mean_tests {
     ($($name:ident: $ty:ty),* $(,)?) => {$(
         #[test]
-        #[ignore = "parity: group-by sum and mean for every integer type not implemented yet"]
         fn $name() {
             use arrow::array::Float64Array;
             use arrow::datatypes::DataType;

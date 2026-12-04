@@ -443,15 +443,51 @@ impl GroupedDataFrame {
     // Computes a numeric aggregation over each group and assembles the
     // result DataFrame with the typed key column.
     fn agg_series(&self, column_name: &str, kind: AggKind) -> Result<DataFrame, RusticFramesError> {
-        use arrow::array::{Float32Array, Float64Array, Int32Array, Int64Array};
+        use arrow::datatypes::*;
         let agg_col = self.dataframe.select(column_name)?;
         macro_rules! apply {
             ($f:ident) => {
                 match agg_col.dtype() {
-                    DataType::Int32 => $f(&self.groups, agg_col.downcast::<Int32Array>()?),
-                    DataType::Int64 => $f(&self.groups, agg_col.downcast::<Int64Array>()?),
-                    DataType::Float32 => $f(&self.groups, agg_col.downcast::<Float32Array>()?),
-                    DataType::Float64 => $f(&self.groups, agg_col.downcast::<Float64Array>()?),
+                    DataType::Int8 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Int8Type>>()?,
+                    ),
+                    DataType::Int16 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Int16Type>>()?,
+                    ),
+                    DataType::Int32 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Int32Type>>()?,
+                    ),
+                    DataType::Int64 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Int64Type>>()?,
+                    ),
+                    DataType::UInt8 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<UInt8Type>>()?,
+                    ),
+                    DataType::UInt16 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<UInt16Type>>()?,
+                    ),
+                    DataType::UInt32 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<UInt32Type>>()?,
+                    ),
+                    DataType::UInt64 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<UInt64Type>>()?,
+                    ),
+                    DataType::Float32 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Float32Type>>()?,
+                    ),
+                    DataType::Float64 => $f(
+                        &self.groups,
+                        agg_col.downcast::<PrimitiveArray<Float64Type>>()?,
+                    ),
                     _ => {
                         return Err(RusticFramesError::OperationNotSupported(format!(
                             "{}() not supported for {:?}",
@@ -496,7 +532,7 @@ impl GroupedDataFrame {
 
     /// Computes the sum of a numeric column for each group.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// Supports every integer width, `Float32` and `Float64` columns.
     /// The result column is always `Float64`.
     ///
     /// # Examples
@@ -518,7 +554,7 @@ impl GroupedDataFrame {
 
     /// Computes the arithmetic mean of a numeric column for each group.
     ///
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64` columns.
+    /// Supports every integer width, `Float32` and `Float64` columns.
     /// The result column is always `Float64`.
     ///
     /// # Examples

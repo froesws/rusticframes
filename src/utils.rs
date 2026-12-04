@@ -22,17 +22,16 @@ pub(crate) trait ToF64 {
     fn to_f64(self) -> f64;
 }
 
-impl ToF64 for i32 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
+macro_rules! impl_to_f64 {
+    ($($t:ty),*) => {$(
+        impl ToF64 for $t {
+            fn to_f64(self) -> f64 {
+                self as f64
+            }
+        }
+    )*};
 }
-
-impl ToF64 for i64 {
-    fn to_f64(self) -> f64 {
-        self as f64
-    }
-}
+impl_to_f64!(i8, i16, i32, i64, u8, u16, u32, u64);
 
 impl ToF64 for f32 {
     fn to_f64(self) -> f64 {

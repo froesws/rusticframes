@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `DataFrame::group_by_with` and `GroupByOptions { dropna, nan_is_null }`: `dropna: true` drops rows with a missing key in any key column, like pandas' default; `nan_is_null: false` makes NaN a key value of its own (after every number, before the null group).
 - `Series::sum` and `Series::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added). Sums are exact and never wrap (pandas wraps `int64`/`uint64` totals past their range) and are rounded to `f64` once at the end; the SIMD kernels stay bit-identical across levels.
 - `Series::min` and `Series::max` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added), compared exactly in the column's type and returned as `f64`.
+- `GroupedDataFrame::sum` and `GroupedDataFrame::mean` accept every integer width (`Int8`, `Int16`, `UInt8`, `UInt16`, `UInt32`, `UInt64` added); the result stays `Float64`.
 - `Int64` support in element-wise arithmetic (`add`/`subtract`/`multiply`/`divide`/`modulo`).
 - New `rayon` feature: multithreaded kernels.
 - Runtime CPU dispatch (`simd` feature): aggregation and arithmetic kernels are compiled for SSE2, SSE4.2, AVX2 and AVX-512 and the best supported level is chosen at first use. `simd_level()` reports it; `RUSTICFRAMES_SIMD` caps it.
