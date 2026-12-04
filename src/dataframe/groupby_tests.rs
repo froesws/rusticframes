@@ -101,21 +101,153 @@ fn test_null_values_in_the_aggregated_column() {
     );
 }
 
+// pandas' `skipna=True`: NaN values are skipped like nulls, so a group of
+// only NaN sums to 0 and has a NaN mean, and the sum starts from +0.0 (a
+// group of -0.0 values sums to 0.0, not -0.0).
 #[test]
-fn test_nan_values_propagate_into_sum_and_mean() {
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_nan_values_are_skipped_in_sum_and_mean() {
+    use arrow::array::Float64Array;
+    // pandas: sum [1.0, 0.0, 0.0, 0.0], mean [1.0, nan, 0.0, 0.0]
     let df = DataFrame::new(vec![
-        Series::from("k", vec!["a", "a", "b"]),
-        Series::from("v", vec![1.0f64, f64::NAN, 2.0]),
+        Series::from("k", vec!["a", "a", "b", "b", "c", "c", "d"]),
+        Series::from(
+            "v",
+            vec![1.0f64, f64::NAN, f64::NAN, f64::NAN, -0.0, f64::NAN, -0.0],
+        ),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    let sums = g.sum("v").unwrap();
+    let sums = sums.select("v_sum").unwrap();
+    let sums: Vec<u64> = sums
+        .downcast::<Float64Array>()
+        .unwrap()
+        .values()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    assert_eq!(sums, [1.0f64, 0.0, 0.0, 0.0].map(f64::to_bits));
+    let means = g.mean("v").unwrap();
+    assert_eq!(
+        rows(&means),
+        as_str(&[["a", "1"], ["b", "NaN"], ["c", "0"], ["d", "0"]])
+    );
+
+    // Nulls and NaN together, and Float32.
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "a", "b", "b"]),
+        Series::from(
+            "v",
+            vec![Some(1.5f32), None, Some(f32::NAN), None, Some(f32::NAN)],
+        ),
     ])
     .unwrap();
     let g = df.group_by("k").unwrap();
     assert_eq!(
         rows(&g.sum("v").unwrap()),
-        as_str(&[["a", "NaN"], ["b", "2"]])
+        as_str(&[["a", "1.5"], ["b", "0"]])
     );
     assert_eq!(
         rows(&g.mean("v").unwrap()),
+        as_str(&[["a", "1.5"], ["b", "NaN"]])
+    );
+}
+
+// Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates into the
+// sum and mean of its group; nulls are still skipped.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_nan_values_propagate_into_sum_and_mean_without_skipna() {
+    use crate::AggOptions;
+    let arrow = AggOptions::new().skipna(false);
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "b", "b"]),
+        Series::from("v", vec![Some(1.0f64), Some(f64::NAN), Some(2.0), None]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    assert_eq!(
+        rows(&g.sum_with("v", arrow).unwrap()),
         as_str(&[["a", "NaN"], ["b", "2"]])
+    );
+    assert_eq!(
+        rows(&g.mean_with("v", arrow).unwrap()),
+        as_str(&[["a", "NaN"], ["b", "2"]])
+    );
+    // Default options are pandas'; integers are unaffected by the option.
+    assert_eq!(
+        rows(&g.sum_with("v", AggOptions::default()).unwrap()),
+        as_str(&[["a", "1"], ["b", "2"]])
+    );
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "b"]),
+        Series::from("v", vec![Some(1i32), None, Some(4)]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    assert_eq!(
+        rows(&g.sum_with("v", arrow).unwrap()),
+        as_str(&[["a", "1"], ["b", "4"]])
+    );
+    assert_eq!(
+        rows(&g.mean_with("v", arrow).unwrap()),
+        as_str(&[["a", "1"], ["b", "4"]])
+    );
+}
+
+// Skipping NaN gives, bit for bit, the sums and means of the same column
+// with every NaN made null, and leaves a column without NaN untouched.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_group_sum_mean_skipna_match_nan_as_null_bitwise() {
+    use crate::AggOptions;
+    use arrow::array::Float64Array;
+    let len = 200_003;
+    let keys: Vec<i64> = (0..len).map(|i| ((i * 31) % 101) as i64).collect();
+    let value = |i: usize| ((i * 7919) % 1000) as f64 / 3.0 - 150.0;
+    let with_nan: Vec<Option<f64>> = (0..len)
+        .map(|i| {
+            if i % 7 == 3 {
+                None
+            } else if i % 101 == 0 || i % 997 == 5 {
+                // Group 0 is only NaN and nulls.
+                Some(f64::NAN)
+            } else {
+                Some(value(i))
+            }
+        })
+        .collect();
+    let as_null: Vec<Option<f64>> = with_nan.iter().map(|v| v.filter(|x| !x.is_nan())).collect();
+    let frame = |v: Vec<Option<f64>>| {
+        DataFrame::new(vec![Series::from("k", keys.clone()), Series::from("v", v)]).unwrap()
+    };
+    let bits = |df: DataFrame, col: &str| -> Vec<u64> {
+        df.select(col)
+            .unwrap()
+            .downcast::<Float64Array>()
+            .unwrap()
+            .values()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect()
+    };
+    let a = frame(with_nan).group_by("k").unwrap();
+    let b = frame(as_null).group_by("k").unwrap();
+    let a_sums = bits(a.sum("v").unwrap(), "v_sum");
+    assert_eq!(a_sums, bits(b.sum("v").unwrap(), "v_sum"));
+    assert_eq!(a_sums[0], 0.0f64.to_bits());
+    let a_means = bits(a.mean("v").unwrap(), "v_mean");
+    assert_eq!(a_means, bits(b.mean("v").unwrap(), "v_mean"));
+    assert!(f64::from_bits(a_means[0]).is_nan());
+    let arrow = AggOptions::new().skipna(false);
+    assert_eq!(
+        bits(b.sum("v").unwrap(), "v_sum"),
+        bits(b.sum_with("v", arrow).unwrap(), "v_sum")
+    );
+    assert_eq!(
+        bits(b.mean("v").unwrap(), "v_mean"),
+        bits(b.mean_with("v", arrow).unwrap(), "v_mean")
     );
 }
 
@@ -1057,6 +1189,7 @@ fn test_groupby_int_sum_overflow_is_an_error_not_a_wrap() {
 }
 
 #[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
 fn test_groupby_float_sums_keep_their_float_type() {
     use arrow::array::{Float32Array, Float64Array};
     // pandas: float32 groupby sums stay float32 ([2**24, 1, 1] -> 16777218).
@@ -1084,7 +1217,8 @@ fn test_groupby_float_sums_keep_their_float_type() {
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
     let vals = sums.select("v_sum").unwrap();
     let vals = vals.downcast::<Float64Array>().unwrap();
-    assert!(vals.value(0).is_nan());
+    // NaN is skipped, as in pandas.
+    assert_eq!(vals.value(0), 1.5);
     assert_eq!(vals.value(1), 2.0);
 
     // The mean stays Float64 for a Float32 column.

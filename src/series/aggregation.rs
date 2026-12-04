@@ -21,7 +21,77 @@ use arrow::datatypes::{
     TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 
+/// Options for [`Series::sum_with`], [`Series::mean_with`],
+/// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with)
+/// and
+/// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with).
+///
+/// The default is pandas' behaviour: NaN values in float columns are
+/// skipped like nulls.
+///
+/// Build it with [`AggOptions::new`] (or `default()`) and one method per
+/// field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct AggOptions {
+    /// Skip NaN values in float columns, as if they were null (the default,
+    /// as in pandas' `skipna=True`): they add nothing to a sum and do not
+    /// count for a mean, so a column (or group) holding only NaN and nulls
+    /// sums to `0.0` and has a NaN mean. When `false`, NaN is a value that
+    /// propagates, as in Arrow: a sum or mean with any valid NaN is NaN.
+    /// Nulls are skipped either way.
+    pub skipna: bool,
+}
+
+impl Default for AggOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AggOptions {
+    /// The default options (pandas' behaviour); the same as
+    /// [`AggOptions::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        todo!("followups: AggOptions::new")
+    }
+
+    /// Sets [`AggOptions::skipna`]: skip NaN values (`true`, the default)
+    /// or let them propagate (`false`, Arrow's behaviour).
+    #[must_use]
+    pub fn skipna(self, skipna: bool) -> Self {
+        todo!("followups: AggOptions::skipna({self:?}, {skipna})")
+    }
+}
+
 impl Series {
+    /// Like [`Series::sum`], with [`AggOptions`]: with `skipna: false`, NaN
+    /// propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::sum`].
+    pub fn sum_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
+        todo!(
+            "followups: Series::sum_with({options:?}) for '{}'",
+            self.name()
+        )
+    }
+
+    /// Like [`Series::mean`], with [`AggOptions`]: with `skipna: false`, NaN
+    /// propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`Series::mean`].
+    pub fn mean_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
+        todo!(
+            "followups: Series::mean_with({options:?}) for '{}'",
+            self.name()
+        )
+    }
+
     /// Sum of all non-null values, exact and typed.
     ///
     /// Signed integer columns (`Int8` to `Int64`) give

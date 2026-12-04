@@ -60,4 +60,5 @@ pub use scalar::ScalarValue;
 pub use series::IntoDatum;
 pub use series::IntoSeries;
 pub use series::Series;
+pub use series::aggregation::AggOptions;
 pub use utils::expected_array;

@@ -36,7 +36,7 @@
 
 use super::keys::{Groups, combine_ids, dense_ids};
 use crate::utils::ToF64;
-use crate::{DataFrame, RusticFramesError, Series};
+use crate::{AggOptions, DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
@@ -693,6 +693,20 @@ impl GroupedDataFrame {
         self.agg_series(column_name, AggKind::Sum)
     }
 
+    /// Like [`GroupedDataFrame::sum`], with [`AggOptions`]: with `skipna:
+    /// false`, NaN propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`GroupedDataFrame::sum`].
+    pub fn sum_with(
+        &self,
+        column_name: &str,
+        options: AggOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("followups: GroupedDataFrame::sum_with({column_name}, {options:?}) for {self:?}")
+    }
+
     /// Computes the arithmetic mean of a numeric column for each group.
     ///
     /// Supports every integer width, `Float32` and `Float64` columns.
@@ -713,6 +727,20 @@ impl GroupedDataFrame {
     /// ```
     pub fn mean(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.agg_series(column_name, AggKind::Mean)
+    }
+
+    /// Like [`GroupedDataFrame::mean`], with [`AggOptions`]: with `skipna:
+    /// false`, NaN propagates, as in Arrow.
+    ///
+    /// # Errors
+    ///
+    /// As [`GroupedDataFrame::mean`].
+    pub fn mean_with(
+        &self,
+        column_name: &str,
+        options: AggOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("followups: GroupedDataFrame::mean_with({column_name}, {options:?}) for {self:?}")
     }
 
     /// Computes the minimum value of a numeric or date column for each group.

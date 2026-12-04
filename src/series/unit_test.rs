@@ -2527,9 +2527,11 @@ fn test_sum_float64_chunk_boundaries() {
 }
 
 #[test]
-fn test_sum_float64_nan_propagates() {
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_float64_nan_propagates_without_skipna() {
     let s = Series::from("x", vec![1.0, f64::NAN, 3.0]);
-    assert!(sum_f64_value(&s).is_nan());
+    let arrow = crate::AggOptions::new().skipna(false);
+    assert!(matches!(s.sum_with(arrow).unwrap(), ScalarValue::Float64(v) if v.is_nan()));
 }
 
 #[test]
@@ -3659,4 +3661,163 @@ fn test_scalar_operand_type_mismatch_and_null_are_errors() {
     assert!(s.equal(ScalarValue::Float64(1.0)).is_err());
     assert!(s.equal(ScalarValue::Null).is_err());
     assert!(s.greater_than(&ScalarValue::Null).is_err());
+}
+
+// pandas' `skipna=True`: NaN in a float column is skipped like a null by
+// `sum` and `mean`, and does not count for the mean's divisor.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_mean_skip_nan_like_pandas() {
+    // pd.Series([1.0, nan, 2.0]).sum() == 3.0, .mean() == 1.5
+    let s = Series::from("x", vec![1.0, f64::NAN, 2.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(3.0));
+    assert_eq!(s.mean().unwrap(), 1.5);
+
+    // Nulls and NaN together: both are skipped.
+    let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(4.0)]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(5.0));
+    assert_eq!(s.mean().unwrap(), 2.5);
+
+    // pd.Series([1.5, nan, 2.0], dtype="float32"): sum 3.5, mean 1.75
+    let s = Series::from("x", vec![1.5f32, f32::NAN, 2.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float32(3.5));
+    assert_eq!(s.mean().unwrap(), 1.75);
+
+    // inf survives a skipped NaN; inf + -inf is still NaN, as in pandas.
+    let s = Series::from("x", vec![f64::NAN, f64::INFINITY, 1.0]);
+    assert_eq!(s.sum().unwrap(), ScalarValue::Float64(f64::INFINITY));
+    assert_eq!(s.mean().unwrap(), f64::INFINITY);
+    let s = Series::from("x", vec![f64::INFINITY, f64::NEG_INFINITY, f64::NAN]);
+    assert!(sum_f64_value(&s).is_nan());
+    assert!(s.mean().unwrap().is_nan());
+}
+
+// pandas: the sum of only NaN (and nulls) is 0.0 (`min_count=0`), the mean
+// is NaN, like an all-null column.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_mean_of_only_nan_like_pandas() {
+    for s in [
+        Series::from("x", vec![f64::NAN, f64::NAN]),
+        Series::from("x", vec![Some(f64::NAN), None]),
+        Series::from("x", vec![f64::NAN; 200_000]),
+    ] {
+        assert_eq!(sum_f64_value(&s).to_bits(), 0.0f64.to_bits());
+        assert!(s.mean().unwrap().is_nan());
+    }
+    let s = Series::from("x", vec![f32::NAN, f32::NAN]);
+    match s.sum().unwrap() {
+        ScalarValue::Float32(v) => assert_eq!(v.to_bits(), 0.0f32.to_bits()),
+        other => panic!("expected a Float32 sum, got {other:?}"),
+    }
+    assert!(s.mean().unwrap().is_nan());
+}
+
+// pandas sums from +0.0: pd.Series([-0.0]).sum() and
+// pd.Series([-0.0, nan]).sum() are both 0.0, not -0.0 (numpy's nansum turns
+// NaN into 0.0 the same way).
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_of_negative_zero_and_nan_is_positive_zero() {
+    let zero = 0.0f64.to_bits();
+    for vals in [vec![-0.0], vec![-0.0, -0.0], vec![-0.0, f64::NAN]] {
+        let s = Series::from("x", vals.clone());
+        assert_eq!(sum_f64_value(&s).to_bits(), zero, "{vals:?}");
+        assert_eq!(s.mean().unwrap().to_bits(), zero, "{vals:?}");
+    }
+}
+
+// Skipping a NaN must give, bit for bit, what the same column gives with
+// that NaN made null, at every length (lanes, words, blocks and the parallel
+// path), with and without nulls, and leave columns without NaN untouched.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_mean_skipna_match_nan_as_null_bitwise() {
+    use crate::AggOptions;
+    let arrow = AggOptions::new().skipna(false);
+    for len in [
+        1usize, 15, 17, 63, 65, 1000, 16_384, 16_385, 40_000, 200_003,
+    ] {
+        for nulls in [false, true] {
+            let value = |i: usize| ((i * 7919) % 1000) as f64 / 3.0 - 150.0;
+            let missing = |i: usize| nulls && i % 7 == 3;
+            // NaN in a few rows, one of them in the last block only.
+            let nan = |i: usize| i % 997 == 5 || i == len - 1;
+            let with_nan: Vec<Option<f64>> = (0..len)
+                .map(|i| {
+                    if missing(i) {
+                        None
+                    } else if nan(i) {
+                        Some(f64::NAN)
+                    } else {
+                        Some(value(i))
+                    }
+                })
+                .collect();
+            let as_null: Vec<Option<f64>> =
+                with_nan.iter().map(|v| v.filter(|x| !x.is_nan())).collect();
+            let ctx = format!("len {len} nulls {nulls}");
+            let a = Series::from("x", with_nan.clone());
+            let b = Series::from("x", as_null.clone());
+            assert_eq!(
+                sum_f64_value(&a).to_bits(),
+                sum_f64_value(&b).to_bits(),
+                "{ctx}"
+            );
+            assert_eq!(
+                a.mean().unwrap().to_bits(),
+                b.mean().unwrap().to_bits(),
+                "{ctx}"
+            );
+            // Without NaN, skipping changes nothing.
+            assert_eq!(b.sum().unwrap(), b.sum_with(arrow).unwrap(), "{ctx}");
+            assert_eq!(
+                b.mean().unwrap().to_bits(),
+                b.mean_with(arrow).unwrap().to_bits(),
+                "{ctx}"
+            );
+
+            // The same for Float32.
+            let to32 = |v: &Vec<Option<f64>>| -> Vec<Option<f32>> {
+                v.iter().map(|o| o.map(|x| x as f32)).collect()
+            };
+            let a = Series::from("x", to32(&with_nan));
+            let b = Series::from("x", to32(&as_null));
+            assert_eq!(a.sum().unwrap(), b.sum().unwrap(), "{ctx}");
+            assert_eq!(
+                a.mean().unwrap().to_bits(),
+                b.mean().unwrap().to_bits(),
+                "{ctx}"
+            );
+        }
+    }
+}
+
+// Arrow's behaviour, opt-in: with `skipna(false)` NaN propagates; nulls are
+// still skipped, and integer columns are unaffected.
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn test_sum_mean_without_skipna_propagate_nan() {
+    use crate::AggOptions;
+    let arrow = AggOptions::new().skipna(false);
+    let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(4.0)]);
+    assert!(matches!(s.sum_with(arrow).unwrap(), ScalarValue::Float64(v) if v.is_nan()));
+    assert!(s.mean_with(arrow).unwrap().is_nan());
+    let s = Series::from("x", vec![f32::NAN; 200_000]);
+    assert!(matches!(s.sum_with(arrow).unwrap(), ScalarValue::Float32(v) if v.is_nan()));
+    assert!(s.mean_with(arrow).unwrap().is_nan());
+
+    let s = Series::from("x", vec![Some(1.0), None, Some(4.0)]);
+    assert_eq!(s.sum_with(arrow).unwrap(), ScalarValue::Float64(5.0));
+    assert_eq!(s.mean_with(arrow).unwrap(), 2.5);
+    let s = Series::from("x", vec![Some(1i32), None, Some(4)]);
+    assert_eq!(s.sum_with(arrow).unwrap(), ScalarValue::Int64(5));
+    assert_eq!(s.mean_with(arrow).unwrap(), 2.5);
+    // The default options are pandas'.
+    let s = Series::from("x", vec![1.0, f64::NAN]);
+    assert_eq!(
+        s.sum_with(AggOptions::default()).unwrap(),
+        ScalarValue::Float64(1.0)
+    );
+    assert_eq!(s.mean_with(AggOptions::new()).unwrap(), 1.0);
 }

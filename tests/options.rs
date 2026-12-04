@@ -2,7 +2,7 @@
 //! builder methods (one per field, taking `self` by value), compared and
 //! hashed.
 
-use rusticframes::{GroupByOptions, JoinOptions, SortOptions};
+use rusticframes::{AggOptions, GroupByOptions, JoinOptions, SortOptions};
 use std::collections::HashSet;
 
 const BOOLS: [bool; 2] = [false, true];
@@ -110,4 +110,19 @@ fn new_equals_default() {
     assert_eq!(SortOptions::new(), SortOptions::default());
     assert_eq!(JoinOptions::new(), JoinOptions::default());
     assert_eq!(GroupByOptions::new(), GroupByOptions::default());
+}
+
+#[test]
+#[ignore = "followups: sum and mean skipna not implemented yet"]
+fn agg_options_builder_sets_skipna() {
+    for skipna in BOOLS {
+        assert_eq!(AggOptions::default().skipna(skipna).skipna, skipna);
+    }
+    // pandas' default: NaN is skipped.
+    assert!(AggOptions::new().skipna);
+    assert_eq!(AggOptions::new(), AggOptions::default());
+    assert_eq!(AggOptions::default().skipna(true), AggOptions::default());
+    assert_ne!(AggOptions::new().skipna(false), AggOptions::default());
+    let all: HashSet<AggOptions> = BOOLS.map(|b| AggOptions::new().skipna(b)).into();
+    assert_eq!(all.len(), 2);
 }
