@@ -124,6 +124,14 @@ impl DataFrame {
         }
     }
 
+    /// The first `n` rows (all of them when `n >= len`), like pandas `head`.
+    ///
+    /// Columns keep their names, dtypes and date formats; the arrays are
+    /// sliced, not copied.
+    pub fn head(&self, n: usize) -> DataFrame {
+        todo!("M2: DataFrame::head({n})")
+    }
+
     /// Returns a vector of all column names in order.
     ///
     /// # Examples

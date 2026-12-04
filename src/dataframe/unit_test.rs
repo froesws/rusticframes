@@ -2405,3 +2405,84 @@ fn test_display_timestamp_with_timezone() {
     assert!(s.is_date());
     assert!(!format!("{s}").contains("Unsupported"));
 }
+
+// A frame with nulls, a NaN and a date column with its own format, for `head`.
+fn head_sample() -> DataFrame {
+    DataFrame::new(vec![
+        Series::from("i", vec![Some(1i32), None, Some(3), Some(4), Some(5)]),
+        Series::from(
+            "f",
+            vec![Some(0.5f64), Some(f64::NAN), None, Some(-0.0), Some(2.0)],
+        ),
+        Series::from("s", vec![Some("a"), Some("b"), None, Some("d"), Some("e")]),
+        Series::from_date32("d", vec![19701, 19702, 19703, 19704, 19705])
+            .with_date_format("DD/MM/YYYY"),
+    ])
+    .unwrap()
+}
+
+// Checks that `head` is the first `n` rows of `df` column by column: same
+// names, dtypes and date formats, values equal to `Series::slice(0, n)`.
+fn assert_head_of(df: &DataFrame, head: &DataFrame, n: usize) {
+    assert_eq!(head.column_names(), df.column_names());
+    assert_eq!(head.shape(), (n, df.shape().1));
+    for (h, s) in head.columns().iter().zip(df.columns()) {
+        assert_eq!(h.name(), s.name());
+        assert_eq!(h.dtype(), s.dtype());
+        assert_eq!(h.date_format, s.date_format);
+        assert_eq!(h.data().as_ref(), s.slice(0, n).unwrap().data().as_ref());
+    }
+}
+
+#[test]
+#[ignore = "M2: DataFrame::head not implemented yet"]
+fn test_head_takes_the_first_n_rows() {
+    let df = head_sample();
+    let head = df.head(2);
+    assert_head_of(&df, &head, 2);
+    assert_eq!(head.row(0).unwrap(), ["1", "0.5", "a", "10/12/2023"]);
+    assert_eq!(head.row(1).unwrap(), ["null", "NaN", "b", "11/12/2023"]);
+}
+
+#[test]
+#[ignore = "M2: DataFrame::head not implemented yet"]
+fn test_head_of_exactly_len_rows_is_the_whole_frame() {
+    let df = head_sample();
+    let head = df.head(5);
+    assert_head_of(&df, &head, 5);
+    assert_eq!(head, df);
+}
+
+#[test]
+#[ignore = "M2: DataFrame::head not implemented yet"]
+fn test_head_past_the_end_is_the_whole_frame() {
+    let df = head_sample();
+    for n in [6, 100, usize::MAX] {
+        let head = df.head(n);
+        assert_head_of(&df, &head, 5);
+        assert_eq!(head, df);
+    }
+}
+
+#[test]
+#[ignore = "M2: DataFrame::head not implemented yet"]
+fn test_head_of_zero_keeps_names_dtypes_and_date_formats() {
+    let df = head_sample();
+    let head = df.head(0);
+    assert_head_of(&df, &head, 0);
+    assert_eq!(head.shape(), (0, 4));
+    assert_eq!(
+        head.select("d").unwrap().date_format.as_deref(),
+        Some("DD/MM/YYYY")
+    );
+}
+
+#[test]
+#[ignore = "M2: DataFrame::head not implemented yet"]
+fn test_head_of_an_empty_frame() {
+    let no_columns = DataFrame::new(vec![]).unwrap();
+    assert_eq!(no_columns.head(3).shape(), (0, 0));
+    let no_rows = head_sample().head(0);
+    let head = no_rows.head(3);
+    assert_head_of(&no_rows, &head, 0);
+}
