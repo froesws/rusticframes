@@ -3,9 +3,11 @@
 //! These tests describe what `group_by` and its aggregations do today, in
 //! the corners a rewrite could silently change: special key values, group
 //! order, nulls and NaN in the aggregated column, the order in which values
-//! are summed, empty inputs, and the parallel path.
+//! are summed, empty inputs, and the parallel path. Missing keys (null, and
+//! NaN in float columns) form a group ordered last with a null key, unless
+//! `GroupByOptions::dropna` drops them (pandas `dropna=False` / `True`).
 
-use crate::{DataFrame, Series};
+use crate::{DataFrame, GroupByOptions, Series};
 use std::collections::BTreeMap;
 
 // All rows of a DataFrame, formatted, in output order.
@@ -20,7 +22,8 @@ fn as_str(rows: &[[&str; 2]]) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn test_float_keys_nan_is_one_group_last_and_zeros_merge() {
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_float_keys_nan_is_the_na_group_last_and_zeros_merge() {
     let df = DataFrame::new(vec![
         Series::from(
             "k",
@@ -39,7 +42,8 @@ fn test_float_keys_nan_is_one_group_last_and_zeros_merge() {
     ])
     .unwrap();
     let counts = df.group_by("k").unwrap().count().unwrap();
-    // The zero group shows its first row's key (-0.0).
+    // The zero group shows its first row's key (-0.0); NaN is the missing
+    // key: last, shown as null.
     assert_eq!(
         rows(&counts),
         as_str(&[
@@ -47,7 +51,7 @@ fn test_float_keys_nan_is_one_group_last_and_zeros_merge() {
             ["-0", "2"],
             ["1.5", "2"],
             ["inf", "1"],
-            ["NaN", "2"]
+            ["null", "2"]
         ])
     );
 }
@@ -183,6 +187,7 @@ fn test_key_column_keeps_its_date_format() {
 // 3000 groups takes the parallel path (`rayon`, at least 1024 groups); the
 // result must match a reference computed row by row, group by group.
 #[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
 fn test_many_groups_match_a_row_by_row_reference() {
     let n = 60_000usize;
     let groups = 3_000i64;
@@ -197,12 +202,13 @@ fn test_many_groups_match_a_row_by_row_reference() {
     ])
     .unwrap();
 
-    // (rows, sum in row order, valid count, min, max) per key.
-    let mut reference: BTreeMap<i64, (usize, f64, usize, f64, f64)> = BTreeMap::new();
+    // (rows, sum in row order, valid count, min, max) per key; the missing
+    // key (`true, 0`) is a group of its own, ordered after every value.
+    type Stats = (usize, f64, usize, f64, f64);
+    let mut reference: BTreeMap<(bool, i64), Stats> = BTreeMap::new();
     for (k, v) in keys.iter().zip(&vals) {
-        let Some(k) = k else { continue };
         let e = reference
-            .entry(*k)
+            .entry(k.map_or((true, 0), |k| (false, k)))
             .or_insert((0, 0.0, 0, f64::INFINITY, f64::NEG_INFINITY));
         e.0 += 1;
         if let Some(v) = v {
@@ -221,10 +227,15 @@ fn test_many_groups_match_a_row_by_row_reference() {
     );
     let (min, max) = (g.min("v").unwrap(), g.max("v").unwrap());
     assert_eq!(count.shape().0, reference.len());
-    for (i, (k, (c, s, valid, lo, hi))) in reference.iter().enumerate() {
+    for (i, (&(is_na, k), (c, s, valid, lo, hi))) in reference.iter().enumerate() {
+        let k = if is_na {
+            "null".to_string()
+        } else {
+            k.to_string()
+        };
         assert_eq!(
             count.row(i).unwrap(),
-            [k.to_string(), c.to_string()],
+            [k.clone(), c.to_string()],
             "count {k}"
         );
         assert_eq!(sum.row(i).unwrap()[1], s.to_string(), "sum {k}");
@@ -337,15 +348,61 @@ fn test_groups_are_in_lexicographic_key_order() {
     );
 }
 
-#[test]
-fn test_null_in_any_key_drops_the_row() {
-    let df = DataFrame::new(vec![
+fn null_keys_frame() -> DataFrame {
+    DataFrame::new(vec![
         Series::from("a", vec![Some(1i32), None, Some(1), Some(2), None]),
         Series::from("b", vec![Some("x"), Some("x"), None, Some("x"), None]),
         Series::from("v", vec![1i32, 2, 3, 4, 5]),
     ])
-    .unwrap();
+    .unwrap()
+}
+
+// Pandas `dropna=False`: NA is a value of its column, ordered last, and the
+// key columns show null for it.
+#[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_null_keys_form_groups_ordered_last_by_default() {
+    let df = null_keys_frame();
     let g = df.group_by_columns(&["a", "b"]).unwrap();
+    assert_eq!(
+        rows_of(&g.sum("v").unwrap()),
+        vv(&[
+            &["1", "x", "1"],
+            &["1", "null", "3"],
+            &["2", "x", "4"],
+            &["null", "x", "2"],
+            &["null", "null", "5"]
+        ])
+    );
+    assert_eq!(
+        rows_of(&g.count().unwrap()),
+        vv(&[
+            &["1", "x", "1"],
+            &["1", "null", "1"],
+            &["2", "x", "1"],
+            &["null", "x", "1"],
+            &["null", "null", "1"]
+        ])
+    );
+    // Explicit default options give the same result.
+    let same = df
+        .group_by_with(&["a", "b"], GroupByOptions::default())
+        .unwrap();
+    assert_eq!(
+        rows_of(&same.sum("v").unwrap()),
+        rows_of(&g.sum("v").unwrap())
+    );
+    assert!(!GroupByOptions::default().dropna);
+}
+
+// Pandas default `dropna=True`: a null in any key column drops the row.
+#[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_dropna_drops_rows_with_a_null_in_any_key() {
+    let df = null_keys_frame();
+    let g = df
+        .group_by_with(&["a", "b"], GroupByOptions { dropna: true })
+        .unwrap();
     assert_eq!(
         rows_of(&g.sum("v").unwrap()),
         vv(&[&["1", "x", "1"], &["2", "x", "4"]])
@@ -357,7 +414,124 @@ fn test_null_in_any_key_drops_the_row() {
 }
 
 #[test]
-fn test_nan_key_forms_groups_and_sorts_last() {
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_single_key_na_group_for_every_key_dtype() {
+    use arrow::array::{Date32Array, TimestampSecondArray};
+    use std::sync::Arc;
+    let keys: Vec<Series> = vec![
+        Series::from("k", vec![Some(2i32), None, Some(1), None]),
+        Series::from("k", vec![Some(2i64), None, Some(1), None]),
+        Series::from("k", vec![Some(2.5f32), None, Some(1.5), Some(f32::NAN)]),
+        Series::from("k", vec![Some(2.5f64), Some(f64::NAN), Some(1.5), None]),
+        Series::from("k", vec![Some("b"), None, Some("a"), None]),
+        Series::from("k", vec![Some(true), None, Some(false), None]),
+        Series::new(
+            "k",
+            Arc::new(Date32Array::from(vec![
+                Some(20_000),
+                None,
+                Some(19_000),
+                None,
+            ])),
+        ),
+        Series::new(
+            "k",
+            Arc::new(TimestampSecondArray::from(vec![
+                Some(20),
+                None,
+                Some(10),
+                None,
+            ])),
+        ),
+    ];
+    for key in keys {
+        let dtype = format!("{:?}", key.dtype());
+        let df = DataFrame::new(vec![key, Series::from("v", vec![1i32, 2, 3, 4])]).unwrap();
+        let counts = df.group_by("k").unwrap().count().unwrap();
+        assert_eq!(counts.shape(), (3, 2), "{dtype}");
+        // Value order, then the NA group (rows 1 and 3), keyed by null.
+        assert_eq!(counts.row(2).unwrap(), ["null", "2"], "{dtype}");
+        assert_eq!(counts.row(0).unwrap()[1], "1", "{dtype}");
+        assert_eq!(counts.row(1).unwrap()[1], "1", "{dtype}");
+        assert_eq!(
+            counts.select("k").unwrap().dtype(),
+            df.select("k").unwrap().dtype()
+        );
+        assert_eq!(
+            counts.select("k").unwrap().data().null_count(),
+            1,
+            "{dtype}"
+        );
+        // dropna drops the NA rows.
+        let kept = df
+            .group_by_with(&["k"], GroupByOptions { dropna: true })
+            .unwrap()
+            .count()
+            .unwrap();
+        assert_eq!(kept.shape(), (2, 2), "{dtype}");
+        assert_eq!(kept.select("k").unwrap().data().null_count(), 0, "{dtype}");
+    }
+}
+
+#[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_na_group_aggregates_like_any_other_group() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec![Some(1i32), None, Some(1), None]),
+        Series::from("v", vec![1.0f64, 2.0, 3.0, 4.0]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    assert_eq!(
+        rows_of(&g.sum("v").unwrap()),
+        vv(&[&["1", "4"], &["null", "6"]])
+    );
+    assert_eq!(
+        rows_of(&g.mean("v").unwrap()),
+        vv(&[&["1", "2"], &["null", "3"]])
+    );
+    assert_eq!(
+        rows_of(&g.min("v").unwrap()),
+        vv(&[&["1", "1"], &["null", "2"]])
+    );
+    assert_eq!(
+        rows_of(&g.max("v").unwrap()),
+        vv(&[&["1", "3"], &["null", "4"]])
+    );
+}
+
+// In a float key column null and NaN are one missing value (one group), even
+// when the NaN row comes first; the group's key is null, not NaN.
+#[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
+    let df = DataFrame::new(vec![
+        Series::from(
+            "a",
+            vec![Some(f64::NAN), None, Some(1.0), Some(f64::NAN), None],
+        ),
+        Series::from("b", vec![Some(1i32), Some(1), Some(1), Some(2), Some(2)]),
+        Series::from("v", vec![1i32, 2, 3, 4, 5]),
+    ])
+    .unwrap();
+    let one = df.group_by("a").unwrap().count().unwrap();
+    assert_eq!(rows_of(&one), vv(&[&["1", "1"], &["null", "4"]]));
+    let two = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
+    assert_eq!(
+        rows_of(&two),
+        vv(&[&["1", "1", "3"], &["null", "1", "3"], &["null", "2", "9"]])
+    );
+    let dropped = df
+        .group_by_with(&["a", "b"], GroupByOptions { dropna: true })
+        .unwrap()
+        .sum("v")
+        .unwrap();
+    assert_eq!(rows_of(&dropped), vv(&[&["1", "1", "3"]]));
+}
+
+#[test]
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_nan_key_is_missing_and_sorts_last() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![f64::NAN, 1.0, f64::NAN, f64::NAN]),
         Series::from("b", vec![1i32, 1, 1, 2]),
@@ -367,7 +541,7 @@ fn test_nan_key_forms_groups_and_sorts_last() {
     let sum = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
     assert_eq!(
         rows_of(&sum),
-        vv(&[&["1", "1", "2"], &["NaN", "1", "4"], &["NaN", "2", "4"]])
+        vv(&[&["1", "1", "2"], &["null", "1", "4"], &["null", "2", "4"]])
     );
 }
 

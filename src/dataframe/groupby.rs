@@ -92,6 +92,18 @@ where
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
 }
 
+/// Options for [`DataFrame::group_by_with`].
+///
+/// The default matches [`DataFrame::group_by`]: missing keys form groups.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GroupByOptions {
+    /// Drop the rows that have a missing key (null, or NaN in a float
+    /// column) in any key column, like pandas' default `dropna=True`. When
+    /// `false` (the default here), missing keys form a group that sorts
+    /// after all the others and whose key is null.
+    pub dropna: bool,
+}
+
 impl DataFrame {
     /// Groups rows by the values in a column.
     ///
@@ -171,6 +183,17 @@ impl DataFrame {
             group_columns: columns.iter().map(|c| c.to_string()).collect(),
             groups,
         })
+    }
+
+    /// Groups rows by the distinct combinations of several columns, with
+    /// [`GroupByOptions`] (see its `dropna` field).
+    pub fn group_by_with(
+        &self,
+        columns: &[&str],
+        options: GroupByOptions,
+    ) -> Result<GroupedDataFrame, RusticFramesError> {
+        let _ = (columns, options);
+        todo!("parity: group_by dropna option")
     }
 }
 

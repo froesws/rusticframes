@@ -46,6 +46,7 @@ pub mod series;
 pub mod utils;
 
 pub use dataframe::DataFrame;
+pub use dataframe::groupby::GroupByOptions;
 pub use error::RusticFramesError;
 pub use expr::{BinaryOp, Expr, Literal, col, lit, lit_date};
 pub use io::csv::{read_csv, write_csv};

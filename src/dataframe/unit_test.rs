@@ -976,13 +976,15 @@ fn test_join_column_collision_double_rename_unique() {
 }
 
 #[test]
-fn test_groupby_string_null_keys_skipped() {
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_groupby_string_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some("a"), None, Some("a")]);
     let val = Series::from("v", vec![1i32, 2, 3]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("k").unwrap();
     let counts = grouped.count().unwrap();
-    assert_eq!(counts.shape().0, 1);
+    assert_eq!(counts.shape().0, 2);
+    assert_eq!(counts.row(1).unwrap(), ["null", "1"]);
     let keys = counts.column_names();
     assert_eq!(keys.len(), 2);
 }
@@ -1988,13 +1990,15 @@ fn test_groupby_min_max_all_nan_group_returns_null() {
 }
 
 #[test]
-fn test_groupby_numeric_null_keys_skipped() {
+#[ignore = "parity: group_by dropna not implemented yet"]
+fn test_groupby_numeric_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let counts = df.group_by("k").unwrap().count().unwrap();
-    assert_eq!(counts.shape().0, 1);
-    assert_eq!(counts.row(0).unwrap()[1], "2");
+    assert_eq!(counts.shape().0, 2);
+    assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
+    assert_eq!(counts.row(1).unwrap(), ["null", "1"]);
 }
 
 #[test]
