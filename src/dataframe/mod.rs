@@ -14,6 +14,7 @@ pub mod expr_ops;
 pub mod filter;
 pub mod groupby;
 pub mod join;
+pub(crate) mod keys;
 pub mod shuffle;
 pub mod sort;
 

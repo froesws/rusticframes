@@ -17,106 +17,11 @@
 //! `max` keep the aggregated column's data type and return null for groups
 //! without a valid value.
 
-use crate::utils::{ToF64, numeric_keys};
+use super::keys::{Groups, dense_ids};
+use crate::utils::ToF64;
 use crate::{DataFrame, RusticFramesError, Series, expected_array};
-use ahash::AHashMap as HashMap;
 use arrow::array::{Array, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
-use std::hash::Hash;
-
-/// Group id of rows whose key is null: they belong to no group.
-const NO_GROUP: u32 = u32::MAX;
-
-/// Dense group ids of the rows of a frame.
-#[derive(Debug, Clone)]
-struct Groups {
-    /// Group of every row, numbered in key order; `NO_GROUP` for null keys.
-    ids: Vec<u32>,
-    /// First row of each group.
-    firsts: Vec<usize>,
-    /// Number of rows in each group.
-    counts: Vec<usize>,
-}
-
-impl Groups {
-    // Numbers the distinct keys in order of first appearance while hashing,
-    // then renumbers them in key order, so ids follow the sorted keys.
-    fn from_keys<K, I>(keys: I, len: usize) -> Result<Groups, RusticFramesError>
-    where
-        K: Hash + Eq + Ord + Copy,
-        I: Iterator<Item = Option<K>>,
-    {
-        if len >= NO_GROUP as usize {
-            return Err(RusticFramesError::OperationNotSupported(format!(
-                "group_by supports fewer than {NO_GROUP} rows, got {len}"
-            )));
-        }
-        let mut seen: HashMap<K, u32> = HashMap::new();
-        let mut distinct: Vec<K> = Vec::new();
-        let mut first_rows: Vec<usize> = Vec::new();
-        let mut ids: Vec<u32> = Vec::with_capacity(len);
-        for (row, key) in keys.enumerate() {
-            let id = match key {
-                None => NO_GROUP,
-                Some(key) => *seen.entry(key).or_insert_with(|| {
-                    distinct.push(key);
-                    first_rows.push(row);
-                    (distinct.len() - 1) as u32
-                }),
-            };
-            ids.push(id);
-        }
-        drop(seen);
-
-        // `order[rank]` is the first-appearance id of the group with that
-        // rank in key order; `rank_of` is its inverse.
-        let mut order: Vec<u32> = (0..distinct.len() as u32).collect();
-        order.sort_unstable_by_key(|&id| distinct[id as usize]);
-        let mut rank_of = vec![0u32; distinct.len()];
-        for (rank, &id) in order.iter().enumerate() {
-            rank_of[id as usize] = rank as u32;
-        }
-        let mut counts = vec![0usize; distinct.len()];
-        for id in &mut ids {
-            if *id != NO_GROUP {
-                *id = rank_of[*id as usize];
-                counts[*id as usize] += 1;
-            }
-        }
-        let firsts = order.iter().map(|&id| first_rows[id as usize]).collect();
-        Ok(Groups {
-            ids,
-            firsts,
-            counts,
-        })
-    }
-
-    fn len(&self) -> usize {
-        self.firsts.len()
-    }
-
-    // Calls `f(group, row)` for every row that belongs to a group and holds
-    // a valid value in `arr`, in row order.
-    #[inline(always)]
-    fn for_each_valid(&self, arr: &dyn Array, mut f: impl FnMut(usize, usize)) {
-        match arr.nulls().filter(|n| n.null_count() > 0) {
-            None => {
-                for (row, &id) in self.ids.iter().enumerate() {
-                    if id != NO_GROUP {
-                        f(id as usize, row);
-                    }
-                }
-            }
-            Some(nulls) => {
-                for (row, &id) in self.ids.iter().enumerate() {
-                    if id != NO_GROUP && nulls.is_valid(row) {
-                        f(id as usize, row);
-                    }
-                }
-            }
-        }
-    }
-}
 
 // Per-group sums of the valid values, accumulated in f64 in row order.
 fn group_sums<T>(groups: &Groups, arr: &PrimitiveArray<T>) -> Vec<f64>
@@ -216,41 +121,7 @@ impl DataFrame {
     /// assert_eq!(result.shape(), (2, 2));
     /// ```
     pub fn group_by(&self, column_name: &str) -> Result<GroupedDataFrame, RusticFramesError> {
-        let group_col = self.select(column_name)?;
-        let len = group_col.len();
-        let is_numeric = matches!(
-            group_col.dtype(),
-            DataType::Int8
-                | DataType::Int16
-                | DataType::Int32
-                | DataType::Int64
-                | DataType::UInt8
-                | DataType::UInt16
-                | DataType::UInt32
-                | DataType::UInt64
-                | DataType::Date32
-                | DataType::Date64
-                | DataType::Timestamp(_, _)
-                | DataType::Float32
-                | DataType::Float64
-                | DataType::Boolean
-        );
-        let groups = if is_numeric {
-            let keys = numeric_keys(group_col)?;
-            Groups::from_keys(keys.into_iter(), len)?
-        } else if let Some(arr) = group_col
-            .data()
-            .as_any()
-            .downcast_ref::<arrow::array::StringArray>()
-        {
-            Groups::from_keys(arr.iter(), len)?
-        } else {
-            // Remaining dtypes have no meaningful grouping semantics.
-            return Err(RusticFramesError::OperationNotSupported(format!(
-                "group_by not supported for {:?}",
-                group_col.dtype()
-            )));
-        };
+        let groups = dense_ids(self.select(column_name)?)?;
         Ok(GroupedDataFrame {
             dataframe: self.clone(),
             group_column: column_name.to_string(),
