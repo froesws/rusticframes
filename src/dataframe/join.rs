@@ -796,11 +796,95 @@ fn pair_ids(
 ) -> Result<PairIds, RusticFramesError> {
     let capacity = left.len() + right.len();
     let eq = options.nulls_equal;
+    if let Some(ids) = dense_pair_ids(left, right, eq)? {
+        return Ok(ids);
+    }
     match (join_keys(left, options)?, join_keys(right, options)?) {
         (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity, eq)),
         (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity, eq)),
         _ => Err(crate::expected_array("matching key columns")),
     }
+}
+
+// `pair_ids` of two integer or temporal key columns whose values (both
+// sides together) span fewer values than the two sides have rows: a value's
+// id is its offset from the smallest value, and the null id comes after
+// them, so no key is hashed. Ids are only compared for equality, so this
+// numbering joins exactly the rows the hashed one does. `None` for other
+// columns (floats among them: their NaN and -0.0 rules need the hashed
+// keys).
+fn dense_pair_ids(
+    left: &Series,
+    right: &Series,
+    nulls_equal: bool,
+) -> Result<Option<PairIds>, RusticFramesError> {
+    let total = left.len() + right.len();
+    let (Some(l), Some(r)) = (int_range(left)?, int_range(right)?) else {
+        return Ok(None);
+    };
+    let (lo, hi) = match (l, r) {
+        (None, None) => (0, -1), // no valid key on either side
+        (Some(a), None) | (None, Some(a)) => a,
+        (Some(a), Some(b)) => (a.0.min(b.0), a.1.max(b.1)),
+    };
+    let n_values = (hi - lo + 1) as u128;
+    if n_values >= total as u128 {
+        return Ok(None);
+    }
+    let null_id = nulls_equal.then_some(n_values as u32);
+    Ok(Some((
+        int_offsets(left, lo, null_id)?,
+        int_offsets(right, lo, null_id)?,
+        n_values as u64 + 1,
+    )))
+}
+
+// `Some(range)` of an integer or temporal column (`None` inside when it has
+// no valid value); `None` for any other column.
+fn int_range(col: &Series) -> Result<Option<Option<(i128, i128)>>, RusticFramesError> {
+    fn range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
+    where
+        T: arrow::datatypes::ArrowPrimitiveType,
+        T::Native: Into<i128> + Copy,
+    {
+        arr.iter().flatten().fold(None, |acc, v| {
+            let v: i128 = v.into();
+            Some(acc.map_or((v, v), |(lo, hi): (i128, i128)| (lo.min(v), hi.max(v))))
+        })
+    }
+    Ok(crate::dtype::with_primitive_type!(
+        col.dtype(),
+        int | temporal,
+        |T| Some(range(col.primitive::<T>()?)),
+        None
+    ))
+}
+
+// Every row's value minus `lo`, or `null_id` for a null.
+fn int_offsets(
+    col: &Series,
+    lo: i128,
+    null_id: Option<u32>,
+) -> Result<Vec<Option<u32>>, RusticFramesError> {
+    fn offsets<T>(
+        arr: &arrow::array::PrimitiveArray<T>,
+        lo: i128,
+        null_id: Option<u32>,
+    ) -> Vec<Option<u32>>
+    where
+        T: arrow::datatypes::ArrowPrimitiveType,
+        T::Native: Into<i128> + Copy,
+    {
+        arr.iter()
+            .map(|v| v.map_or(null_id, |v| Some((Into::<i128>::into(v) - lo) as u32)))
+            .collect()
+    }
+    Ok(crate::dtype::with_primitive_type!(
+        col.dtype(),
+        int | temporal,
+        |T| offsets(col.primitive::<T>()?, lo, null_id),
+        unreachable!("int_range accepted the column")
+    ))
 }
 
 // Composite join keys of the left and the right rows.
