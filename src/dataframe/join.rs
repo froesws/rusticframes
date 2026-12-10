@@ -148,18 +148,82 @@ impl JoinType {
 type JoinIndexLists = (Vec<usize>, Vec<Option<usize>>);
 
 // Typed join map for key-lookup performance. Numeric keys are exact
-// total-order `NumKey`s (see `numeric_keys`) and avoid allocating a String
-// per row. String keys fall back to a `HashMap<String, Vec<usize>>`. This is
-// the same dual-HashMap pattern used in `groupby.rs::GroupedDataFrame`.
-enum JoinMap {
-    Int(HashMap<NumKey, Vec<usize>>),
+// total-order `NumKey`s (see `numeric_keys`); string keys are borrowed from
+// the right column, so no `String` is allocated. Each distinct key maps to a
+// slot, and the rows of every slot are stored contiguously in row order
+// (`RowSlots`), so building and dropping the map allocate a few flat vectors
+// rather than one vector per distinct key.
+enum JoinMap<'a> {
+    Int(RowSlots<NumKey>),
     // The distinct strings, and the rows whose key is null (they match
     // each other).
-    Str(HashMap<String, Vec<usize>>, Vec<usize>),
+    Str(RowSlots<&'a str>, Vec<usize>),
 }
 
-impl JoinMap {
-    fn lookup_int(&self, key: NumKey) -> Option<&Vec<usize>> {
+// The rows of each distinct key: slot `s` holds the rows
+// `rows[offsets[s]..offsets[s + 1]]`, ascending.
+struct RowSlots<K> {
+    slot_of: HashMap<K, u32>,
+    offsets: Vec<usize>,
+    rows: Vec<usize>,
+}
+
+impl<K: std::hash::Hash + Eq> RowSlots<K> {
+    // `keys` yields one key per row; `None` rows belong to no slot.
+    fn build(keys: impl Iterator<Item = Option<K>>, len: usize) -> Self {
+        let mut slot_of: HashMap<K, u32> = HashMap::with_capacity(len);
+        let mut row_slot: Vec<u32> = Vec::with_capacity(len);
+        let mut counts: Vec<usize> = Vec::new();
+        for key in keys {
+            let slot = match key {
+                Some(k) => {
+                    let next = counts.len() as u32;
+                    let slot = *slot_of.entry(k).or_insert(next);
+                    if slot == next {
+                        counts.push(0);
+                    }
+                    counts[slot as usize] += 1;
+                    slot
+                }
+                None => u32::MAX,
+            };
+            row_slot.push(slot);
+        }
+        let mut offsets = Vec::with_capacity(counts.len() + 1);
+        let mut total = 0;
+        offsets.push(0);
+        for c in &counts {
+            total += c;
+            offsets.push(total);
+        }
+        let mut cursor = offsets[..counts.len()].to_vec();
+        let mut rows = vec![0usize; total];
+        for (row, &slot) in row_slot.iter().enumerate() {
+            if slot != u32::MAX {
+                let c = &mut cursor[slot as usize];
+                rows[*c] = row;
+                *c += 1;
+            }
+        }
+        RowSlots {
+            slot_of,
+            offsets,
+            rows,
+        }
+    }
+
+    fn get<Q>(&self, key: &Q) -> Option<&[usize]>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        let s = *self.slot_of.get(key)? as usize;
+        Some(&self.rows[self.offsets[s]..self.offsets[s + 1]])
+    }
+}
+
+impl<'a> JoinMap<'a> {
+    fn lookup_int(&self, key: NumKey) -> Option<&[usize]> {
         match self {
             JoinMap::Int(map) => map.get(&key),
             JoinMap::Str(..) => None,
@@ -167,35 +231,23 @@ impl JoinMap {
     }
 
     // `None` is a null key, which matches the null keys of the map.
-    fn lookup_str(&self, key: Option<&str>) -> Option<&Vec<usize>> {
+    fn lookup_str(&self, key: Option<&str>) -> Option<&[usize]> {
         match (self, key) {
             (JoinMap::Str(map, _), Some(key)) => map.get(key),
-            (JoinMap::Str(_, na), None) => Some(na).filter(|rows| !rows.is_empty()),
+            (JoinMap::Str(_, na), None) => Some(na.as_slice()).filter(|rows| !rows.is_empty()),
             (JoinMap::Int(_), _) => None,
         }
     }
 
-    fn build(col: &Series, options: JoinOptions) -> Result<Self, RusticFramesError> {
+    fn build(col: &'a Series, options: JoinOptions) -> Result<Self, RusticFramesError> {
         match join_keys(col, options)? {
             KeyColumn::Str(arr) => {
-                // Borrow the &str keys from the array and materialize owned
-                // Strings only for the distinct keys.
-                let mut borrowed: HashMap<&str, Vec<usize>> = HashMap::with_capacity(arr.len());
-                let mut na = Vec::new();
-                for i in 0..arr.len() {
-                    if arr.is_valid(i) {
-                        borrowed.entry(arr.value(i)).or_default().push(i);
-                    } else if options.nulls_equal {
-                        na.push(i);
-                    }
-                }
-                Ok(JoinMap::Str(
-                    borrowed
-                        .into_iter()
-                        .map(|(k, v)| (k.to_string(), v))
-                        .collect(),
-                    na,
-                ))
+                let na = if options.nulls_equal {
+                    (0..arr.len()).filter(|&i| arr.is_null(i)).collect()
+                } else {
+                    Vec::new()
+                };
+                Ok(JoinMap::Str(RowSlots::build(arr.iter(), arr.len()), na))
             }
             KeyColumn::Num(keys) => Ok(JoinMap::from_num_keys(&keys)),
         }
@@ -204,13 +256,7 @@ impl JoinMap {
     // Map of the rows of each distinct key. Missing keys have already been
     // mapped to `NA_KEY` (see `join_keys`), so they form a key like any other.
     fn from_num_keys(keys: &[Option<NumKey>]) -> Self {
-        let mut map: HashMap<NumKey, Vec<usize>> = HashMap::with_capacity(keys.len());
-        for (i, key) in keys.iter().enumerate() {
-            if let Some(k) = key {
-                map.entry(*k).or_default().push(i);
-            }
-        }
-        JoinMap::Int(map)
+        JoinMap::Int(RowSlots::build(keys.iter().copied(), keys.len()))
     }
 }
 
@@ -300,10 +346,8 @@ fn emit_match(
 // Right rows matching left row `i`; a missing key matches missing keys.
 fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
     match keys {
-        KeyColumn::Str(arr) => map
-            .lookup_str(arr.is_valid(i).then(|| arr.value(i)))
-            .map(Vec::as_slice),
-        KeyColumn::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)).map(Vec::as_slice),
+        KeyColumn::Str(arr) => map.lookup_str(arr.is_valid(i).then(|| arr.value(i))),
+        KeyColumn::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)),
     }
 }
 
