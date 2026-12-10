@@ -361,47 +361,49 @@ fn build_index_lists(
     join_type: JoinType,
 ) -> Result<JoinIndexLists, RusticFramesError> {
     let left_len = left_keys.len();
-    let mut out_left_indices: Vec<usize> = Vec::with_capacity(left_len);
-    let mut out_right_indices: Vec<Option<usize>> = Vec::with_capacity(left_len);
     #[cfg(feature = "rayon")]
     let parallel = left_len >= crate::utils::PAR_MIN_LEN;
     #[cfg(not(feature = "rayon"))]
     let parallel = false;
-    if parallel {
+    let (mut out_left_indices, mut out_right_indices): JoinIndexLists = if parallel {
         #[cfg(feature = "rayon")]
         {
             use rayon::prelude::*;
             const CHUNK: usize = 16_384;
+            // Chunk lists grow from empty and the result is sized from
+            // them: reserving a chunk's or the left side's length up front
+            // maps memory a selective join never uses.
             let parts: Vec<JoinIndexLists> = (0..left_len.div_ceil(CHUNK))
                 .into_par_iter()
                 .map(|c| {
                     let rows = c * CHUNK..((c + 1) * CHUNK).min(left_len);
-                    let (mut l, mut r) = (
-                        Vec::with_capacity(rows.len()),
-                        Vec::with_capacity(rows.len()),
-                    );
+                    let (mut l, mut r) = (Vec::new(), Vec::new());
                     probe_rows(left_keys, right_map, join_type, rows, &mut l, &mut r);
                     (l, r)
                 })
                 .collect();
             let total = parts.iter().map(|p| p.0.len()).sum();
-            out_left_indices.reserve(total);
-            out_right_indices.reserve(total);
+            let (mut out_l, mut out_r) = (Vec::with_capacity(total), Vec::with_capacity(total));
             for (l, r) in parts {
-                out_left_indices.extend_from_slice(&l);
-                out_right_indices.extend_from_slice(&r);
+                out_l.extend_from_slice(&l);
+                out_r.extend_from_slice(&r);
             }
+            (out_l, out_r)
         }
+        #[cfg(not(feature = "rayon"))]
+        unreachable!("parallel needs the rayon feature")
     } else {
+        let (mut out_l, mut out_r) = (Vec::with_capacity(left_len), Vec::with_capacity(left_len));
         probe_rows(
             left_keys,
             right_map,
             join_type,
             0..left_len,
-            &mut out_left_indices,
-            &mut out_right_indices,
+            &mut out_l,
+            &mut out_r,
         );
-    }
+        (out_l, out_r)
+    };
 
     if join_type == JoinType::Outer {
         append_unseen_right_rows(
