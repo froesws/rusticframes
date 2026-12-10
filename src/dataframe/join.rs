@@ -322,6 +322,7 @@ fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usiz
 // joins when there is no match.
 fn probe_rows(
     left_keys: &KeyColumn,
+    first_row: usize,
     right_map: &JoinMap,
     join_type: JoinType,
     rows: std::ops::Range<usize>,
@@ -329,19 +330,62 @@ fn probe_rows(
     out_right: &mut Vec<Option<usize>>,
 ) {
     for i in rows {
+        let row = first_row + i;
         match matches(left_keys, i, right_map) {
             Some(ridx) => {
                 for &r in ridx {
-                    out_left.push(i);
+                    out_left.push(row);
                     out_right.push(Some(r));
                 }
             }
             None if join_type != JoinType::Inner => {
-                out_left.push(i);
+                out_left.push(row);
                 out_right.push(None);
             }
             None => {}
         }
+    }
+}
+
+// The keys a join probes its map with: already extracted (composite ids),
+// or a key column whose keys are extracted chunk by chunk while probing, so
+// a long probe side never holds all its keys at once.
+enum ProbeKeys<'a> {
+    Keys(KeyColumn<'a>),
+    Column(&'a Series, JoinOptions),
+}
+
+impl ProbeKeys<'_> {
+    fn len(&self) -> usize {
+        match self {
+            ProbeKeys::Keys(keys) => keys.len(),
+            ProbeKeys::Column(col, _) => col.len(),
+        }
+    }
+
+    // Probes rows `rows` (row numbers of the whole probe side).
+    fn probe(
+        &self,
+        right_map: &JoinMap,
+        join_type: JoinType,
+        rows: std::ops::Range<usize>,
+        out_left: &mut Vec<usize>,
+        out_right: &mut Vec<Option<usize>>,
+    ) -> Result<(), RusticFramesError> {
+        match self {
+            ProbeKeys::Keys(keys) => {
+                probe_rows(keys, 0, right_map, join_type, rows, out_left, out_right);
+            }
+            ProbeKeys::Column(col, options) => {
+                let part = col.with_data(col.data().slice(rows.start, rows.len()));
+                let keys = join_keys(&part, *options)?;
+                let local = 0..rows.len();
+                probe_rows(
+                    &keys, rows.start, right_map, join_type, local, out_left, out_right,
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -355,7 +399,7 @@ fn probe_rows(
 // and their lists concatenated in chunk order, so the result does not
 // depend on the number of threads.
 fn build_index_lists(
-    left_keys: &KeyColumn,
+    left_keys: &ProbeKeys,
     right_len: usize,
     right_map: &JoinMap,
     join_type: JoinType,
@@ -378,10 +422,10 @@ fn build_index_lists(
                 .map(|c| {
                     let rows = c * CHUNK..((c + 1) * CHUNK).min(left_len);
                     let (mut l, mut r) = (Vec::new(), Vec::new());
-                    probe_rows(left_keys, right_map, join_type, rows, &mut l, &mut r);
-                    (l, r)
+                    left_keys.probe(right_map, join_type, rows, &mut l, &mut r)?;
+                    Ok((l, r))
                 })
-                .collect();
+                .collect::<Result<_, RusticFramesError>>()?;
             let total = parts.iter().map(|p| p.0.len()).sum();
             let (mut out_l, mut out_r) = (Vec::with_capacity(total), Vec::with_capacity(total));
             for (l, r) in parts {
@@ -394,14 +438,7 @@ fn build_index_lists(
         unreachable!("parallel needs the rayon feature")
     } else {
         let (mut out_l, mut out_r) = (Vec::with_capacity(left_len), Vec::with_capacity(left_len));
-        probe_rows(
-            left_keys,
-            right_map,
-            join_type,
-            0..left_len,
-            &mut out_l,
-            &mut out_r,
-        );
+        left_keys.probe(right_map, join_type, 0..left_len, &mut out_l, &mut out_r)?;
         (out_l, out_r)
     };
 
@@ -428,7 +465,7 @@ const SWAP_RATIO: usize = 2;
 // unswapped join: left-row order, right rows ascending within a left row,
 // and (left, None) for an unmatched left row of a left join.
 fn swapped_index_lists(
-    right_keys: &KeyColumn,
+    right_keys: &ProbeKeys,
     left_len: usize,
     left_map: &JoinMap,
     join_type: JoinType,
@@ -688,7 +725,7 @@ fn join_impl(
                 (left_col, right_col)
             };
             (
-                join_keys(probe_col, options)?,
+                ProbeKeys::Column(probe_col, options),
                 JoinMap::build(build_col, options)?,
             )
         }
@@ -700,7 +737,7 @@ fn join_impl(
                 (left_ids, right_ids)
             };
             (
-                KeyColumn::Num(probe_ids),
+                ProbeKeys::Keys(KeyColumn::Num(probe_ids)),
                 JoinMap::from_num_keys(&build_ids),
             )
         }
