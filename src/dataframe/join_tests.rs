@@ -806,3 +806,322 @@ fn test_join_options_errors_match_the_plain_joins() {
         ));
     }
 }
+
+// Row order of the join output against a reference, for every key dtype,
+// both relative side lengths (much longer right, much longer left, equal)
+// and sides long enough for the parallel paths: the output lists the left
+// rows in order, each with its matching right rows in ascending order (or
+// once with nulls in a left or outer join when it has none), then, in an
+// outer join, the right rows nothing matched, in order. Keys repeat on both
+// sides and include nulls (and NaN and -0.0 in float columns).
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RefKey {
+    Int64,
+    Int32AgainstInt64,
+    UInt64AboveI64,
+    Float64,
+    Utf8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RefHow {
+    Inner,
+    Left,
+    Outer,
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+}
+
+// Logical keys: `None` is null; in float columns `card` stands for NaN and
+// `card + 1` for -0.0 (equal to 0.0).
+fn logical_keys(rng: &mut Lcg, n: usize, card: u64, float: bool) -> Vec<Option<u64>> {
+    (0..n)
+        .map(|_| match rng.below(40) {
+            0 | 1 => None,
+            2 if float => Some(card),
+            3 if float => Some(card + 1),
+            _ => Some(rng.below(card)),
+        })
+        .collect()
+}
+
+fn ref_key_column(kind: RefKey, keys: &[Option<u64>], card: u64, right: bool) -> Series {
+    let name = "k";
+    match kind {
+        RefKey::Int64 => Series::from(
+            name,
+            keys.iter().map(|k| k.map(|v| v as i64)).collect::<Vec<_>>(),
+        ),
+        RefKey::Int32AgainstInt64 if !right => Series::from(
+            name,
+            keys.iter().map(|k| k.map(|v| v as i32)).collect::<Vec<_>>(),
+        ),
+        RefKey::Int32AgainstInt64 => Series::from(
+            name,
+            keys.iter().map(|k| k.map(|v| v as i64)).collect::<Vec<_>>(),
+        ),
+        RefKey::UInt64AboveI64 => Series::from(
+            name,
+            keys.iter()
+                .map(|k| k.map(|v| v + (1 << 63)))
+                .collect::<Vec<_>>(),
+        ),
+        RefKey::Float64 => Series::from(
+            name,
+            keys.iter()
+                .map(|k| {
+                    k.map(|v| match v {
+                        v if v == card => f64::NAN,
+                        v if v == card + 1 => -0.0,
+                        v => v as f64,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        ),
+        RefKey::Utf8 => {
+            let owned: Vec<Option<String>> =
+                keys.iter().map(|k| k.map(|v| format!("k{v}"))).collect();
+            Series::new(
+                name,
+                std::sync::Arc::new(arrow::array::StringArray::from(owned)),
+            )
+        }
+    }
+}
+
+// What a logical key matches under `options`: equal strings match; `None`
+// matches nothing.
+fn ref_norm(kind: RefKey, key: Option<u64>, card: u64, options: JoinOptions) -> Option<String> {
+    let null = || options.nulls_equal.then(|| "null".to_string());
+    match key {
+        None => null(),
+        Some(v) if kind == RefKey::Float64 && v == card => {
+            if options.nan_is_null {
+                null()
+            } else {
+                Some("nan".to_string())
+            }
+        }
+        Some(v) if kind == RefKey::Float64 && v == card + 1 => Some("0".to_string()),
+        Some(v) => Some(v.to_string()),
+    }
+}
+
+// The expected (left row, right row) pairs.
+fn ref_pairs(
+    left: &[Option<String>],
+    right: &[Option<String>],
+    how: RefHow,
+) -> Vec<(Option<i64>, Option<i64>)> {
+    let mut by_key: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (j, k) in right.iter().enumerate() {
+        if let Some(k) = k {
+            by_key.entry(k.as_str()).or_default().push(j);
+        }
+    }
+    let mut seen = vec![false; right.len()];
+    let mut out = Vec::new();
+    for (i, k) in left.iter().enumerate() {
+        match k.as_deref().and_then(|k| by_key.get(k)) {
+            Some(js) => {
+                for &j in js {
+                    seen[j] = true;
+                    out.push((Some(i as i64), Some(j as i64)));
+                }
+            }
+            None if how != RefHow::Inner => out.push((Some(i as i64), None)),
+            None => {}
+        }
+    }
+    if how == RefHow::Outer {
+        out.extend(
+            (0..right.len())
+                .filter(|&j| !seen[j])
+                .map(|j| (None, Some(j as i64))),
+        );
+    }
+    out
+}
+
+fn row_ids(df: &DataFrame, name: &str) -> Vec<Option<i64>> {
+    let arr = df
+        .select(name)
+        .unwrap()
+        .as_primitive::<arrow::array::Int64Array>()
+        .unwrap();
+    arr.iter().collect()
+}
+
+fn ref_join(
+    left: &DataFrame,
+    right: &DataFrame,
+    keys: &[&str],
+    how: RefHow,
+    o: JoinOptions,
+) -> DataFrame {
+    match how {
+        RefHow::Inner => left.join_inner_with(right, keys, keys, o),
+        RefHow::Left => left.join_left_with(right, keys, keys, o),
+        RefHow::Outer => left.join_outer_with(right, keys, keys, o),
+    }
+    .unwrap()
+}
+
+const REF_SIZES: [(usize, usize); 6] = [
+    (300, 70_000),
+    (70_000, 300),
+    (2_000, 2_000),
+    (1, 5_000),
+    (0, 500),
+    (500, 0),
+];
+
+const REF_KINDS: [RefKey; 5] = [
+    RefKey::Int64,
+    RefKey::Int32AgainstInt64,
+    RefKey::UInt64AboveI64,
+    RefKey::Float64,
+    RefKey::Utf8,
+];
+
+// Every option combination for float keys; `nan_is_null` changes nothing
+// for the other kinds.
+fn ref_options(kind: RefKey) -> Vec<JoinOptions> {
+    let nan = if kind == RefKey::Float64 {
+        vec![true, false]
+    } else {
+        vec![true]
+    };
+    let mut out = Vec::new();
+    for nulls_equal in [true, false] {
+        for &nan_is_null in &nan {
+            out.push(opts(nulls_equal, nan_is_null));
+        }
+    }
+    out
+}
+
+#[test]
+fn test_single_key_join_row_order_matches_a_reference() {
+    let mut rng = Lcg(7);
+    for kind in REF_KINDS {
+        for (nl, nr) in REF_SIZES {
+            let card = 1_000;
+            let float = kind == RefKey::Float64;
+            let lk = logical_keys(&mut rng, nl, card, float);
+            let rk = logical_keys(&mut rng, nr, card, float);
+            let left = DataFrame::new(vec![
+                ref_key_column(kind, &lk, card, false),
+                Series::from("l", (0..nl as i64).collect::<Vec<_>>()),
+            ])
+            .unwrap();
+            let right = DataFrame::new(vec![
+                ref_key_column(kind, &rk, card, true),
+                Series::from("r", (0..nr as i64).collect::<Vec<_>>()),
+            ])
+            .unwrap();
+            for o in ref_options(kind) {
+                let ln: Vec<_> = lk.iter().map(|&k| ref_norm(kind, k, card, o)).collect();
+                let rn: Vec<_> = rk.iter().map(|&k| ref_norm(kind, k, card, o)).collect();
+                for how in [RefHow::Inner, RefHow::Left, RefHow::Outer] {
+                    let out = ref_join(&left, &right, &["k"], how, o);
+                    let got: Vec<_> = row_ids(&out, "l")
+                        .into_iter()
+                        .zip(row_ids(&out, "r"))
+                        .collect();
+                    assert_eq!(
+                        got,
+                        ref_pairs(&ln, &rn, how),
+                        "{kind:?} {nl}x{nr} {how:?} {o:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_multi_key_join_row_order_matches_a_reference() {
+    let mut rng = Lcg(11);
+    // The second key: small Int32 values, or strings.
+    for (kind, second_is_str) in [
+        (RefKey::Int64, false),
+        (RefKey::Int32AgainstInt64, false),
+        (RefKey::UInt64AboveI64, false),
+        (RefKey::Float64, false),
+        (RefKey::Int64, true),
+        (RefKey::Utf8, true),
+    ] {
+        for (nl, nr) in REF_SIZES {
+            let card = 300;
+            let float = kind == RefKey::Float64;
+            let (lk, rk) = (
+                logical_keys(&mut rng, nl, card, float),
+                logical_keys(&mut rng, nr, card, float),
+            );
+            let (lk2, rk2) = (
+                logical_keys(&mut rng, nl, 4, false),
+                logical_keys(&mut rng, nr, 4, false),
+            );
+            let second = |keys: &[Option<u64>]| {
+                let kind2 = if second_is_str {
+                    RefKey::Utf8
+                } else {
+                    RefKey::Int32AgainstInt64
+                };
+                let s = ref_key_column(kind2, keys, 4, false);
+                s.derived("k2", s.data().clone())
+            };
+            let left = DataFrame::new(vec![
+                ref_key_column(kind, &lk, card, false),
+                second(&lk2),
+                Series::from("l", (0..nl as i64).collect::<Vec<_>>()),
+            ])
+            .unwrap();
+            let right = DataFrame::new(vec![
+                ref_key_column(kind, &rk, card, true),
+                second(&rk2),
+                Series::from("r", (0..nr as i64).collect::<Vec<_>>()),
+            ])
+            .unwrap();
+            for o in ref_options(kind) {
+                let norm = |a: &[Option<u64>], b: &[Option<u64>]| -> Vec<Option<String>> {
+                    a.iter()
+                        .zip(b)
+                        .map(|(&x, &y)| {
+                            Some(format!(
+                                "{}|{}",
+                                ref_norm(kind, x, card, o)?,
+                                ref_norm(RefKey::Int64, y, 4, o)?
+                            ))
+                        })
+                        .collect()
+                };
+                let (ln, rn) = (norm(&lk, &lk2), norm(&rk, &rk2));
+                for how in [RefHow::Inner, RefHow::Left, RefHow::Outer] {
+                    let out = ref_join(&left, &right, &["k", "k2"], how, o);
+                    let got: Vec<_> = row_ids(&out, "l")
+                        .into_iter()
+                        .zip(row_ids(&out, "r"))
+                        .collect();
+                    assert_eq!(
+                        got,
+                        ref_pairs(&ln, &rn, how),
+                        "{kind:?}+{second_is_str} {nl}x{nr} {how:?} {o:?}"
+                    );
+                }
+            }
+        }
+    }
+}
