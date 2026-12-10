@@ -66,6 +66,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `Series::min`/`max` and `Display` handle every timestamp unit, with or without a timezone.
 - Arithmetic writes results straight into the output buffer (no per-row builder), 4x to 27x faster on 1M rows; aggregations with nulls 2x to 5x faster.
 - A zero divisor in a null row no longer triggers the error-search path.
+- Joins keep their hash map in a few flat vectors instead of one vector per distinct key, build it on the shorter side of inner and left joins, and number dense integer key pairs of multi-key joins without hashing; output rows and their order are unchanged. Joining a few thousand rows against TPC-H SF1 `orders` (1.5M rows) went from about 280 ms to 5-15 ms.
+- `group_by` on an integer or temporal key whose values span at most twice the row count numbers the groups through a direct-index table instead of a hash map (TPC-H q18's group-by of 6M rows: 161 to 51 ms).
+- `is_in` on strings compares bytes and writes a bit-packed mask, in parallel with `rayon` (6M rows: 99 to 6 ms).
+- Row selection (`filter`, `filter_by_mask`, sorts, joins) takes the columns in parallel with `rayon`, and filtering uses Arrow's filter kernel.
 
 ### Planned
 
