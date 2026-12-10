@@ -309,40 +309,6 @@ fn right_column_name(left_names: &[&str], emitted_right: &[String], right_name: 
     candidate
 }
 
-// Shared emission core: builds the flat output pairs for one left row —
-// one pair per matching right row, or a single (left, None) pair for
-// Left/Outer joins when there is no match.
-fn row_output(
-    left_idx: usize,
-    matched: Option<&[usize]>,
-    join_type: JoinType,
-) -> Vec<(usize, Option<usize>)> {
-    match matched {
-        Some(ridx_list) => ridx_list.iter().map(|&r| (left_idx, Some(r))).collect(),
-        None => {
-            if join_type == JoinType::Inner {
-                Vec::new()
-            } else {
-                vec![(left_idx, None)]
-            }
-        }
-    }
-}
-
-// Emits join output index pairs into the sequential index lists.
-fn emit_match(
-    left_idx: usize,
-    matched: Option<&[usize]>,
-    join_type: JoinType,
-    out_left: &mut Vec<usize>,
-    out_right: &mut Vec<Option<usize>>,
-) {
-    for (l, r) in row_output(left_idx, matched, join_type) {
-        out_left.push(l);
-        out_right.push(r);
-    }
-}
-
 // Right rows matching left row `i`; a missing key matches missing keys.
 fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
     match keys {
@@ -351,14 +317,43 @@ fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usiz
     }
 }
 
+// Appends the output pairs of left rows `rows` to the index lists: one pair
+// per matching right row, or a single (left, None) pair for Left/Outer
+// joins when there is no match.
+fn probe_rows(
+    left_keys: &KeyColumn,
+    right_map: &JoinMap,
+    join_type: JoinType,
+    rows: std::ops::Range<usize>,
+    out_left: &mut Vec<usize>,
+    out_right: &mut Vec<Option<usize>>,
+) {
+    for i in rows {
+        match matches(left_keys, i, right_map) {
+            Some(ridx) => {
+                for &r in ridx {
+                    out_left.push(i);
+                    out_right.push(Some(r));
+                }
+            }
+            None if join_type != JoinType::Inner => {
+                out_left.push(i);
+                out_right.push(None);
+            }
+            None => {}
+        }
+    }
+}
+
 // Scans the left keys against the right JoinMap and produces the
-// aligned index lists. Key extraction happens once per column type, not
-// once per row. For Outer joins, unseen right rows are appended with a
-// sentinel left index (the left length, producing nulls in left columns).
+// aligned index lists, in left-row order. For Outer joins, unseen right
+// rows are appended with a sentinel left index (the left length, producing
+// nulls in left columns).
 //
-// With the `rayon` feature enabled and a left side longer than
-// `PAR_MIN_LEN`, the row lookups run in parallel and the output lists are
-// reassembled in left-row order.
+// With the `rayon` feature enabled and a left side of at least
+// `PAR_MIN_LEN` rows, fixed-size chunks of left rows are probed in parallel
+// and their lists concatenated in chunk order, so the result does not
+// depend on the number of threads.
 fn build_index_lists(
     left_keys: &KeyColumn,
     right_len: usize,
@@ -366,30 +361,43 @@ fn build_index_lists(
     join_type: JoinType,
 ) -> Result<JoinIndexLists, RusticFramesError> {
     let left_len = left_keys.len();
-    #[cfg(feature = "rayon")]
-    {
-        if let Some((mut out_left_indices, mut out_right_indices)) =
-            par_match_pairs(left_keys, right_map, join_type)
-        {
-            if join_type == JoinType::Outer {
-                append_unseen_right_rows(
-                    right_len,
-                    left_len,
-                    &mut out_left_indices,
-                    &mut out_right_indices,
-                );
-            }
-            return Ok((out_left_indices, out_right_indices));
-        }
-    }
-
     let mut out_left_indices: Vec<usize> = Vec::with_capacity(left_len);
     let mut out_right_indices: Vec<Option<usize>> = Vec::with_capacity(left_len);
-    for i in 0..left_len {
-        emit_match(
-            i,
-            matches(left_keys, i, right_map),
+    #[cfg(feature = "rayon")]
+    let parallel = left_len >= crate::utils::PAR_MIN_LEN;
+    #[cfg(not(feature = "rayon"))]
+    let parallel = false;
+    if parallel {
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            const CHUNK: usize = 16_384;
+            let parts: Vec<JoinIndexLists> = (0..left_len.div_ceil(CHUNK))
+                .into_par_iter()
+                .map(|c| {
+                    let rows = c * CHUNK..((c + 1) * CHUNK).min(left_len);
+                    let (mut l, mut r) = (
+                        Vec::with_capacity(rows.len()),
+                        Vec::with_capacity(rows.len()),
+                    );
+                    probe_rows(left_keys, right_map, join_type, rows, &mut l, &mut r);
+                    (l, r)
+                })
+                .collect();
+            let total = parts.iter().map(|p| p.0.len()).sum();
+            out_left_indices.reserve(total);
+            out_right_indices.reserve(total);
+            for (l, r) in parts {
+                out_left_indices.extend_from_slice(&l);
+                out_right_indices.extend_from_slice(&r);
+            }
+        }
+    } else {
+        probe_rows(
+            left_keys,
+            right_map,
             join_type,
+            0..left_len,
             &mut out_left_indices,
             &mut out_right_indices,
         );
@@ -427,29 +435,6 @@ fn append_unseen_right_rows(
             out_right_indices.push(Some(j));
         }
     }
-}
-
-// Parallel variant of the left scan: each left row's matches are looked up
-// concurrently and flattened back into left-row order (rayon's
-// `flat_map_iter` preserves order). Returns `None` when the left side is
-// shorter than `PAR_MIN_LEN`, signalling the caller to use the sequential
-// scan.
-#[cfg(feature = "rayon")]
-fn par_match_pairs(
-    left_keys: &KeyColumn,
-    right_map: &JoinMap,
-    join_type: JoinType,
-) -> Option<JoinIndexLists> {
-    use rayon::prelude::*;
-    let left_len = left_keys.len();
-    if left_len < crate::utils::PAR_MIN_LEN {
-        return None;
-    }
-    let pairs: Vec<(usize, Option<usize>)> = (0..left_len)
-        .into_par_iter()
-        .flat_map_iter(|i| row_output(i, matches(left_keys, i, right_map), join_type))
-        .collect();
-    Some(pairs.into_iter().unzip())
 }
 
 // Common output type for an outer-join key column whose two sides have
