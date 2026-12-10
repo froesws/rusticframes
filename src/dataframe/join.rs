@@ -415,6 +415,63 @@ fn build_index_lists(
     Ok((out_left_indices, out_right_indices))
 }
 
+// A join builds its map on the left side when the right side has more than
+// `SWAP_RATIO` times as many rows.
+const SWAP_RATIO: usize = 2;
+
+// `build_index_lists` for a map built on the left side and the right keys
+// probed against it (inner and left joins only). Probing yields the pairs
+// in right-row order; a counting sort by left row (stable, so each left
+// row's right rows stay ascending) gives exactly the lists of the
+// unswapped join: left-row order, right rows ascending within a left row,
+// and (left, None) for an unmatched left row of a left join.
+fn swapped_index_lists(
+    right_keys: &KeyColumn,
+    left_len: usize,
+    left_map: &JoinMap,
+    join_type: JoinType,
+) -> Result<JoinIndexLists, RusticFramesError> {
+    debug_assert!(join_type != JoinType::Outer);
+    let (rights, lefts) = build_index_lists(right_keys, left_len, left_map, JoinType::Inner)?;
+    let mut starts = vec![0usize; left_len + 1];
+    for l in &lefts {
+        starts[l.expect("inner pairs are matched") + 1] += 1;
+    }
+    for i in 0..left_len {
+        starts[i + 1] += starts[i];
+    }
+    let mut cursor = starts.clone();
+    let mut sorted_rights = vec![0usize; rights.len()];
+    for (&r, l) in rights.iter().zip(&lefts) {
+        let c = &mut cursor[l.expect("inner pairs are matched")];
+        sorted_rights[*c] = r;
+        *c += 1;
+    }
+    let capacity = rights.len()
+        + if join_type == JoinType::Left {
+            left_len
+        } else {
+            0
+        };
+    let mut out_left = Vec::with_capacity(capacity);
+    let mut out_right = Vec::with_capacity(capacity);
+    for l in 0..left_len {
+        let matched = &sorted_rights[starts[l]..starts[l + 1]];
+        if matched.is_empty() {
+            if join_type == JoinType::Left {
+                out_left.push(l);
+                out_right.push(None);
+            }
+            continue;
+        }
+        for &r in matched {
+            out_left.push(l);
+            out_right.push(Some(r));
+        }
+    }
+    Ok((out_left, out_right))
+}
+
 // For outer joins: appends the right rows that no left row matched, using
 // the left-length sentinel so left columns become null for them.
 fn append_unseen_right_rows(
@@ -555,9 +612,13 @@ fn append_right_columns(
 // builds aligned index lists, and constructs new columns from the resulting row indices.
 //
 // Algorithm overview:
-// 1. Build a JoinMap from the right-side key column (numeric or string).
+// 1. Build a JoinMap from the right-side key column (numeric or string), or,
+//    for Inner/Left joins whose right side is more than `SWAP_RATIO` times
+//    longer, from the left-side one.
 // 2. Scan the left DataFrame. For each matching right row, emit (left_idx, Some(right_idx)).
 //    For Inner: skip unmatched left rows. For Left/Outer: emit (left_idx, None).
+//    With the map on the left side, scan the right keys instead and sort the
+//    pairs back into this order (`swapped_index_lists`).
 // 3. For Outer: track which right rows were seen. Append unseen right rows with
 //    sentinel left index `left.shape().0` (producing null in left columns).
 // 4. Build left columns using the left-index list (sentinels become null).
@@ -608,21 +669,44 @@ fn join_impl(
     }
 
     // One key pair joins on the columns directly; several are first folded
-    // into one composite id per row.
-    let (left_keys, right_map) = match key_pairs[..] {
-        [(left_col, right_col)] => (
-            join_keys(left_col, options)?,
-            JoinMap::build(right_col, options)?,
-        ),
+    // into one composite id per row. The map is built on the right side, or,
+    // for inner and left joins with a much longer right side, on the left
+    // side (the matching relation is symmetric; `swapped_index_lists`
+    // restores the output order).
+    let (left_len, right_len) = (left.shape().0, right.shape().0);
+    let swap = join_type != JoinType::Outer && right_len / SWAP_RATIO > left_len;
+    let (probe_keys, map) = match key_pairs[..] {
+        [(left_col, right_col)] => {
+            let (probe_col, build_col) = if swap {
+                (right_col, left_col)
+            } else {
+                (left_col, right_col)
+            };
+            (
+                join_keys(probe_col, options)?,
+                JoinMap::build(build_col, options)?,
+            )
+        }
         _ => {
             let (left_ids, right_ids) = composite_ids(&key_pairs, options)?;
-            (KeyColumn::Num(left_ids), JoinMap::from_num_keys(&right_ids))
+            let (probe_ids, build_ids) = if swap {
+                (right_ids, left_ids)
+            } else {
+                (left_ids, right_ids)
+            };
+            (
+                KeyColumn::Num(probe_ids),
+                JoinMap::from_num_keys(&build_ids),
+            )
         }
     };
 
     let left_names = left.column_names();
-    let (out_left_indices, out_right_indices) =
-        build_index_lists(&left_keys, right.shape().0, &right_map, join_type)?;
+    let (out_left_indices, out_right_indices) = if swap {
+        swapped_index_lists(&probe_keys, left_len, &map, join_type)?
+    } else {
+        build_index_lists(&probe_keys, right_len, &map, join_type)?
+    };
 
     let left_rows = left.shape().0;
     let mut new_columns: Vec<Series> =
