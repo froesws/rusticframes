@@ -30,12 +30,29 @@ impl DataFrame {
                 RusticFramesError::TypeMismatch("Filter mask must be boolean".to_string())
             })?;
 
-        let mut indices: Vec<usize> = Vec::with_capacity(mask_array.len());
-        indices.extend(
-            (0..mask_array.len()).filter(|&i| mask_array.is_valid(i) && mask_array.value(i)),
-        );
-
-        self.take_indices(&indices)
+        // Arrow's filter kernel keeps the rows whose mask value is true (a
+        // null counts as false); the predicate is prepared once and applied
+        // to every column, in parallel with the `rayon` feature.
+        let predicate = arrow::compute::FilterBuilder::new(mask_array)
+            .optimize()
+            .build();
+        let apply = |s: &Series| -> Result<Series, RusticFramesError> {
+            Ok(s.with_data(predicate.filter(s.data().as_ref())?))
+        };
+        #[cfg(feature = "rayon")]
+        let columns: Vec<Series> =
+            if self.columns().len() > 1 && mask_array.len() >= crate::utils::PAR_MIN_LEN {
+                use rayon::prelude::*;
+                self.columns()
+                    .par_iter()
+                    .map(apply)
+                    .collect::<Result<_, _>>()?
+            } else {
+                self.columns().iter().map(apply).collect::<Result<_, _>>()?
+            };
+        #[cfg(not(feature = "rayon"))]
+        let columns: Vec<Series> = self.columns().iter().map(apply).collect::<Result<_, _>>()?;
+        DataFrame::new(columns)
     }
 
     /// Keeps the rows for which `predicate` is true.
