@@ -172,4 +172,105 @@ mod tests {
         let kept = df.filter_by_mask(&mask).unwrap();
         assert_eq!(values(kept.select("qty").unwrap()), ["1", "3", "5"]);
     }
+
+    // A mask computed row by row from `wanted`, for long and sliced inputs.
+    fn reference(own: &[Option<String>], wanted: &[Option<&str>]) -> Vec<String> {
+        own.iter()
+            .map(|v| wanted.contains(&v.as_deref()).to_string())
+            .collect()
+    }
+
+    fn string_series(name: &str, values: &[Option<String>]) -> Series {
+        Series::new(
+            name,
+            std::sync::Arc::new(arrow::array::StringArray::from(values.to_vec())),
+        )
+    }
+
+    // Short lists, a list longer than eight values with duplicates, the
+    // empty string and nulls; 70 001 rows (not a multiple of 64, and long
+    // enough for parallel code), and the same column sliced.
+    #[test]
+    fn test_long_and_sliced_string_columns() {
+        let n = 70_001usize;
+        let own: Vec<Option<String>> = (0..n)
+            .map(|i| match i % 37 {
+                0 => None,
+                1 => Some(String::new()),
+                k => Some(format!("v{}", (i * 7 + k) % 23)),
+            })
+            .collect();
+        let lists: [&[Option<&str>]; 5] = [
+            &[Some("v1"), Some("v2")],
+            &[Some("v3"), None],
+            &[Some(""), Some("v22")],
+            &[
+                Some("v0"),
+                Some("v4"),
+                Some("v5"),
+                Some("v7"),
+                Some("v9"),
+                Some("v11"),
+                Some("v13"),
+                Some("v15"),
+                Some("v17"),
+                Some("v4"),
+                Some("nope"),
+            ],
+            &[
+                Some("a"),
+                Some("b"),
+                Some("c"),
+                Some("d"),
+                Some("e"),
+                Some("f"),
+                Some("g"),
+                Some("h"),
+                Some("v8"),
+                None,
+            ],
+        ];
+        let col = string_series("s", &own);
+        for wanted in lists {
+            let w = string_series(
+                "w",
+                &wanted
+                    .iter()
+                    .map(|v| v.map(str::to_string))
+                    .collect::<Vec<_>>(),
+            );
+            let got = col.is_in(&w).unwrap();
+            assert_eq!(got.data().null_count(), 0);
+            assert_eq!(values(&got), reference(&own, wanted), "{wanted:?}");
+            // A slice of the column, starting mid-word.
+            let (offset, len) = (5usize, 66_000usize);
+            let sliced = Series::new("s", col.data().slice(offset, len));
+            assert_eq!(
+                values(&sliced.is_in(&w).unwrap()),
+                reference(&own[offset..offset + len], wanted),
+                "sliced {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_long_and_sliced_numeric_columns() {
+        let n = 70_001usize;
+        let own: Vec<Option<i64>> = (0..n)
+            .map(|i| (i % 29 != 0).then_some((i as i64 * 13) % 101 - 50))
+            .collect();
+        let col = Series::from("x", own.clone());
+        let wanted = Series::from("v", vec![Some(-50i64), Some(0), Some(7), None]);
+        let want = |rows: &[Option<i64>]| -> Vec<String> {
+            rows.iter()
+                .map(|v| matches!(v, None | Some(-50) | Some(0) | Some(7)).to_string())
+                .collect()
+        };
+        assert_eq!(values(&col.is_in(&wanted).unwrap()), want(&own));
+        let sliced = Series::new("x", col.data().slice(3, 65_600));
+        assert_eq!(
+            values(&sliced.is_in(&wanted).unwrap()),
+            want(&own[3..3 + 65_600])
+        );
+    }
 }
