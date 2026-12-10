@@ -66,6 +66,40 @@ pub(crate) fn indices_to_u32_with_sentinel(
     Ok(arrow::array::UInt32Array::from(out))
 }
 
+/// A bit-packed mask of `f(i)` for `i` in `0..len`. With the `rayon`
+/// feature and at least `PAR_MIN_LEN` rows, fixed blocks of 64-bit words are
+/// filled in parallel; every bit depends on its row only, so the result is
+/// the same with any number of threads.
+pub(crate) fn collect_mask(
+    len: usize,
+    f: impl Fn(usize) -> bool + Sync,
+) -> arrow::buffer::BooleanBuffer {
+    let word = |w: usize| -> u64 {
+        let start = w * 64;
+        let end = (start + 64).min(len);
+        let mut bits = 0u64;
+        for i in start..end {
+            bits |= u64::from(f(i)) << (i - start);
+        }
+        bits
+    };
+    let n_words = len.div_ceil(64);
+    #[cfg(feature = "rayon")]
+    let words: Vec<u64> = if len >= PAR_MIN_LEN {
+        use rayon::prelude::*;
+        (0..n_words)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(word)
+            .collect()
+    } else {
+        (0..n_words).map(word).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let words: Vec<u64> = (0..n_words).map(word).collect();
+    arrow::buffer::BooleanBuffer::new(arrow::buffer::Buffer::from_vec(words), 0, len)
+}
+
 /// Selects rows from an array by index using the Arrow `take` kernel.
 /// Null index slots produce null values; out-of-bounds indices are an error.
 pub(crate) fn take_rows(
