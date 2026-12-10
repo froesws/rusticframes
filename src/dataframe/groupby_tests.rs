@@ -1229,3 +1229,209 @@ fn test_groupby_float_sums_keep_their_float_type() {
         &arrow::datatypes::DataType::Float64
     );
 }
+
+// Groups of integer and temporal keys whose values are dense (a range of
+// at most twice the row count) or just too sparse for that, in every
+// order, with nulls, against a reference: groups in ascending key order,
+// the null group last unless `dropna`, each group's count, exact sum and
+// first row, and the key shown as in that first row.
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+}
+
+// A key column of `dtype` holding `base + offset` for each offset (`None`
+// is null).
+fn dense_key_column(dtype: &str, offsets: &[Option<u64>]) -> Series {
+    let at = |base: i128| -> Vec<Option<i128>> {
+        offsets
+            .iter()
+            .map(|o| o.map(|o| base + o as i128))
+            .collect()
+    };
+    match dtype {
+        "Int8" => Series::from(
+            "k",
+            at(-100)
+                .into_iter()
+                .map(|v| v.map(|v| v as i8))
+                .collect::<Vec<_>>(),
+        ),
+        "UInt8" => Series::from(
+            "k",
+            at(0)
+                .into_iter()
+                .map(|v| v.map(|v| v as u8))
+                .collect::<Vec<_>>(),
+        ),
+        "Int32" => Series::from(
+            "k",
+            at(-5_000)
+                .into_iter()
+                .map(|v| v.map(|v| v as i32))
+                .collect::<Vec<_>>(),
+        ),
+        "Int64" => Series::from(
+            "k",
+            at(-(1 << 40))
+                .into_iter()
+                .map(|v| v.map(|v| v as i64))
+                .collect::<Vec<_>>(),
+        ),
+        "UInt64" => Series::from(
+            "k",
+            at(u64::MAX as i128 - 300_000)
+                .into_iter()
+                .map(|v| v.map(|v| v as u64))
+                .collect::<Vec<_>>(),
+        ),
+        "Date32" => {
+            let days: Vec<Option<i32>> = at(18_000)
+                .into_iter()
+                .map(|v| v.map(|v| v as i32))
+                .collect();
+            Series::new(
+                "k",
+                std::sync::Arc::new(arrow::array::Date32Array::from(days)),
+            )
+        }
+        other => unreachable!("{other}"),
+    }
+}
+
+#[test]
+fn test_dense_and_sparse_integer_keys_match_a_reference() {
+    let mut rng = Lcg(3);
+    let cases: [(&str, usize, u64); 9] = [
+        ("Int8", 200, 120),
+        ("UInt8", 200, 255),
+        ("Int32", 1_000, 2_000), // range == 2 * rows
+        ("Int32", 1_000, 2_001), // just above
+        ("Int64", 5_000, 3_000),
+        ("Int64", 5_000, 50_000), // sparse
+        ("UInt64", 3_000, 6_000),
+        ("Date32", 2_000, 900),
+        ("Int64", 70_000, 100_000),
+    ];
+    for (dtype, n, range) in cases {
+        for null_pct in [0u64, 10] {
+            // Sorted runs or random order; the extremes of the range always appear.
+            for sorted in [false, true] {
+                let mut offsets: Vec<Option<u64>> = (0..n)
+                    .map(|_| (rng.below(100) >= null_pct).then(|| rng.below(range)))
+                    .collect();
+                offsets[n / 2] = Some(0);
+                offsets[n / 3] = Some(range - 1);
+                if sorted {
+                    offsets.sort();
+                }
+                let df = DataFrame::new(vec![
+                    dense_key_column(dtype, &offsets),
+                    Series::from(
+                        "v",
+                        (0..n as i64).map(|i| i * 7 - 1_000).collect::<Vec<_>>(),
+                    ),
+                    Series::from("row", (0..n as i64).collect::<Vec<_>>()),
+                ])
+                .unwrap();
+                for dropna in [false, true] {
+                    // Expected: (count, sum, first row) per offset, then nulls.
+                    let mut groups: BTreeMap<u64, (i64, i64, usize)> = BTreeMap::new();
+                    let mut nulls: Option<(i64, i64, usize)> = None;
+                    for (row, o) in offsets.iter().enumerate() {
+                        let v = row as i64 * 7 - 1_000;
+                        let g = match o {
+                            Some(o) => groups.entry(*o).or_insert((0, 0, row)),
+                            None => nulls.get_or_insert((0, 0, row)),
+                        };
+                        g.0 += 1;
+                        g.1 += v;
+                    }
+                    let nulls = if dropna { None } else { nulls };
+                    let want: Vec<Vec<String>> = groups
+                        .values()
+                        .chain(nulls.as_ref())
+                        .map(|&(count, sum, first)| {
+                            vec![
+                                df.row(first).unwrap()[0].clone(),
+                                count.to_string(),
+                                sum.to_string(),
+                                first.to_string(),
+                            ]
+                        })
+                        .collect();
+                    let got = df
+                        .group_by_with(&["k"], GroupByOptions::new().dropna(dropna))
+                        .unwrap()
+                        .agg(&[
+                            crate::AggExpr::count(),
+                            crate::AggExpr::sum("v"),
+                            crate::AggExpr::min("row"),
+                        ])
+                        .unwrap();
+                    assert_eq!(
+                        rows(&got),
+                        want,
+                        "{dtype} n={n} range={range} nulls={null_pct}% sorted={sorted} dropna={dropna}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// (offset, tag) of a row; `None` is null.
+type PairKey<'a> = (Option<u64>, Option<&'a str>);
+
+#[test]
+fn test_dense_integer_key_with_a_second_key() {
+    let mut rng = Lcg(5);
+    let n = 3_000;
+    let offsets: Vec<Option<u64>> = (0..n)
+        .map(|_| (rng.below(20) > 0).then(|| rng.below(500)))
+        .collect();
+    let tags: Vec<Option<&str>> = (0..n)
+        .map(|_| ["x", "y", "z"].get(rng.below(4) as usize).copied())
+        .collect();
+    let df = DataFrame::new(vec![
+        dense_key_column("Int32", &offsets),
+        Series::from("t", tags.clone()),
+        Series::from("row", (0..n as i64).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    // (offset or null last, tag or null last) -> (count, first row)
+    let mut want: BTreeMap<PairKey, (usize, usize)> = BTreeMap::new();
+    let last = |o: Option<u64>| o.map_or((1, 0), |o| (0, o));
+    for row in 0..n {
+        let e = want.entry((offsets[row], tags[row])).or_insert((0, row));
+        e.0 += 1;
+    }
+    let mut want: Vec<_> = want.into_iter().collect();
+    want.sort_by_key(|((o, t), _)| (last(*o), t.is_none(), *t));
+    let want: Vec<Vec<String>> = want
+        .into_iter()
+        .map(|(_, (count, first))| {
+            let r = df.row(first).unwrap();
+            vec![
+                r[0].clone(),
+                r[1].clone(),
+                count.to_string(),
+                first.to_string(),
+            ]
+        })
+        .collect();
+    let got = df
+        .group_by_columns(&["k", "t"])
+        .unwrap()
+        .agg(&[crate::AggExpr::count(), crate::AggExpr::min("row")])
+        .unwrap();
+    assert_eq!(rows(&got), want);
+}
