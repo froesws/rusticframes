@@ -102,15 +102,9 @@ impl DataFrame {
         &self,
         idx: &arrow::array::UInt32Array,
     ) -> Result<DataFrame, RusticFramesError> {
-        let arrays: Vec<&dyn arrow::array::Array> =
-            self.columns.iter().map(|s| s.data().as_ref()).collect();
-        let taken = crate::utils::take_all(&arrays, idx)?;
-        let columns = self
-            .columns
-            .iter()
-            .zip(taken)
-            .map(|(series, built)| series.with_data(built))
-            .collect();
+        let columns = crate::utils::map_columns(&self.columns, idx.len(), |a| {
+            crate::utils::take_rows(a, idx)
+        })?;
         DataFrame::new(columns)
     }
 

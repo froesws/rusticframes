@@ -639,13 +639,14 @@ fn append_right_columns(
         .iter()
         .filter(|col| !right_on.contains(&col.name()))
         .collect();
-    let arrays: Vec<&dyn Array> = kept.iter().map(|col| col.data().as_ref()).collect();
-    let taken = crate::utils::take_all(&arrays, right_idx_array)?;
-    let mut emitted_right: Vec<String> = Vec::with_capacity(kept.len());
-    for (col, built) in kept.into_iter().zip(taken) {
-        let out_name = right_column_name(left_names, &emitted_right, col.name());
+    let taken = crate::utils::map_columns(&kept, right_idx_array.len(), |a| {
+        take_rows(a, right_idx_array)
+    })?;
+    let mut emitted_right: Vec<String> = Vec::with_capacity(taken.len());
+    for built in taken {
+        let out_name = right_column_name(left_names, &emitted_right, built.name());
         emitted_right.push(out_name.clone());
-        new_columns.push(col.derived(&out_name, built));
+        new_columns.push(built.derived(&out_name, built.data().clone()));
     }
     Ok(())
 }

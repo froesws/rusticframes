@@ -109,19 +109,31 @@ pub(crate) fn take_rows(
     arrow::compute::take(arr, indices, None).map_err(crate::error::RusticFramesError::from)
 }
 
-/// [`take_rows`] of every array in `arrays` by the same indices. With the
-/// `rayon` feature, several arrays and at least `PAR_MIN_LEN` indices, the
-/// arrays are taken in parallel (each one by the same sequential kernel).
-pub(crate) fn take_all(
-    arrays: &[&dyn arrow::array::Array],
-    indices: &arrow::array::UInt32Array,
-) -> Result<Vec<Arc<dyn arrow::array::Array>>, crate::error::RusticFramesError> {
+/// `f` of every column's array, as a series with that column's name and
+/// date format, in column order. With the `rayon` feature, several columns
+/// and at least `PAR_MIN_LEN` `rows`, the columns are mapped in parallel
+/// (each one by the same sequential kernel).
+pub(crate) fn map_columns<S, F>(
+    columns: &[S],
+    rows: usize,
+    f: F,
+) -> Result<Vec<crate::Series>, crate::error::RusticFramesError>
+where
+    S: std::borrow::Borrow<crate::Series> + Sync,
+    F: Fn(&dyn Array) -> Result<arrow::array::ArrayRef, crate::error::RusticFramesError> + Sync,
+{
+    let apply = |s: &S| {
+        let s = s.borrow();
+        Ok(s.with_data(f(s.data().as_ref())?))
+    };
     #[cfg(feature = "rayon")]
-    if arrays.len() > 1 && indices.len() >= PAR_MIN_LEN {
+    if columns.len() > 1 && rows >= PAR_MIN_LEN {
         use rayon::prelude::*;
-        return arrays.par_iter().map(|a| take_rows(*a, indices)).collect();
+        return columns.par_iter().map(apply).collect();
     }
-    arrays.iter().map(|a| take_rows(*a, indices)).collect()
+    #[cfg(not(feature = "rayon"))]
+    let _ = rows;
+    columns.iter().map(apply).collect()
 }
 
 /// Error helper: produces a consistent `TypeMismatch` with the expected array name.

@@ -36,22 +36,9 @@ impl DataFrame {
         let predicate = arrow::compute::FilterBuilder::new(mask_array)
             .optimize()
             .build();
-        let apply = |s: &Series| -> Result<Series, RusticFramesError> {
-            Ok(s.with_data(predicate.filter(s.data().as_ref())?))
-        };
-        #[cfg(feature = "rayon")]
-        let columns: Vec<Series> =
-            if self.columns().len() > 1 && mask_array.len() >= crate::utils::PAR_MIN_LEN {
-                use rayon::prelude::*;
-                self.columns()
-                    .par_iter()
-                    .map(apply)
-                    .collect::<Result<_, _>>()?
-            } else {
-                self.columns().iter().map(apply).collect::<Result<_, _>>()?
-            };
-        #[cfg(not(feature = "rayon"))]
-        let columns: Vec<Series> = self.columns().iter().map(apply).collect::<Result<_, _>>()?;
+        let columns = crate::utils::map_columns(self.columns(), mask_array.len(), |a| {
+            Ok(predicate.filter(a)?)
+        })?;
         DataFrame::new(columns)
     }
 
