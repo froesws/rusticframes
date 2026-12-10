@@ -32,8 +32,9 @@ opt-level = 3
 #   dependency. Without it, only the x86-64 baseline (SSE2) copy is used.
 # - rayon: multithreaded (via the `rayon` crate, for columns of 65,536 rows
 #   or more) column aggregations and arithmetic, key extraction for
-#   group-by and joins, the join probe, `is_in` masks, and sorting.
-#   Group-by aggregation itself runs on one thread.
+#   group-by and joins, the join probe, `is_in` masks, row selection
+#   (one column per thread), and sorting. Group-by aggregation itself runs
+#   on one thread.
 # Results are bit-for-bit identical with any combination of features.
 [features]
 default = ["simd", "rayon"]

@@ -109,6 +109,21 @@ pub(crate) fn take_rows(
     arrow::compute::take(arr, indices, None).map_err(crate::error::RusticFramesError::from)
 }
 
+/// [`take_rows`] of every array in `arrays` by the same indices. With the
+/// `rayon` feature, several arrays and at least `PAR_MIN_LEN` indices, the
+/// arrays are taken in parallel (each one by the same sequential kernel).
+pub(crate) fn take_all(
+    arrays: &[&dyn arrow::array::Array],
+    indices: &arrow::array::UInt32Array,
+) -> Result<Vec<Arc<dyn arrow::array::Array>>, crate::error::RusticFramesError> {
+    #[cfg(feature = "rayon")]
+    if arrays.len() > 1 && indices.len() >= PAR_MIN_LEN {
+        use rayon::prelude::*;
+        return arrays.par_iter().map(|a| take_rows(*a, indices)).collect();
+    }
+    arrays.iter().map(|a| take_rows(*a, indices)).collect()
+}
+
 /// Error helper: produces a consistent `TypeMismatch` with the expected array name.
 ///
 /// # Examples

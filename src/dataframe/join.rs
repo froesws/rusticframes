@@ -595,13 +595,16 @@ fn append_right_columns(
     right_idx_array: &arrow::array::UInt32Array,
     new_columns: &mut Vec<Series>,
 ) -> Result<(), RusticFramesError> {
-    let mut emitted_right: Vec<String> = Vec::with_capacity(right.columns().len());
-    for col in right.columns() {
-        if right_on.contains(&col.name()) {
-            continue;
-        }
+    let kept: Vec<&Series> = right
+        .columns()
+        .iter()
+        .filter(|col| !right_on.contains(&col.name()))
+        .collect();
+    let arrays: Vec<&dyn Array> = kept.iter().map(|col| col.data().as_ref()).collect();
+    let taken = crate::utils::take_all(&arrays, right_idx_array)?;
+    let mut emitted_right: Vec<String> = Vec::with_capacity(kept.len());
+    for (col, built) in kept.into_iter().zip(taken) {
         let out_name = right_column_name(left_names, &emitted_right, col.name());
-        let built = take_rows(col.data().as_ref(), right_idx_array)?;
         emitted_right.push(out_name.clone());
         new_columns.push(col.derived(&out_name, built));
     }
