@@ -1125,3 +1125,293 @@ fn test_multi_key_join_row_order_matches_a_reference() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Long joins with several non-key columns per side: the gather of every
+// output column (in parallel past `PAR_MIN_LEN` rows), null slots for
+// unmatched rows, date formats, and right columns renamed after a left
+// column and after an earlier renamed right column.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_long_joins_gather_every_column_like_rows_picked_by_index() {
+    let mut rng = Lcg(13);
+    let (nl, nr, card) = (90_000, 3_000, 3_300);
+    let lk = logical_keys(&mut rng, nl, card, false);
+    let rk = logical_keys(&mut rng, nr, card, false);
+    let text = |rng: &mut Lcg, n: usize, prefix: &str| -> Vec<Option<String>> {
+        (0..n)
+            .map(|_| match rng.below(10) {
+                0 => None,
+                v => Some(format!("{prefix}{v}")),
+            })
+            .collect()
+    };
+    let utf8 = |name: &str, values: Vec<Option<String>>| {
+        Series::new(
+            name,
+            std::sync::Arc::new(arrow::array::StringArray::from(values)),
+        )
+    };
+    let days = |rng: &mut Lcg, n: usize| -> Vec<i32> {
+        (0..n).map(|_| 18_000 + rng.below(2_000) as i32).collect()
+    };
+    let left = DataFrame::new(vec![
+        ref_key_column(RefKey::Int64, &lk, card, false),
+        Series::from_date32("d", days(&mut rng, nl)).with_date_format("DD/MM/YYYY"),
+        utf8("s", text(&mut rng, nl, "l")),
+        Series::from("l", (0..nl as i64).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from_date32("d", days(&mut rng, nr)).with_date_format("YYYY/MM/DD"),
+        ref_key_column(RefKey::Int64, &rk, card, true),
+        utf8("d_right", text(&mut rng, nr, "r")),
+        utf8("t", text(&mut rng, nr, "t")),
+        Series::from("r", (0..nr as i64).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    let o = JoinOptions::default();
+    let ln: Vec<_> = lk
+        .iter()
+        .map(|&k| ref_norm(RefKey::Int64, k, card, o))
+        .collect();
+    let rn: Vec<_> = rk
+        .iter()
+        .map(|&k| ref_norm(RefKey::Int64, k, card, o))
+        .collect();
+    // (output name, source frame is left, source name)
+    let layout = [
+        ("k", true, "k"),
+        ("d", true, "d"),
+        ("s", true, "s"),
+        ("l", true, "l"),
+        ("d_right", false, "d"),
+        ("d_right_right", false, "d_right"),
+        ("t", false, "t"),
+        ("r", false, "r"),
+    ];
+    for how in [RefHow::Inner, RefHow::Left, RefHow::Outer] {
+        let out = ref_join(&left, &right, &["k"], how, o);
+        let pairs = ref_pairs(&ln, &rn, how);
+        assert!(pairs.len() >= 65_536, "{how:?}: {} rows", pairs.len());
+        assert_eq!(out.shape(), (pairs.len(), layout.len()), "{how:?}");
+        assert_eq!(
+            names(&out),
+            layout.iter().map(|c| c.0.to_string()).collect::<Vec<_>>()
+        );
+        let all: Vec<usize> = (0..pairs.len()).collect();
+        let formatted = |df: &DataFrame, name: &str| {
+            let col = df.select(name).unwrap();
+            col.format_values(&(0..col.len()).collect::<Vec<_>>())
+        };
+        let right_keys = formatted(&right, "k");
+        for (name, from_left, source) in layout {
+            let src = if from_left { &left } else { &right };
+            let got = out.select(name).unwrap();
+            let want_dtype = src.select(source).unwrap().dtype();
+            assert_eq!(got.dtype(), want_dtype, "{how:?} {name}");
+            let src = formatted(src, source);
+            let want: Vec<&str> = pairs
+                .iter()
+                .map(|&(l, r)| match if from_left { l } else { r } {
+                    Some(i) => src[i as usize].as_str(),
+                    // A right-only row of an outer join shows the right key.
+                    None if name == "k" => right_keys[r.expect("one side") as usize].as_str(),
+                    None => "null",
+                })
+                .collect();
+            assert_eq!(got.format_values(&all), want, "{how:?} {name}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-key joins on integer keys whose value range decides between direct
+// numbering and hashing: all-null pairs, disjoint ranges, a span of exactly
+// the row count, sparse keys, the ends of the 64-bit types and signed
+// against unsigned keys. The second key cycles through three values.
+// ---------------------------------------------------------------------------
+
+// Integer keys, `None` for null.
+type IntKeys = Vec<Option<i128>>;
+
+fn int_key_column(dtype: &str, values: &[Option<i128>]) -> Series {
+    match dtype {
+        "Int64" => Series::from(
+            "k",
+            values
+                .iter()
+                .map(|v| v.map(|v| v as i64))
+                .collect::<Vec<_>>(),
+        ),
+        "UInt64" => Series::from(
+            "k",
+            values
+                .iter()
+                .map(|v| v.map(|v| v as u64))
+                .collect::<Vec<_>>(),
+        ),
+        "Int32" => Series::from(
+            "k",
+            values
+                .iter()
+                .map(|v| v.map(|v| v as i32))
+                .collect::<Vec<_>>(),
+        ),
+        other => unreachable!("{other}"),
+    }
+}
+
+fn int_key_frame(dtype: &str, values: &[Option<i128>], row: &str) -> DataFrame {
+    let n = values.len();
+    DataFrame::new(vec![
+        int_key_column(dtype, values),
+        Series::from("k2", (0..n).map(|i| (i % 3) as i32).collect::<Vec<_>>()),
+        Series::from(row, (0..n as i64).collect::<Vec<_>>()),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn test_multi_key_joins_on_integer_key_ranges_match_a_reference() {
+    let mut rng = Lcg(17);
+    let mut random = |n: usize, lo: i128, span: u64, null_pct: u64| -> Vec<Option<i128>> {
+        (0..n)
+            .map(|_| (rng.below(100) >= null_pct).then(|| lo + rng.below(span) as i128))
+            .collect()
+    };
+    let (nl, nr) = (60usize, 40usize);
+    let total = (nl + nr) as i128;
+    // A span of `span` values from `lo`: both ends present on the left.
+    let spanning = |mut v: Vec<Option<i128>>, lo: i128, span: i128| {
+        v[0] = Some(lo);
+        v[1] = Some(lo + span - 1);
+        v
+    };
+    let i64_min = i64::MIN as i128;
+    let i64_max = i64::MAX as i128;
+    let u64_max = u64::MAX as i128;
+    let cases: Vec<(&str, &str, IntKeys, &str, IntKeys)> = vec![
+        ("all null", "Int64", vec![None; nl], "Int64", vec![None; nr]),
+        (
+            "left all null",
+            "Int64",
+            vec![None; nl],
+            "Int64",
+            random(nr, 0, 10, 20),
+        ),
+        (
+            "right all null",
+            "Int64",
+            random(nl, 0, 10, 20),
+            "Int64",
+            vec![None; nr],
+        ),
+        (
+            "disjoint",
+            "Int64",
+            random(nl, 0, 30, 10),
+            "Int64",
+            random(nr, 50, 30, 10),
+        ),
+        (
+            "span rows - 1",
+            "Int64",
+            spanning(random(nl, -20, 20, 10), -20, total - 1),
+            "Int64",
+            random(nr, -20, 20, 10),
+        ),
+        (
+            "span rows",
+            "Int64",
+            spanning(random(nl, -20, 20, 10), -20, total),
+            "Int64",
+            random(nr, -20, 20, 10),
+        ),
+        (
+            "sparse",
+            "Int64",
+            random(nl, 0, 12, 10)
+                .into_iter()
+                .map(|v| v.map(|v| v * 1_000_003))
+                .collect(),
+            "Int64",
+            random(nr, 0, 12, 10)
+                .into_iter()
+                .map(|v| v.map(|v| v * 1_000_003))
+                .collect(),
+        ),
+        (
+            "near i64::MIN",
+            "Int64",
+            random(nl, i64_min, 20, 10),
+            "Int64",
+            random(nr, i64_min, 20, 10),
+        ),
+        (
+            "near i64::MAX",
+            "Int64",
+            random(nl, i64_max - 19, 20, 10),
+            "Int64",
+            random(nr, i64_max - 19, 20, 10),
+        ),
+        (
+            "near u64::MAX",
+            "UInt64",
+            random(nl, u64_max - 19, 20, 10),
+            "UInt64",
+            random(nr, u64_max - 19, 20, 10),
+        ),
+        (
+            "Int32 around 0 vs UInt64",
+            "Int32",
+            random(nl, -10, 30, 10),
+            "UInt64",
+            random(nr, 0, 20, 10),
+        ),
+        (
+            "negative Int64 vs UInt64 above i64::MAX",
+            "Int64",
+            random(nl, -10, 20, 10),
+            "UInt64",
+            random(nr, i64_max - 9, 20, 10),
+        ),
+    ];
+    for (label, lt, lv, rt, rv) in cases {
+        let (left, right) = (int_key_frame(lt, &lv, "l"), int_key_frame(rt, &rv, "r"));
+        for nulls_equal in [true, false] {
+            let o = opts(nulls_equal, true);
+            let norm = |values: &[Option<i128>]| -> Vec<Option<String>> {
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| match v {
+                        Some(v) => Some(format!("{v}|{}", i % 3)),
+                        None => nulls_equal.then(|| format!("null|{}", i % 3)),
+                    })
+                    .collect()
+            };
+            let (ln, rn) = (norm(&lv), norm(&rv));
+            // An outer join casts both keys to `Int64`, which cannot hold
+            // the right keys above `i64::MAX`.
+            let hows: &[RefHow] = if label.ends_with("above i64::MAX") {
+                &[RefHow::Inner, RefHow::Left]
+            } else {
+                &[RefHow::Inner, RefHow::Left, RefHow::Outer]
+            };
+            for &how in hows {
+                let out = ref_join(&left, &right, &["k", "k2"], how, o);
+                let got: Vec<_> = row_ids(&out, "l")
+                    .into_iter()
+                    .zip(row_ids(&out, "r"))
+                    .collect();
+                assert_eq!(
+                    got,
+                    ref_pairs(&ln, &rn, how),
+                    "{label} {how:?} nulls_equal={nulls_equal}"
+                );
+            }
+        }
+    }
+}

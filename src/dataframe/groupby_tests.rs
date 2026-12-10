@@ -1435,3 +1435,106 @@ fn test_dense_integer_key_with_a_second_key() {
         .unwrap();
     assert_eq!(rows(&got), want);
 }
+
+// Groups of `key` (whose valid values are `values`, `None` for null)
+// against the same reference: ascending keys, the null group last unless
+// `dropna`, each group's count and first row.
+fn assert_int_groups(key: Series, values: &[Option<i128>], label: &str) {
+    let n = values.len();
+    let df = DataFrame::new(vec![
+        key,
+        Series::from("row", (0..n as i64).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    for dropna in [false, true] {
+        let mut groups: BTreeMap<i128, (usize, usize)> = BTreeMap::new();
+        let mut nulls: Option<(usize, usize)> = None;
+        for (row, v) in values.iter().enumerate() {
+            let g = match v {
+                Some(v) => groups.entry(*v).or_insert((0, row)),
+                None => nulls.get_or_insert((0, row)),
+            };
+            g.0 += 1;
+        }
+        let nulls = if dropna { None } else { nulls };
+        let want: Vec<Vec<String>> = groups
+            .values()
+            .chain(nulls.as_ref())
+            .map(|&(count, first)| {
+                vec![
+                    df.row(first).unwrap()[0].clone(),
+                    count.to_string(),
+                    first.to_string(),
+                ]
+            })
+            .collect();
+        let got = df
+            .group_by_with(&["k"], GroupByOptions::new().dropna(dropna))
+            .unwrap()
+            .agg(&[crate::AggExpr::count(), crate::AggExpr::min("row")])
+            .unwrap();
+        assert_eq!(rows(&got), want, "{label} dropna={dropna}");
+    }
+}
+
+#[test]
+fn test_integer_key_edges_match_a_reference() {
+    let mut rng = Lcg(9);
+    let mut random = |n: usize, lo: i128, span: u64| -> Vec<Option<i128>> {
+        (0..n)
+            .map(|_| (rng.below(10) > 0).then(|| lo + rng.below(span) as i128))
+            .collect()
+    };
+    let int64 = |values: &[Option<i128>]| {
+        Series::from(
+            "k",
+            values
+                .iter()
+                .map(|v| v.map(|v| v as i64))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let uint64 = |values: &[Option<i128>]| {
+        Series::from(
+            "k",
+            values
+                .iter()
+                .map(|v| v.map(|v| v as u64))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let empty: Vec<Option<i128>> = Vec::new();
+    assert_int_groups(int64(&empty), &empty, "empty");
+    let all_null = vec![None; 50];
+    assert_int_groups(int64(&all_null), &all_null, "all null");
+    let near_min = random(300, i64::MIN as i128, 200);
+    assert_int_groups(int64(&near_min), &near_min, "near i64::MIN");
+    let near_max = random(300, i64::MAX as i128 - 199, 200);
+    assert_int_groups(int64(&near_max), &near_max, "near i64::MAX");
+    let both_ends: Vec<Option<i128>> = (0..300)
+        .map(|i| match i % 3 {
+            0 => Some(i64::MIN as i128),
+            1 => Some(i64::MAX as i128),
+            _ => None,
+        })
+        .collect();
+    assert_int_groups(int64(&both_ends), &both_ends, "both ends of i64");
+    let near_u64_max = random(300, u64::MAX as i128 - 199, 200);
+    assert_int_groups(uint64(&near_u64_max), &near_u64_max, "near u64::MAX");
+
+    // A slice whose parent holds values far outside the slice's range: the
+    // slice alone is dense.
+    let inner = random(500, -100, 400);
+    let mut parent = vec![Some(-1_000_000_000i128)];
+    parent.extend(inner.iter().copied());
+    parent.push(Some(1_000_000_000));
+    let sliced = int64(&parent);
+    let sliced = Series::new("k", sliced.data().slice(1, inner.len()));
+    assert_int_groups(sliced, &inner, "sliced");
+    // And a slice of a sparse parent that holds only nulls.
+    let parent: Vec<Option<i128>> = (0..40)
+        .map(|i| (i % 2 == 0).then_some(i * 1_000_000))
+        .collect();
+    let sliced = Series::new("k", int64(&parent).data().slice(11, 1));
+    assert_int_groups(sliced, &[None], "sliced to one null");
+}
