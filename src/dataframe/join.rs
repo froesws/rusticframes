@@ -395,9 +395,9 @@ impl ProbeKeys<'_> {
 // nulls in left columns).
 //
 // With the `rayon` feature enabled and a left side of at least
-// `PAR_MIN_LEN` rows, fixed-size chunks of left rows are probed in parallel
-// and their lists concatenated in chunk order, so the result does not
-// depend on the number of threads.
+// `PAR_MIN_LEN` rows, blocks of `kernels::BLOCK` left rows are probed in
+// parallel (`kernels::map_blocks`) and their lists concatenated in block
+// order, so the result does not depend on the number of threads.
 fn build_index_lists(
     left_keys: &ProbeKeys,
     right_len: usize,
@@ -410,32 +410,23 @@ fn build_index_lists(
     #[cfg(not(feature = "rayon"))]
     let parallel = false;
     let (mut out_left_indices, mut out_right_indices): JoinIndexLists = if parallel {
-        #[cfg(feature = "rayon")]
-        {
-            use rayon::prelude::*;
-            const CHUNK: usize = 16_384;
-            // Chunk lists grow from empty and the result is sized from
-            // them: reserving a chunk's or the left side's length up front
-            // maps memory a selective join never uses.
-            let parts: Vec<JoinIndexLists> = (0..left_len.div_ceil(CHUNK))
-                .into_par_iter()
-                .map(|c| {
-                    let rows = c * CHUNK..((c + 1) * CHUNK).min(left_len);
-                    let (mut l, mut r) = (Vec::new(), Vec::new());
-                    left_keys.probe(right_map, join_type, rows, &mut l, &mut r)?;
-                    Ok((l, r))
-                })
-                .collect::<Result<_, RusticFramesError>>()?;
-            let total = parts.iter().map(|p| p.0.len()).sum();
-            let (mut out_l, mut out_r) = (Vec::with_capacity(total), Vec::with_capacity(total));
-            for (l, r) in parts {
-                out_l.extend_from_slice(&l);
-                out_r.extend_from_slice(&r);
-            }
-            (out_l, out_r)
+        // Block lists grow from empty and the result is sized from them:
+        // reserving a block's or the left side's length up front maps
+        // memory a selective join never uses.
+        let parts = crate::kernels::map_blocks(left_len, |rows| {
+            let (mut l, mut r) = (Vec::new(), Vec::new());
+            left_keys.probe(right_map, join_type, rows, &mut l, &mut r)?;
+            Ok((l, r))
+        })
+        .into_iter()
+        .collect::<Result<Vec<JoinIndexLists>, RusticFramesError>>()?;
+        let total = parts.iter().map(|p| p.0.len()).sum();
+        let (mut out_l, mut out_r) = (Vec::with_capacity(total), Vec::with_capacity(total));
+        for (l, r) in parts {
+            out_l.extend_from_slice(&l);
+            out_r.extend_from_slice(&r);
         }
-        #[cfg(not(feature = "rayon"))]
-        unreachable!("parallel needs the rayon feature")
+        (out_l, out_r)
     } else {
         let (mut out_l, mut out_r) = (Vec::with_capacity(left_len), Vec::with_capacity(left_len));
         left_keys.probe(right_map, join_type, 0..left_len, &mut out_l, &mut out_r)?;
