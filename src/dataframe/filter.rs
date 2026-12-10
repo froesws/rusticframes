@@ -224,4 +224,99 @@ mod tests {
             df.select("d").unwrap().is_date()
         );
     }
+
+    // A frame long enough for the parallel paths (70 001 rows, not a
+    // multiple of 64) with one column of each kind, nulls, NaN and a date
+    // format.
+    fn long_frame() -> DataFrame {
+        let n = 70_001usize;
+        DataFrame::new(vec![
+            Series::from("i", (0..n as i64).collect::<Vec<_>>()),
+            Series::from(
+                "s",
+                (0..n)
+                    .map(|i| (i % 11 != 0).then(|| ["MAIL", "SHIP", "", "AIR REG"][i % 4]))
+                    .collect::<Vec<_>>(),
+            ),
+            Series::from(
+                "f",
+                (0..n)
+                    .map(|i| match i % 13 {
+                        0 => None,
+                        1 => Some(f64::NAN),
+                        _ => Some(i as f64 / 3.0),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Series::from_date32("d", (0..n as i32).map(|i| 9_000 + i % 4_000).collect())
+                .with_date_format("%d/%m/%Y"),
+            Series::from(
+                "b",
+                (0..n)
+                    .map(|i| (i % 7 != 0).then_some(i % 3 == 0))
+                    .collect::<Vec<_>>(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    // Masks with nulls, all true, all false and all null, on the long
+    // frame and on a slice of it starting mid-word: the kept rows equal the
+    // rows of the input where the mask is true, and every column keeps its
+    // dtype and date format.
+    #[test]
+    fn filter_long_and_sliced_frames_by_mask() {
+        let full = long_frame();
+        let n = full.shape().0;
+        let sliced = DataFrame::new(
+            full.columns()
+                .iter()
+                .map(|c| c.with_data(c.data().slice(5, n - 1_000)))
+                .collect(),
+        )
+        .unwrap();
+        for df in [&full, &sliced] {
+            let len = df.shape().0;
+            let all_rows = rows(df);
+            let masks: [Vec<Option<bool>>; 4] = [
+                (0..len)
+                    .map(|i| (i % 5 != 0).then_some(i % 3 != 1))
+                    .collect(),
+                vec![Some(true); len],
+                vec![Some(false); len],
+                vec![None; len],
+            ];
+            for mask in masks {
+                let out = df.filter_by_mask(&Series::from("m", mask.clone())).unwrap();
+                let want: Vec<Vec<String>> = (0..len)
+                    .filter(|&i| mask[i] == Some(true))
+                    .map(|i| all_rows[i].clone())
+                    .collect();
+                assert_eq!(rows(&out), want);
+                for name in df.column_names() {
+                    let (a, b) = (out.select(name).unwrap(), df.select(name).unwrap());
+                    assert_eq!(a.dtype(), b.dtype(), "{name}");
+                    assert_eq!(a.is_date(), b.is_date(), "{name}");
+                }
+            }
+        }
+    }
+
+    // Row selection by index (sorts, joins and shuffles use it) on the long
+    // frame: any order, repeats, and the date format kept.
+    #[test]
+    fn take_long_frame_by_indices() {
+        let df = long_frame();
+        let n = df.shape().0;
+        let all_rows = rows(&df);
+        let indices: Vec<usize> = (0..n)
+            .map(|i| (i * 7_919 + 13) % n)
+            .chain([0, 0, n - 1])
+            .collect();
+        let out = df.take_indices(&indices).unwrap();
+        let want: Vec<Vec<String>> = indices.iter().map(|&i| all_rows[i].clone()).collect();
+        assert_eq!(rows(&out), want);
+        assert_eq!(out.column_names(), df.column_names());
+        assert!(out.select("d").unwrap().is_date());
+    }
 }
