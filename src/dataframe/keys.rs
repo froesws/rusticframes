@@ -159,6 +159,9 @@ pub(crate) fn dense_ids(
             col.dtype()
         )));
     }
+    if let Some(groups) = dense_int_ids(col, dropna)? {
+        return Ok(groups);
+    }
     match KeyColumn::from_series(col)? {
         KeyColumn::Str(arr) => Groups::from_keys(arr.iter(), len, dropna),
         KeyColumn::Num(keys) if nan_is_null && col.dtype().is_floating() => {
@@ -168,6 +171,102 @@ pub(crate) fn dense_ids(
         }
         KeyColumn::Num(keys) => Groups::from_keys(keys.into_iter(), len, dropna),
     }
+}
+
+/// `dense_ids` of an integer or temporal column whose values span a range
+/// of at most `DENSE_RANGE_FACTOR` times its length: every value indexes a
+/// table directly, so no key is hashed. `None` for any other column.
+///
+/// Integer key order is numeric order, so the ids, first rows and counts
+/// are exactly those of `Groups::from_keys` on the same column.
+fn dense_int_ids(col: &Series, dropna: bool) -> Result<Option<Groups>, RusticFramesError> {
+    crate::dtype::with_primitive_type!(
+        col.dtype(),
+        int | temporal,
+        |T| dense_int_ids_of(col.primitive::<T>()?, dropna),
+        Ok(None)
+    )
+}
+
+const DENSE_RANGE_FACTOR: usize = 2;
+
+fn dense_int_ids_of<T>(
+    arr: &arrow::array::PrimitiveArray<T>,
+    dropna: bool,
+) -> Result<Option<Groups>, RusticFramesError>
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Into<i128> + Copy,
+{
+    let len = arr.len();
+    if len >= NO_GROUP as usize {
+        return Ok(None); // `from_keys` reports the error
+    }
+    let values = arr.values();
+    let nulls = arr.nulls().filter(|n| n.null_count() > 0);
+    let valid = |row: usize| nulls.is_none_or(|n| n.is_valid(row));
+    let (mut lo, mut hi) = (i128::MAX, i128::MIN);
+    for (row, &v) in values.iter().enumerate() {
+        if valid(row) {
+            let v: i128 = v.into();
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    if lo > hi {
+        return Ok(None); // no valid value
+    }
+    let range = (hi - lo) as u128 + 1;
+    if range > (len.max(1) * DENSE_RANGE_FACTOR) as u128 {
+        return Ok(None);
+    }
+    let slot = |v: T::Native| (Into::<i128>::into(v) - lo) as usize;
+    // First row of every present value, then each value's rank in key order.
+    let mut table = vec![u32::MAX; range as usize];
+    let mut missing_first = None;
+    for (row, &v) in values.iter().enumerate() {
+        if valid(row) {
+            let t = &mut table[slot(v)];
+            if *t == u32::MAX {
+                *t = row as u32;
+            }
+        } else if missing_first.is_none() {
+            missing_first = Some(row);
+        }
+    }
+    let mut firsts = Vec::new();
+    for t in &mut table {
+        if *t != u32::MAX {
+            firsts.push(*t as usize);
+            *t = (firsts.len() - 1) as u32;
+        }
+    }
+    let n_present = firsts.len();
+    let missing_first = if dropna { None } else { missing_first };
+    let missing_id = if missing_first.is_some() {
+        n_present as u32
+    } else {
+        NO_GROUP
+    };
+    let mut counts = vec![0usize; n_present + usize::from(missing_first.is_some())];
+    let mut ids = Vec::with_capacity(len);
+    for (row, &v) in values.iter().enumerate() {
+        let id = if valid(row) {
+            table[slot(v)]
+        } else {
+            missing_id
+        };
+        if id != NO_GROUP {
+            counts[id as usize] += 1;
+        }
+        ids.push(id);
+    }
+    firsts.extend(missing_first);
+    Ok(Some(Groups {
+        ids,
+        firsts,
+        counts,
+    }))
 }
 
 /// Groups of the combinations of two key columns' groups: `a` major, `b`
