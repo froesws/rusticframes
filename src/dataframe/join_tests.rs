@@ -3,11 +3,8 @@
 //! for outer joins). A missing key (null, and NaN in float columns) matches
 //! a missing key on the other side, as in pandas.
 
+use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
-
-fn rows(df: &DataFrame) -> Vec<Vec<String>> {
-    (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
-}
 
 fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
     rows.iter()
@@ -829,18 +826,6 @@ enum RefHow {
     Inner,
     Left,
     Outer,
-}
-
-struct Lcg(u64);
-
-impl Lcg {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) % n
-    }
 }
 
 // Logical keys: `None` is null; in float columns `card` stands for NaN and

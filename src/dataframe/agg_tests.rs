@@ -3,22 +3,8 @@
 //! name.
 
 use crate::dataframe::groupby::GroupedDataFrame;
-use crate::test_util::assert_bit_identical;
+use crate::test_util::{Lcg, assert_bit_identical};
 use crate::{AggExpr, AggOptions, DataFrame, GroupByOptions, RusticFramesError, Series};
-
-// Deterministic pseudo-random numbers (an LCG), so the fixture needs no seed
-// plumbing.
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        self.0 >> 33
-    }
-}
 
 const ROWS: usize = 200;
 

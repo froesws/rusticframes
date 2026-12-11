@@ -83,12 +83,9 @@ impl Series {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::values;
     use crate::{DataFrame, RusticFramesError, Series};
     use arrow::array::Array;
-
-    fn values(s: &Series) -> Vec<String> {
-        (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
-    }
 
     #[test]
     fn test_integers() {

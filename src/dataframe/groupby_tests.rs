@@ -7,13 +7,9 @@
 //! NaN in float columns) form a group ordered last with a null key, unless
 //! `GroupByOptions::dropna` drops them (pandas `dropna=False` / `True`).
 
+use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, GroupByOptions, Series};
 use std::collections::BTreeMap;
-
-// All rows of a DataFrame, formatted, in output order.
-fn rows(df: &DataFrame) -> Vec<Vec<String>> {
-    (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
-}
 
 fn as_str(rows: &[[&str; 2]]) -> Vec<Vec<String>> {
     rows.iter()
@@ -1235,18 +1231,6 @@ fn test_groupby_float_sums_keep_their_float_type() {
 // order, with nulls, against a reference: groups in ascending key order,
 // the null group last unless `dropna`, each group's count, exact sum and
 // first row, and the key shown as in that first row.
-
-struct Lcg(u64);
-
-impl Lcg {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) % n
-    }
-}
 
 // A key column of `dtype` holding `base + offset` for each offset (`None`
 // is null).

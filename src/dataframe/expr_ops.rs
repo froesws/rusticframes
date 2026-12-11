@@ -117,8 +117,7 @@ mod tests {
     }
 
     fn values(df: &DataFrame, name: &str) -> Vec<String> {
-        let s = df.select(name).unwrap();
-        (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
+        crate::test_util::values(df.select(name).unwrap())
     }
 
     #[test]

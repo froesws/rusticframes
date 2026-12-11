@@ -74,6 +74,7 @@ impl Series {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::values;
     use crate::{DataFrame, RusticFramesError, Series};
 
     const T: Option<bool> = Some(true);
@@ -82,10 +83,6 @@ mod tests {
 
     fn mask(name: &str, values: &[Option<bool>]) -> Series {
         Series::from(name, values.to_vec())
-    }
-
-    fn values(s: &Series) -> Vec<String> {
-        (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
     }
 
     // Every combination of {true, false, null} on the left and right.

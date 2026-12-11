@@ -76,11 +76,8 @@ impl DataFrame {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::rows;
     use crate::{DataFrame, RusticFramesError, Series, col, lit};
-
-    fn rows(df: &DataFrame) -> Vec<Vec<String>> {
-        (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
-    }
 
     fn sample() -> DataFrame {
         DataFrame::new(vec![

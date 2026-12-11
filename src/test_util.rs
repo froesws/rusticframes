@@ -1,6 +1,6 @@
 //! Helpers shared by the crate's unit tests.
 
-use crate::DataFrame;
+use crate::{DataFrame, Series};
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Float32Type, Float64Type};
 
@@ -44,4 +44,34 @@ pub(crate) fn assert_bit_identical(left: &DataFrame, right: &DataFrame) {
             _ => assert_eq!(la, ra, "values of {name}"),
         }
     }
+}
+
+/// Deterministic pseudo-random numbers (a 64-bit LCG), so test data needs no
+/// seed plumbing or extra dependency.
+pub(crate) struct Lcg(pub(crate) u64);
+
+impl Lcg {
+    /// The next value, below 2^31.
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+
+    /// The next value modulo `n`.
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// All rows of a frame, formatted, in output order.
+pub(crate) fn rows(df: &DataFrame) -> Vec<Vec<String>> {
+    (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
+}
+
+/// Every value of a series, formatted.
+pub(crate) fn values(s: &Series) -> Vec<String> {
+    (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
 }

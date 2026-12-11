@@ -74,8 +74,7 @@ mod tests {
     use crate::{DataFrame, RusticFramesError, Series};
 
     fn values(df: &DataFrame, col: &str) -> Vec<String> {
-        let s = df.select(col).unwrap();
-        (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
+        crate::test_util::values(df.select(col).unwrap())
     }
 
     fn frame(ids: Vec<i64>, names: Vec<Option<&'static str>>) -> DataFrame {

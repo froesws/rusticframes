@@ -1179,6 +1179,7 @@ fn repeat(value: &Literal, len: usize) -> ArrayRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::values;
     use arrow::array::Array;
     use arrow::datatypes::DataType;
 
@@ -1188,10 +1189,6 @@ mod tests {
             Series::from("b", vec!["x", "y", "z"]),
         ])
         .unwrap()
-    }
-
-    fn values(s: &Series) -> Vec<String> {
-        (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
     }
 
     #[test]

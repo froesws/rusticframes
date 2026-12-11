@@ -4,6 +4,7 @@
 //! `id` column holding the original row number, so tests can read back the
 //! resulting order.
 
+use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions};
 use std::cmp::Ordering;
 
@@ -29,10 +30,6 @@ fn unsupported_column(name: &str) -> Series {
         name,
         std::sync::Arc::new(arrow::array::LargeStringArray::from(vec!["x", "y"])),
     )
-}
-
-fn rows(df: &DataFrame) -> Vec<Vec<String>> {
-    (0..df.shape().0).map(|i| df.row(i).unwrap()).collect()
 }
 
 #[test]
@@ -235,19 +232,7 @@ fn test_errors() {
     assert_eq!(format!("{second:?}"), expected);
 }
 
-// Deterministic pseudo-random numbers (no dependency needed).
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        self.0 >> 33
-    }
-}
-
+// Random key columns, from the shared `Lcg`.
 fn gen_ints(rng: &mut Lcg, n: usize, domain: u64) -> Vec<Option<i32>> {
     (0..n)
         .map(|_| {
