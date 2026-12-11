@@ -884,20 +884,10 @@ fn dense_pair_ids(
 // `Some(range)` of an integer or temporal column (`None` inside when it has
 // no valid value); `None` for any other column.
 fn int_range(col: &Series) -> Result<Option<Option<(i128, i128)>>, RusticFramesError> {
-    fn range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
-    where
-        T: arrow::datatypes::ArrowPrimitiveType,
-        T::Native: Into<i128> + Copy,
-    {
-        arr.iter().flatten().fold(None, |acc, v| {
-            let v: i128 = v.into();
-            Some(acc.map_or((v, v), |(lo, hi): (i128, i128)| (lo.min(v), hi.max(v))))
-        })
-    }
     Ok(crate::dtype::with_primitive_type!(
         col.dtype(),
         int | temporal,
-        |T| Some(range(col.primitive::<T>()?)),
+        |T| Some(super::keys::value_range(col.primitive::<T>()?)),
         None
     ))
 }

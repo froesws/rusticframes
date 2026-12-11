@@ -7,6 +7,8 @@
 //! when `dropna` is set, get `NO_GROUP`. Numeric keys are hashed as exact total-order keys (see
 //! `utils::numeric_keys`), string keys as borrowed `&str`.
 
+use crate::kernels::agg::{Kernels, min_max};
+use crate::kernels::simd_level;
 use crate::utils::{KeyColumn, KeyDomain, key_domain, nan_key};
 use crate::{RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
@@ -190,32 +192,37 @@ fn dense_int_ids(col: &Series, dropna: bool) -> Result<Option<Groups>, RusticFra
 
 const DENSE_RANGE_FACTOR: usize = 2;
 
+/// Smallest and largest valid value of an integer or temporal array, as
+/// `i128`; `None` when it has no valid value.
+pub(super) fn value_range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Kernels + Into<i128>,
+{
+    let level = simd_level();
+    let lo = min_max(level, arr, false)?;
+    let hi = min_max(level, arr, true)?;
+    Some((lo.into(), hi.into()))
+}
+
 fn dense_int_ids_of<T>(
     arr: &arrow::array::PrimitiveArray<T>,
     dropna: bool,
 ) -> Result<Option<Groups>, RusticFramesError>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
-    T::Native: Into<i128> + Copy,
+    T::Native: Kernels + Into<i128>,
 {
     let len = arr.len();
     if len >= NO_GROUP as usize {
         return Ok(None); // `from_keys` reports the error
     }
+    let Some((lo, hi)) = value_range(arr) else {
+        return Ok(None); // no valid value
+    };
     let values = arr.values();
     let nulls = arr.nulls().filter(|n| n.null_count() > 0);
     let valid = |row: usize| nulls.is_none_or(|n| n.is_valid(row));
-    let (mut lo, mut hi) = (i128::MAX, i128::MIN);
-    for (row, &v) in values.iter().enumerate() {
-        if valid(row) {
-            let v: i128 = v.into();
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-    }
-    if lo > hi {
-        return Ok(None); // no valid value
-    }
     let range = (hi - lo) as u128 + 1;
     if range > (len.max(1) * DENSE_RANGE_FACTOR) as u128 {
         return Ok(None);
