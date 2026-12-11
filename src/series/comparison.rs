@@ -9,25 +9,33 @@
 
 use crate::dtype::is_float;
 use crate::error::RusticFramesError;
-use crate::kernels::cmp::CmpOp;
+use crate::kernels::cmp::{CmpElem, CmpOp};
+use crate::kernels::{self, SimdLevel, simd_level};
 use crate::series::Series;
 use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, Scalar};
-use arrow::buffer::{BooleanBuffer, NullBuffer};
-use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
+use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
+use arrow::datatypes::*;
 use arrow::error::ArrowError;
 use std::sync::Arc;
 
 type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
 
-/// Compares `lhs` with `rhs` using an Arrow kernel, then fixes up float
-/// columns so that the result follows IEEE and pandas, not Arrow's total order:
-/// `-0.0` and `0.0` are equal, and every comparison involving NaN is false
-/// except `!=`. Nulls stay null.
+/// Compares `lhs` with `rhs`. Numeric and temporal columns whose values are
+/// `i32`, `i64`, `f32` or `f64`, compared with a scalar or a column of the
+/// same type and length, use the runtime-dispatched kernels
+/// ([`kernels::cmp`](crate::kernels::cmp)); everything else (other types,
+/// and mismatched types or lengths, which are errors) uses an Arrow kernel,
+/// with float columns fixed up so that the result follows IEEE and pandas,
+/// not Arrow's total order: `-0.0` and `0.0` are equal, and every
+/// comparison involving NaN is false except `!=`. Nulls stay null.
 pub(crate) fn compare(
     lhs: &Series,
     rhs: &dyn Datum,
     op: CmpOp,
 ) -> Result<BooleanArray, RusticFramesError> {
+    if let Some(mask) = kernel_compare(simd_level(), lhs, rhs, op) {
+        return Ok(mask);
+    }
     use arrow::compute::kernels::cmp;
     let kernel: Kernel = match op {
         CmpOp::Eq => cmp::eq,
@@ -67,6 +75,74 @@ pub(crate) fn compare(
         Some(nan) => apply_nan(not_equal, mask, &nan),
         None => mask,
     })
+}
+
+// `lhs op rhs` with the comparison kernels, or `None` when they do not
+// apply. The null buffer is Arrow's: none when no input has a null, the
+// column's (or the union of both columns') otherwise, all null for a null
+// scalar.
+fn kernel_compare(
+    level: SimdLevel,
+    lhs: &Series,
+    rhs: &dyn Datum,
+    op: CmpOp,
+) -> Option<BooleanArray> {
+    let (right, is_scalar) = rhs.get();
+    let left: &dyn Array = lhs.data().as_ref();
+    if left.data_type() != right.data_type() || (!is_scalar && left.len() != right.len()) {
+        return None;
+    }
+    type Run = fn(SimdLevel, CmpOp, &dyn Array, &dyn Array, bool) -> BooleanArray;
+    let run: Run = match left.data_type() {
+        DataType::Int32 => run::<Int32Type>,
+        DataType::Int64 => run::<Int64Type>,
+        DataType::Float32 => run::<Float32Type>,
+        DataType::Float64 => run::<Float64Type>,
+        DataType::Date32 => run::<Date32Type>,
+        DataType::Date64 => run::<Date64Type>,
+        DataType::Time32(TimeUnit::Second) => run::<Time32SecondType>,
+        DataType::Time32(TimeUnit::Millisecond) => run::<Time32MillisecondType>,
+        DataType::Time64(TimeUnit::Microsecond) => run::<Time64MicrosecondType>,
+        DataType::Time64(TimeUnit::Nanosecond) => run::<Time64NanosecondType>,
+        DataType::Timestamp(TimeUnit::Second, _) => run::<TimestampSecondType>,
+        DataType::Timestamp(TimeUnit::Millisecond, _) => run::<TimestampMillisecondType>,
+        DataType::Timestamp(TimeUnit::Microsecond, _) => run::<TimestampMicrosecondType>,
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => run::<TimestampNanosecondType>,
+        DataType::Duration(TimeUnit::Second) => run::<DurationSecondType>,
+        DataType::Duration(TimeUnit::Millisecond) => run::<DurationMillisecondType>,
+        DataType::Duration(TimeUnit::Microsecond) => run::<DurationMicrosecondType>,
+        DataType::Duration(TimeUnit::Nanosecond) => run::<DurationNanosecondType>,
+        _ => return None,
+    };
+    Some(run(level, op, left, right, is_scalar))
+}
+
+// `kernel_compare` for one primitive type (`left` and `right` both of it).
+fn run<T: ArrowPrimitiveType>(
+    level: SimdLevel,
+    op: CmpOp,
+    left: &dyn Array,
+    right: &dyn Array,
+    is_scalar: bool,
+) -> BooleanArray
+where
+    T::Native: CmpElem,
+{
+    let (l, r) = (left.as_primitive::<T>(), right.as_primitive::<T>());
+    let l_nulls = l.nulls().filter(|n| n.null_count() > 0);
+    let (words, nulls) = if is_scalar {
+        if r.is_null(0) {
+            return BooleanArray::new_null(l.len());
+        }
+        let words = kernels::cmp::scalar(level, op, l.values(), r.value(0));
+        (words, l_nulls.cloned())
+    } else {
+        let r_nulls = r.nulls().filter(|n| n.null_count() > 0);
+        let words = kernels::cmp::pair(level, op, l.values(), r.values());
+        (words, NullBuffer::union(l_nulls, r_nulls))
+    };
+    let values = BooleanBuffer::new(Buffer::from_vec(words), 0, l.len());
+    BooleanArray::new(values, nulls)
 }
 
 // Whether a float array holds any `-0.0`, and any NaN, in one pass over the
