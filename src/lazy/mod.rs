@@ -231,6 +231,15 @@
 //! threads. When a slice fails, the chain runs again over its whole input
 //! without streaming, so the error is the eager chain's (an overflow at the
 //! same row index, the first failing expression of a `select`).
+//!
+//! One exception: a `Utf8` column of a Parquet file holding more than
+//! 2 GiB of text cannot be read whole (its `i32` offsets overflow), so
+//! without streaming the scan fails with an Arrow error; streamed, it is
+//! decoded a chunk of row groups at a time, and the query succeeds when
+//! each chunk and the rows the chain keeps fit (under 2 GiB of text).
+//! When they do not, the chain runs again without streaming and fails
+//! with that same error.
+//!
 //! [`OptimizeOptions::streaming`] turns streaming off.
 //!
 //! # Errors
