@@ -37,6 +37,8 @@
 //! value.
 
 use super::keys::{Groups, combine_ids, dense_ids};
+
+mod partial;
 use crate::dtype::{unsupported, with_primitive_type};
 use crate::kernels::agg::Elem;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};

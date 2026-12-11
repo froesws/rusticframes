@@ -1,21 +1,29 @@
 //! The streaming executor against whole steps.
 //!
-//! A plan collected with streaming must give exactly what it gives without
+//! A plan collected with streaming must give what it gives without
 //! (`OptimizeOptions::streaming(false)`, the eager call of each step over
 //! the whole result of the one before): the same frame bit for bit, or the
 //! same error by `Debug`, with any morsel size, on pools of 1, 3 and 22
-//! threads (one run on the calling thread without `rayon`). Most tests cut
-//! their inputs into morsels of a few rows, so that small frames go through
-//! many morsels; one runs the real sizes over 150,000 rows. Only chains
-//! with a filter stream, so most chains here have one.
+//! threads (one run on the calling thread without `rayon`). A plan with a
+//! group-by may differ in the last digits of its floats (a streamed
+//! group-by sums each morsel, then the morsels' sums), so its floats are
+//! compared with a tolerance, but it must still give the same frame bit
+//! for bit on every pool. Most tests cut their inputs into morsels of a
+//! few rows, so that small frames go through many morsels; some run the
+//! real sizes over 150,000 rows. Only chains with a filter, or that end
+//! in a group-by, stream, so most chains here have one.
 
 use super::{fixture, inputs, on_small_stack};
 use crate::io::test_util::TempFile;
 use crate::lazy::execute::collect_in;
+use crate::lazy::plan::LogicalPlan;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
-use crate::test_util::assert_bit_identical;
-use crate::{AggExpr, DataFrame, Expr, RusticFramesError, Series, col, lit, read_parquet};
+use crate::test_util::{assert_bit_identical, assert_close};
+use crate::{
+    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError, Series, col, lit,
+    read_parquet,
+};
 use parquet::file::properties::WriterProperties;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -59,17 +67,25 @@ pub(super) fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
     vec![f()]
 }
 
-/// Asserts that `got` is `want`: the same frame bit for bit, or the same
-/// error by `Debug`.
+/// Asserts that `got` is `want`: the same frame bit for bit (with floats
+/// as close as `assert_close` wants when `close`), or the same error by
+/// `Debug`.
 #[track_caller]
 fn assert_same_outcome(
     got: &Result<DataFrame, RusticFramesError>,
     want: &Result<DataFrame, RusticFramesError>,
     what: &str,
+    close: bool,
 ) {
     match (got, want) {
         (Ok(got), Ok(want)) => {
-            let same = catch_unwind(AssertUnwindSafe(|| assert_bit_identical(got, want)));
+            let same = catch_unwind(AssertUnwindSafe(|| {
+                if close {
+                    assert_close(got, want)
+                } else {
+                    assert_bit_identical(got, want)
+                }
+            }));
             assert!(same.is_ok(), "{what}: the frames differ (see above)");
         }
         (Err(got), Err(want)) => assert_eq!(format!("{got:?}"), format!("{want:?}"), "{what}"),
@@ -86,19 +102,25 @@ pub(super) fn assert_streams_like_whole_steps(
     sizes: &[Morsels],
 ) -> Result<DataFrame, RusticFramesError> {
     let whole = lf.collect_with(options.streaming(false));
+    let close = aggregates(&lf.plan);
     for &morsels in sizes {
-        for (pool, got) in on_each_pool(|| collect_in(&lf.plan, options, morsels))
-            .iter()
-            .enumerate()
-        {
+        let runs = on_each_pool(|| collect_in(&lf.plan, options, morsels));
+        for (pool, got) in runs.iter().enumerate() {
             let what = format!(
                 "{morsels:?} on pool {pool}, {options:?}\nplan:\n{}",
                 lf.explain()
             );
-            assert_same_outcome(got, &whole, &what);
+            assert_same_outcome(got, &whole, &what, close);
+            assert_same_outcome(got, &runs[0], &format!("{what}\nagainst pool 0"), false);
         }
     }
     whole
+}
+
+/// Whether `plan` has a group-by.
+fn aggregates(plan: &LogicalPlan) -> bool {
+    matches!(plan, LogicalPlan::Aggregate { .. })
+        || plan.inputs().into_iter().any(|i| aggregates(i))
 }
 
 /// [`assert_streams_like_whole_steps`] in [`TINY`] morsels, with every
@@ -107,7 +129,7 @@ pub(super) fn assert_streams_like_whole_steps(
 fn compare(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
     for options in [OptimizeOptions::default(), OptimizeOptions::none()] {
         let whole = assert_streams_like_whole_steps(lf, options, &TINY);
-        assert_same_outcome(&whole, &eager, "whole steps against eager");
+        assert_same_outcome(&whole, &eager, "whole steps against eager", false);
     }
 }
 
@@ -713,8 +735,8 @@ fn test_default_morsels_stream_large_inputs() {
             "not streamed:\n{}",
             lf.explain()
         );
-        assert_same_outcome(&whole, &eager(&df), "whole steps against eager");
-        assert_same_outcome(&lf.collect(), &whole, "collect against whole steps");
+        assert_same_outcome(&whole, &eager(&df), "whole steps against eager", false);
+        assert_same_outcome(&lf.collect(), &whole, "collect against whole steps", false);
     }
 }
 
@@ -763,6 +785,265 @@ fn test_streamed_results_hold_about_what_they_use() {
                 "{}: {capacity} bytes held for {len}",
                 s.name()
             );
+        }
+    }
+}
+
+// ---- group-bys ----
+
+// Every aggregate over the fixture's columns: exact ones, float sums and
+// means with NaN skipped and not, extremes of floats (with -0.0, NaN) and
+// dates.
+fn every_agg() -> Vec<AggExpr> {
+    let keep_nan = AggOptions::new().skipna(false);
+    vec![
+        AggExpr::count(),
+        AggExpr::sum("i32"),
+        AggExpr::sum("i64"),
+        AggExpr::sum("u8"),
+        AggExpr::sum("f32"),
+        AggExpr::sum("f64"),
+        AggExpr::sum_with("f64", keep_nan).alias("f64_nan_sum"),
+        AggExpr::mean("i32"),
+        AggExpr::mean("f32"),
+        AggExpr::mean_with("f64", keep_nan),
+        AggExpr::min("f64"),
+        AggExpr::max("f32"),
+        AggExpr::min("d").alias("first_day"),
+        AggExpr::max("i64"),
+    ]
+}
+
+// Each kind of key alone and in pairs, with each option.
+fn group_bys() -> Vec<(Vec<&'static str>, GroupByOptions)> {
+    let keys: [&[&str]; 7] = [
+        &["s"],
+        &["i32"],
+        &["f64"],
+        &["d"],
+        &["u8"],
+        &["b", "s"],
+        &["f32", "i64"],
+    ];
+    let mut out = Vec::new();
+    for k in keys {
+        for (dropna, nan_is_null) in [(false, true), (true, true), (false, false), (true, false)] {
+            let options = GroupByOptions::new()
+                .dropna(dropna)
+                .nan_is_null(nan_is_null);
+            out.push((k.to_vec(), options));
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "M4: streaming aggregation not implemented yet"]
+fn test_group_bys_stream_like_eager() {
+    // Over the frame itself: a group-by streams without a filter.
+    for (keys, options) in group_bys() {
+        check_inputs(
+            |df| df.lazy().group_by_with(&keys, options).agg(&every_agg()),
+            |df| df.group_by_with(&keys, options)?.agg(&every_agg()),
+        );
+    }
+}
+
+#[test]
+#[ignore = "M4: streaming aggregation not implemented yet"]
+fn test_group_bys_after_chains_stream_like_eager() {
+    // Computed floats that are not sums of powers of two, so their sums
+    // round differently in another order.
+    let exprs = || {
+        [
+            (col("f64") * lit(0.1)).alias("x"),
+            (col("i32") * lit(3)).alias("y"),
+        ]
+    };
+    let aggs = || {
+        [
+            AggExpr::sum("x"),
+            AggExpr::mean("x"),
+            AggExpr::sum("y"),
+            AggExpr::max("x"),
+            AggExpr::count(),
+        ]
+    };
+    let keep = || col("i64").is_not_null();
+    check_inputs(
+        |df| {
+            df.lazy()
+                .filter(keep())
+                .with_columns(exprs())
+                .group_by_columns(&["s", "b"])
+                .agg(&aggs())
+        },
+        |df| {
+            df.filter(keep())?
+                .with_columns(exprs())?
+                .group_by_columns(&["s", "b"])?
+                .agg(&aggs())
+        },
+    );
+    // Without a filter, and under another step.
+    check_inputs(
+        |df| {
+            df.lazy()
+                .select(exprs())
+                .group_by("y")
+                .agg(&aggs()[..2])
+                .sort_by_desc("x_sum")
+        },
+        |df| {
+            df.select(exprs())?
+                .group_by("y")?
+                .agg(&aggs()[..2])?
+                .sort_by_desc("x_sum")
+        },
+    );
+}
+
+// `v` (Int64 or UInt64, as `unsigned` says) over one group `k`.
+fn sums(values: &[i128], unsigned: bool) -> DataFrame {
+    let v = if unsigned {
+        Series::from("v", values.iter().map(|&v| v as u64).collect::<Vec<_>>())
+    } else {
+        Series::from("v", values.iter().map(|&v| v as i64).collect::<Vec<_>>())
+    };
+    let k = Series::from("k", vec!["a"; values.len()]);
+    DataFrame::new(vec![k, v]).unwrap()
+}
+
+#[test]
+#[ignore = "M4: streaming aggregation not implemented yet"]
+fn test_streamed_group_by_errors_are_the_eager_ones() {
+    let max = i64::MAX as i128;
+    let umax = u64::MAX as i128;
+    for df in [
+        // Some morsels' sums do not fit, the group's does.
+        sums(&[max, max, -max, -max, 0], false),
+        // The group's sum does not fit, no morsel's does with one row.
+        sums(&[max, 1, 0, 0, 0], false),
+        sums(&[umax, 0, 1, 0], true),
+        sums(&[umax, umax, 0, 0], true),
+    ] {
+        let lf = df.lazy().group_by("k").sum("v");
+        check(&lf, df.group_by("k").and_then(|g| g.sum("v")));
+        // And the mean of the same values, which does not overflow.
+        let lf = df.lazy().group_by("k").mean("v");
+        check(&lf, df.group_by("k").and_then(|g| g.mean("v")));
+    }
+    let lf = sums(&[max, 1, 0, 0, 0], false)
+        .lazy()
+        .group_by("k")
+        .sum("v");
+    let err = lf.collect().unwrap_err();
+    assert!(
+        matches!(&err, RusticFramesError::ArithmeticOverflow(m) if m.contains("'v'")),
+        "{err:?}"
+    );
+    // A step before the group-by fails first.
+    let df = overflowing();
+    let up = || [(col("a") + lit(1)).alias("up")];
+    check(
+        &df.lazy().with_columns(up()).group_by("c").sum("up"),
+        df.with_columns(up())
+            .and_then(|f| f.group_by("c")?.sum("up")),
+    );
+}
+
+#[test]
+#[ignore = "M4: streaming aggregation not implemented yet"]
+fn test_group_bys_over_parquet_scans_stream_like_eager() {
+    let written = forty_rows();
+    for (group_rows, offset_index) in [(7, true), (40, false), (13, false)] {
+        let file = parquet_file(&written, group_rows, offset_index);
+        let path = file.path.to_str().unwrap();
+        let eager = read_parquet(path).unwrap();
+        let scan = || scan_parquet(path).unwrap();
+        for (keys, options) in group_bys().into_iter().step_by(3) {
+            check(
+                &scan().group_by_with(&keys, options).agg(&every_agg()),
+                eager
+                    .group_by_with(&keys, options)
+                    .and_then(|g| g.agg(&every_agg())),
+            );
+        }
+        let keep = || col("i32").gt(lit(0));
+        check(
+            &scan().filter(keep()).group_by("s").mean("f64"),
+            eager
+                .filter(keep())
+                .and_then(|f| f.group_by("s")?.mean("f64")),
+        );
+    }
+}
+
+#[test]
+#[ignore = "M4: streaming aggregation not implemented yet"]
+fn test_default_morsels_stream_large_group_bys() {
+    // 150,000 rows in three morsels of 65,536 rows at most, in memory or
+    // read in row groups of 40,000: few groups (strings), many (a dense
+    // integer key) and one per row; the float sums are not exact.
+    let n = 150_000;
+    let df = DataFrame::new(vec![
+        Series::from("id", (0..n as i64).collect::<Vec<_>>()),
+        Series::from("k", (0..n as i64).map(|i| i % 1_000).collect::<Vec<_>>()),
+        Series::from(
+            "v",
+            (0..n)
+                .map(|i| (i % 9 != 0).then_some(i as f64 / 7.0))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from(
+            "s",
+            (0..n).map(|i| format!("k{}", i % 13)).collect::<Vec<_>>(),
+        ),
+    ])
+    .unwrap();
+    let aggs = || {
+        [
+            AggExpr::sum("v"),
+            AggExpr::mean("v"),
+            AggExpr::min("id"),
+            AggExpr::sum("id"),
+            AggExpr::count(),
+        ]
+    };
+    let file = parquet_file(&df, 40_000, false);
+    let sources = [
+        df.lazy(),
+        scan_parquet(file.path.to_str().unwrap()).unwrap(),
+    ];
+    for source in sources {
+        for keys in [&["s"][..], &["k"], &["id"], &["k", "s"]] {
+            let keep = || (col("id") % lit(3)).neq(lit(0));
+            let plans = [
+                (
+                    source.group_by_columns(keys).agg(&aggs()),
+                    df.group_by_columns(keys).and_then(|g| g.agg(&aggs())),
+                ),
+                (
+                    source.filter(keep()).group_by_columns(keys).agg(&aggs()),
+                    df.filter(keep())
+                        .and_then(|f| f.group_by_columns(keys)?.agg(&aggs())),
+                ),
+            ];
+            for (lf, eager) in plans {
+                let before = morsels_run();
+                let whole = assert_streams_like_whole_steps(
+                    &lf,
+                    OptimizeOptions::default(),
+                    &[Morsels::DEFAULT],
+                );
+                assert!(
+                    morsels_run() >= before + 3,
+                    "not streamed:\n{}",
+                    lf.explain()
+                );
+                assert_same_outcome(&whole, &eager, "whole steps against eager", false);
+                assert_same_outcome(&lf.collect(), &whole, "collect against whole steps", true);
+            }
         }
     }
 }
