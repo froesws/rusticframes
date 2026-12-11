@@ -1203,19 +1203,19 @@ impl SelectItem for Expr {
 
 impl SelectItem for &str {
     fn into_expr(self) -> Expr {
-        todo!("column names in select")
+        col(self)
     }
 }
 
 impl SelectItem for String {
     fn into_expr(self) -> Expr {
-        todo!("column names in select")
+        col(&self)
     }
 }
 
 impl SelectItem for &String {
     fn into_expr(self) -> Expr {
-        todo!("column names in select")
+        col(self)
     }
 }
 

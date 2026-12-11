@@ -58,7 +58,8 @@ impl DataFrame {
     }
 
     /// Builds a new frame holding exactly the evaluated expressions, in
-    /// order, each named after its result.
+    /// order, each named after its result. An item may also be a column name
+    /// (see [`SelectItem`]).
     ///
     /// Duplicate output names are a `DuplicateColumnName` error; a bare
     /// literal is repeated to the frame's row count. An empty list gives
@@ -82,6 +83,10 @@ impl DataFrame {
     ///     .unwrap();
     /// assert_eq!(out.column_names(), vec!["revenue", "tag"]);
     /// assert_eq!(out.row(1).unwrap(), vec!["150", "x"]);
+    ///
+    /// // Names alone select those columns, in the order given.
+    /// let out = df.select(["disc", "price"]).unwrap();
+    /// assert_eq!(out.column_names(), vec!["disc", "price"]);
     /// ```
     pub fn select<I>(&self, exprs: I) -> Result<DataFrame, RusticFramesError>
     where
@@ -287,7 +292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "select: column names not implemented yet"]
     fn select_takes_column_names() {
         let out = sample().select(["s", "a"]).unwrap();
         assert_eq!(out, sample().select([col("s"), col("a")]).unwrap());
@@ -299,7 +303,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "select: column names not implemented yet"]
     fn select_by_name_errors_like_col() {
         let err = sample().select(["nope"]).unwrap_err();
         assert!(

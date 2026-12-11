@@ -221,7 +221,6 @@ fn test_explain() {
 }
 
 #[test]
-#[ignore = "select: column names not implemented yet"]
 fn test_select_by_name_matches_col() {
     let lf = fixture().lazy();
     let names: Vec<String> = fixture()
