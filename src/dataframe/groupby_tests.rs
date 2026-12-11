@@ -114,7 +114,7 @@ fn test_nan_values_are_skipped_in_sum_and_mean() {
     .unwrap();
     let g = df.group_by("k").unwrap();
     let sums = g.sum("v").unwrap();
-    let sums = sums.select("v_sum").unwrap();
+    let sums = sums.column("v_sum").unwrap();
     let sums: Vec<u64> = sums
         .downcast::<Float64Array>()
         .unwrap()
@@ -216,7 +216,7 @@ fn test_group_sum_mean_skipna_match_nan_as_null_bitwise() {
         DataFrame::new(vec![Series::from("k", keys.clone()), Series::from("v", v)]).unwrap()
     };
     let bits = |df: DataFrame, col: &str| -> Vec<u64> {
-        df.select(col)
+        df.column(col)
             .unwrap()
             .downcast::<Float64Array>()
             .unwrap()
@@ -420,12 +420,12 @@ fn test_two_int_keys() {
     );
     // The key columns keep their own dtypes.
     assert_eq!(
-        sum.select("a").unwrap().dtype(),
-        df.select("a").unwrap().dtype()
+        sum.column("a").unwrap().dtype(),
+        df.column("a").unwrap().dtype()
     );
     assert_eq!(
-        sum.select("b").unwrap().dtype(),
-        df.select("b").unwrap().dtype()
+        sum.column("b").unwrap().dtype(),
+        df.column("b").unwrap().dtype()
     );
 }
 
@@ -580,11 +580,11 @@ fn test_single_key_na_group_for_every_key_dtype() {
         assert_eq!(counts.row(0).unwrap()[1], "1", "{dtype}");
         assert_eq!(counts.row(1).unwrap()[1], "1", "{dtype}");
         assert_eq!(
-            counts.select("k").unwrap().dtype(),
-            df.select("k").unwrap().dtype()
+            counts.column("k").unwrap().dtype(),
+            df.column("k").unwrap().dtype()
         );
         assert_eq!(
-            counts.select("k").unwrap().data().null_count(),
+            counts.column("k").unwrap().data().null_count(),
             1,
             "{dtype}"
         );
@@ -601,7 +601,7 @@ fn test_single_key_na_group_for_every_key_dtype() {
             .count()
             .unwrap();
         assert_eq!(kept.shape(), (2, 2), "{dtype}");
-        assert_eq!(kept.select("k").unwrap().data().null_count(), 0, "{dtype}");
+        assert_eq!(kept.column("k").unwrap().data().null_count(), 0, "{dtype}");
     }
 }
 
@@ -1037,16 +1037,16 @@ macro_rules! int_groupby_sum_mean_tests {
             let wide_type = if <$ty>::MIN == 0 { DataType::UInt64 } else { DataType::Int64 };
             // The value of the exact sum column per key.
             let sums_by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, $wide> {
-                assert_eq!(df.select(col).unwrap().dtype(), &wide_type);
-                let vals = df.select(col).unwrap().downcast::<$arr>().unwrap();
+                assert_eq!(df.column(col).unwrap().dtype(), &wide_type);
+                let vals = df.column(col).unwrap().downcast::<$arr>().unwrap();
                 (0..df.shape().0)
                     .map(|i| (df.row(i).unwrap()[0].clone(), vals.value(i)))
                     .collect()
             };
             // The value of a Float64 mean column per key.
             let means_by_key = |df: &DataFrame, col: &str| -> BTreeMap<String, f64> {
-                assert_eq!(df.select(col).unwrap().dtype(), &DataType::Float64);
-                let vals = df.select(col).unwrap().downcast::<Float64Array>().unwrap();
+                assert_eq!(df.column(col).unwrap().dtype(), &DataType::Float64);
+                let vals = df.column(col).unwrap().downcast::<Float64Array>().unwrap();
                 (0..df.shape().0)
                     .map(|i| (df.row(i).unwrap()[0].clone(), vals.value(i)))
                     .collect()
@@ -1130,7 +1130,7 @@ fn test_groupby_int_sum_is_exact_above_2_pow_53() {
     ])
     .unwrap();
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
-    let vals = sums.select("v_sum").unwrap();
+    let vals = sums.column("v_sum").unwrap();
     let vals = vals.downcast::<Int64Array>().unwrap();
     assert_eq!((vals.value(0), vals.value(1)), ((1 << 53) + 1, 1));
 }
@@ -1145,7 +1145,7 @@ fn test_groupby_int_sum_depends_on_the_total_not_the_row_order() {
     ])
     .unwrap();
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
-    let vals = sums.select("v_sum").unwrap();
+    let vals = sums.column("v_sum").unwrap();
     assert_eq!(
         vals.downcast::<Int64Array>().unwrap().value(0),
         i64::MAX - 10
@@ -1162,7 +1162,7 @@ fn test_groupby_int_sum_depends_on_the_total_not_the_row_order() {
     ])
     .unwrap();
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
-    let vals = sums.select("v_sum").unwrap();
+    let vals = sums.column("v_sum").unwrap();
     assert_eq!(vals.downcast::<UInt64Array>().unwrap().value(0), u64::MAX);
 }
 
@@ -1194,7 +1194,7 @@ fn test_groupby_float_sums_keep_their_float_type() {
     ])
     .unwrap();
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
-    let vals = sums.select("v_sum").unwrap();
+    let vals = sums.column("v_sum").unwrap();
     let vals = vals.downcast::<Float32Array>().unwrap();
     assert_eq!(
         (vals.value(0), vals.value(1), vals.value(2)),
@@ -1207,7 +1207,7 @@ fn test_groupby_float_sums_keep_their_float_type() {
     ])
     .unwrap();
     let sums = df.group_by("k").unwrap().sum("v").unwrap();
-    let vals = sums.select("v_sum").unwrap();
+    let vals = sums.column("v_sum").unwrap();
     let vals = vals.downcast::<Float64Array>().unwrap();
     // NaN is skipped, as in pandas.
     assert_eq!(vals.value(0), 1.5);
@@ -1221,7 +1221,7 @@ fn test_groupby_float_sums_keep_their_float_type() {
     .unwrap();
     let means = df.group_by("k").unwrap().mean("v").unwrap();
     assert_eq!(
-        means.select("v_mean").unwrap().dtype(),
+        means.column("v_mean").unwrap().dtype(),
         &arrow::datatypes::DataType::Float64
     );
 }

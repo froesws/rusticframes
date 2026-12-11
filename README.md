@@ -187,7 +187,7 @@ assert_eq!(df.column_names(), vec!["name", "age"]);
 
 ```rust
 // Get a column by name
-let age_col = df.select("age").unwrap();
+let age_col = df.column("age").unwrap();
 assert_eq!(age_col.name(), "age");
 
 // Iterate columns
@@ -223,7 +223,7 @@ let slim = extended.remove_column("bonus").unwrap();
 ```rust
 use rusticframes::Numeric;
 
-let ages = df.select("age").unwrap();
+let ages = df.column("age").unwrap();
 let mask = ages.greater_than(Numeric::int32(20)).unwrap();
 let adults = df.filter_by_mask(&mask).unwrap();
 // Only rows where age > 20
@@ -627,7 +627,7 @@ fn main() {
     let df = read_csv("employees.csv").unwrap();
 
     // Filter: age >= 50
-    let ages = df.select("age").unwrap();
+    let ages = df.column("age").unwrap();
     let mask = ages.greater_than(Numeric::int32(49)).unwrap();
     let seniors = df.filter_by_mask(&mask).unwrap();
 
@@ -648,7 +648,7 @@ fn main() {
 All fallible operations return `Result<_, RusticFramesError>`:
 
 ```rust
-match df.select("missing_column") {
+match df.column("missing_column") {
     Ok(col) => println!("Found: {}", col.name()),
     Err(RusticFramesError::ColumnNotFound(name)) => eprintln!("Missing: {name}"),
     Err(e) => eprintln!("Error: {e}"),

@@ -629,7 +629,7 @@ impl DataFrame {
         }
         let cols = by
             .iter()
-            .map(|(name, _)| self.select(name))
+            .map(|(name, _)| self.column(name))
             .collect::<Result<_, _>>()?;
         let n = self.shape().0;
         u32::try_from(n).map_err(|_| RusticFramesError::IndexOutOfBounds(n))?;

@@ -166,7 +166,7 @@ mod tests {
     fn test_combined_mask_filters_like_chained_filters() {
         let x = Series::from("x", vec![Some(1i32), Some(5), Some(8), None, Some(12)]);
         let df = DataFrame::new(vec![x]).unwrap();
-        let x = df.select("x").unwrap();
+        let x = df.column("x").unwrap();
 
         let gt = x.greater_than(crate::Numeric::int32(2)).unwrap();
         let lt = x.less_than(crate::Numeric::int32(10)).unwrap();
@@ -177,21 +177,21 @@ mod tests {
             .filter_by_mask(
                 &df.filter_by_mask(&gt)
                     .unwrap()
-                    .select("x")
+                    .column("x")
                     .unwrap()
                     .less_than(crate::Numeric::int32(10))
                     .unwrap(),
             )
             .unwrap();
-        assert_eq!(values(combined.select("x").unwrap()), ["5", "8"]);
+        assert_eq!(values(combined.column("x").unwrap()), ["5", "8"]);
         assert_eq!(
-            values(combined.select("x").unwrap()),
-            values(chained.select("x").unwrap())
+            values(combined.column("x").unwrap()),
+            values(chained.column("x").unwrap())
         );
 
         let outside = df
             .filter_by_mask(&gt.and(&lt).unwrap().not().unwrap())
             .unwrap();
-        assert_eq!(values(outside.select("x").unwrap()), ["1", "12"]);
+        assert_eq!(values(outside.column("x").unwrap()), ["1", "12"]);
     }
 }

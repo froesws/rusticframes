@@ -117,7 +117,7 @@ mod tests {
     }
 
     fn values(df: &DataFrame, name: &str) -> Vec<String> {
-        crate::test_util::values(df.select(name).unwrap())
+        crate::test_util::values(df.column(name).unwrap())
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
             .unwrap();
         assert_eq!(out.column_names(), vec!["a", "b", "s", "a2"]);
         assert_eq!(values(&out, "a2"), vec!["2", "4", "6"]);
-        assert_eq!(out.select("a").unwrap(), sample().select("a").unwrap());
+        assert_eq!(out.column("a").unwrap(), sample().column("a").unwrap());
     }
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(out.column_names(), vec!["s", "a10", "a"]);
         assert_eq!(out.shape(), (3, 3));
         assert_eq!(values(&out, "a10"), vec!["10", "20", "30"]);
-        assert_eq!(out.select("s").unwrap(), sample().select("s").unwrap());
+        assert_eq!(out.column("s").unwrap(), sample().column("s").unwrap());
     }
 
     #[test]

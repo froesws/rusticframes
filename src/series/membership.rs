@@ -188,12 +188,12 @@ mod tests {
         ])
         .unwrap();
         let mask = df
-            .select("mode")
+            .column("mode")
             .unwrap()
             .is_in(&Series::from("v", vec!["MAIL", "SHIP"]))
             .unwrap();
         let kept = df.filter_by_mask(&mask).unwrap();
-        assert_eq!(values(kept.select("qty").unwrap()), ["1", "3", "5"]);
+        assert_eq!(values(kept.column("qty").unwrap()), ["1", "3", "5"]);
     }
 
     // A mask computed row by row from `wanted`, for long and sliced inputs.

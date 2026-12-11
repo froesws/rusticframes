@@ -169,7 +169,7 @@ impl DownUp for Predicates {
                 // their names and dtypes in the output.
                 let mut usable: HashSet<&Arc<str>> = HashSet::with_capacity(keys.len());
                 for key in keys {
-                    if !frame.select(key)?.dtype().is_floating() {
+                    if !frame.column(key)?.dtype().is_floating() {
                         usable.insert(key);
                     }
                 }

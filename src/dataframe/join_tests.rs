@@ -130,7 +130,7 @@ fn test_mixed_int_widths_compare_by_value() {
     assert_eq!(outer.shape(), (4, 4));
     assert_eq!(rows(&outer)[3], ["5", "50", "null", "3"]);
     assert_eq!(
-        outer.select("a").unwrap().dtype(),
+        outer.column("a").unwrap().dtype(),
         &arrow::datatypes::DataType::Int64
     );
 }
@@ -440,7 +440,7 @@ fn test_join_outer_rejects_repeated_keys() {
 
 // The formatted values of one column.
 fn column(df: &DataFrame, name: &str) -> Vec<String> {
-    let col = df.select(name).unwrap();
+    let col = df.column(name).unwrap();
     (0..col.len()).map(|i| col.value_to_string(i)).collect()
 }
 
@@ -707,7 +707,7 @@ fn test_join_options_in_every_combination_on_float_keys() {
 
 // A frame with the column `from` copied under the name `to` (after it).
 fn copy_as(df: &DataFrame, from: &str, to: &str) -> DataFrame {
-    let col = df.select(from).unwrap();
+    let col = df.column(from).unwrap();
     let mut cols: Vec<Series> = df.columns().to_vec();
     cols.insert(1, col.derived(to, col.data().clone()));
     DataFrame::new(cols).unwrap()
@@ -941,7 +941,7 @@ fn ref_pairs(
 
 fn row_ids(df: &DataFrame, name: &str) -> Vec<Option<i64>> {
     let arr = df
-        .select(name)
+        .column(name)
         .unwrap()
         .as_primitive::<arrow::array::Int64Array>()
         .unwrap();
@@ -1187,14 +1187,14 @@ fn test_long_joins_gather_every_column_like_rows_picked_by_index() {
         );
         let all: Vec<usize> = (0..pairs.len()).collect();
         let formatted = |df: &DataFrame, name: &str| {
-            let col = df.select(name).unwrap();
+            let col = df.column(name).unwrap();
             col.format_values(&(0..col.len()).collect::<Vec<_>>())
         };
         let right_keys = formatted(&right, "k");
         for (name, from_left, source) in layout {
             let src = if from_left { &left } else { &right };
-            let got = out.select(name).unwrap();
-            let want_dtype = src.select(source).unwrap().dtype();
+            let got = out.column(name).unwrap();
+            let want_dtype = src.column(source).unwrap().dtype();
             assert_eq!(got.dtype(), want_dtype, "{how:?} {name}");
             let src = formatted(src, source);
             let want: Vec<&str> = pairs

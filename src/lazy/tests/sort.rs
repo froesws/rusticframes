@@ -74,7 +74,7 @@ fn test_sort_is_stable_like_eager() {
     }
     let out = df.lazy().sort_by_asc("k").collect().unwrap();
     let rows: Vec<String> = (0..6)
-        .map(|i| out.select("row").unwrap().value_at(i).unwrap())
+        .map(|i| out.column("row").unwrap().value_at(i).unwrap())
         .collect();
     assert_eq!(rows, ["1", "3", "5", "0", "2", "4"]);
 }

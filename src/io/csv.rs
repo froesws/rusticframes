@@ -103,15 +103,15 @@ mod tests {
         assert_eq!(back.row(2).unwrap(), vec!["3", "3.5", "c", "true"]);
         // Arrow infers integers as Int64 and floats as Float64.
         assert_eq!(
-            back.select("int").unwrap().dtype(),
+            back.column("int").unwrap().dtype(),
             &arrow::datatypes::DataType::Int64
         );
         assert_eq!(
-            back.select("float").unwrap().dtype(),
+            back.column("float").unwrap().dtype(),
             &arrow::datatypes::DataType::Float64
         );
         assert_eq!(
-            back.select("flag").unwrap().dtype(),
+            back.column("flag").unwrap().dtype(),
             &arrow::datatypes::DataType::Boolean
         );
     }

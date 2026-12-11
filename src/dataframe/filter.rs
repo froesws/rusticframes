@@ -91,9 +91,9 @@ mod tests {
     fn filter_simple_comparison() {
         let out = sample().filter(col("a").gt(lit(2))).unwrap();
         assert_eq!(out.column_names(), vec!["a", "b"]);
-        assert_eq!(out.select("a").unwrap(), &Series::from("a", vec![3i32, 4]));
+        assert_eq!(out.column("a").unwrap(), &Series::from("a", vec![3i32, 4]));
         assert_eq!(
-            out.select("b").unwrap(),
+            out.column("b").unwrap(),
             &Series::from("b", vec![30.0, 40.0])
         );
     }
@@ -104,11 +104,11 @@ mod tests {
         let and = df
             .filter(col("a").gt(lit(1)) & col("b").lt(lit(40.0)))
             .unwrap();
-        assert_eq!(and.select("a").unwrap(), &Series::from("a", vec![2i32, 3]));
+        assert_eq!(and.column("a").unwrap(), &Series::from("a", vec![2i32, 3]));
         let or = df
             .filter(col("a").eq(lit(1)) | col("b").gt_eq(lit(40.0)))
             .unwrap();
-        assert_eq!(or.select("a").unwrap(), &Series::from("a", vec![1i32, 4]));
+        assert_eq!(or.column("a").unwrap(), &Series::from("a", vec![1i32, 4]));
     }
 
     #[test]
@@ -121,14 +121,14 @@ mod tests {
         // null > 0 is null, which is dropped; so is its negation.
         let out = df.filter(col("x").gt(lit(0))).unwrap();
         assert_eq!(
-            out.select("id").unwrap(),
+            out.column("id").unwrap(),
             &Series::from("id", vec![0i32, 2])
         );
         let neg = df.filter(!col("x").gt(lit(0))).unwrap();
         assert_eq!(neg.shape().0, 0);
         let nulls = df.filter(col("x").is_null()).unwrap();
         assert_eq!(
-            nulls.select("id").unwrap(),
+            nulls.column("id").unwrap(),
             &Series::from("id", vec![1i32, 3])
         );
     }
@@ -142,11 +142,11 @@ mod tests {
         .unwrap();
         // NaN > 1.0 is false: the NaN row is dropped.
         let gt = df.filter(col("x").gt(lit(1.0))).unwrap();
-        assert_eq!(gt.select("id").unwrap(), &Series::from("id", vec![2i32]));
+        assert_eq!(gt.column("id").unwrap(), &Series::from("id", vec![2i32]));
         // NaN != 1.0 is true: the NaN row is kept.
         let neq = df.filter(col("x").neq(lit(1.0))).unwrap();
         assert_eq!(
-            neq.select("id").unwrap(),
+            neq.column("id").unwrap(),
             &Series::from("id", vec![0i32, 1, 2])
         );
     }
@@ -188,12 +188,12 @@ mod tests {
         assert_eq!(out.shape(), (0, 2));
         assert_eq!(out.column_names(), vec!["a", "s"]);
         assert_eq!(
-            out.select("a").unwrap().dtype(),
-            df.select("a").unwrap().dtype()
+            out.column("a").unwrap().dtype(),
+            df.column("a").unwrap().dtype()
         );
         assert_eq!(
-            out.select("s").unwrap().dtype(),
-            df.select("s").unwrap().dtype()
+            out.column("s").unwrap().dtype(),
+            df.column("s").unwrap().dtype()
         );
     }
 
@@ -211,8 +211,8 @@ mod tests {
         assert_eq!(out.column_names(), vec!["k", "s", "d", "f", "flag"]);
         for name in out.column_names() {
             assert_eq!(
-                out.select(name).unwrap().dtype(),
-                df.select(name).unwrap().dtype(),
+                out.column(name).unwrap().dtype(),
+                df.column(name).unwrap().dtype(),
                 "{name}"
             );
         }
@@ -221,8 +221,8 @@ mod tests {
             vec![rows(&df)[0].clone(), rows(&df)[2].clone(),]
         );
         assert_eq!(
-            out.select("d").unwrap().is_date(),
-            df.select("d").unwrap().is_date()
+            out.column("d").unwrap().is_date(),
+            df.column("d").unwrap().is_date()
         );
     }
 
@@ -295,7 +295,7 @@ mod tests {
                     .collect();
                 assert_eq!(rows(&out), want);
                 for name in df.column_names() {
-                    let (a, b) = (out.select(name).unwrap(), df.select(name).unwrap());
+                    let (a, b) = (out.column(name).unwrap(), df.column(name).unwrap());
                     assert_eq!(a.dtype(), b.dtype(), "{name}");
                     assert_eq!(a.is_date(), b.is_date(), "{name}");
                 }
@@ -318,6 +318,6 @@ mod tests {
         let want: Vec<Vec<String>> = indices.iter().map(|&i| all_rows[i].clone()).collect();
         assert_eq!(rows(&out), want);
         assert_eq!(out.column_names(), df.column_names());
-        assert!(out.select("d").unwrap().is_date());
+        assert!(out.column("d").unwrap().is_date());
     }
 }

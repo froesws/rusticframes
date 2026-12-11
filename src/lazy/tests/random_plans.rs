@@ -386,7 +386,7 @@ fn columns(df: &DataFrame, pred: impl Fn(&DataType) -> bool) -> Vec<String> {
 }
 
 fn dtype_of(df: &DataFrame, name: &str) -> DataType {
-    df.select(name).unwrap().dtype().clone()
+    df.column(name).unwrap().dtype().clone()
 }
 
 // A number literal for an operand of `dtype`: a float for floats, not

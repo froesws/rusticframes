@@ -1072,8 +1072,8 @@ fn test_groupby_minmax_all_null_returns_null() {
     let min_r = grouped.min("v").unwrap();
     let max_r = grouped.max("v").unwrap();
     // Single group with all nulls: the result is null and keeps Int32.
-    let min_col = min_r.select("v_min").unwrap();
-    let max_col = max_r.select("v_max").unwrap();
+    let min_col = min_r.column("v_min").unwrap();
+    let max_col = max_r.column("v_max").unwrap();
     assert_eq!(min_col.dtype(), &arrow::datatypes::DataType::Int32);
     assert_eq!(min_col.value_at(0).unwrap(), "null");
     assert_eq!(max_col.value_at(0).unwrap(), "null");

@@ -196,7 +196,7 @@ impl DataFrame {
         self.columns.iter().any(|s| s.name() == name)
     }
 
-    /// Selects a column by name. Returns [`RusticFramesError::ColumnNotFound`] if missing.
+    /// The column named `name`. Returns [`RusticFramesError::ColumnNotFound`] if missing.
     ///
     /// # Examples
     ///
@@ -205,10 +205,10 @@ impl DataFrame {
     ///
     /// let a = Series::from("a", vec![1i32, 2, 3]);
     /// let df = DataFrame::new(vec![a]).unwrap();
-    /// let col = df.select("a").unwrap();
+    /// let col = df.column("a").unwrap();
     /// assert_eq!(col.len(), 3);
     /// ```
-    pub fn select(&self, name: &str) -> Result<&Series, RusticFramesError> {
+    pub fn column(&self, name: &str) -> Result<&Series, RusticFramesError> {
         self.columns
             .iter()
             .find(|s| s.name() == name)

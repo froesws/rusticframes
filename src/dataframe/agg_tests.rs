@@ -235,8 +235,8 @@ fn test_alias_names_the_column() {
         .unwrap();
     assert_eq!(out.column_names(), ["k", "total", "n", "f64_mean"]);
     let sum = g.sum("f64").unwrap();
-    let total = out.select("total").unwrap();
-    let want = sum.select("f64_sum").unwrap();
+    let total = out.column("total").unwrap();
+    let want = sum.column("f64_sum").unwrap();
     assert_eq!(total.data(), want.data());
     // An alias is used as given, even when the default name would clash.
     let out = g.agg(&[AggExpr::sum("i32").alias("k_total")]).unwrap();

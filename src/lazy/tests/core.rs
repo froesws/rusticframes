@@ -46,7 +46,7 @@ fn test_a_source_collects_to_itself() {
     }
     // The date format survives.
     let out = fixture().lazy().collect().unwrap();
-    assert_eq!(out.select("d").unwrap().value_at(0).unwrap(), "23/08/1994");
+    assert_eq!(out.column("d").unwrap().value_at(0).unwrap(), "23/08/1994");
     // A frame without columns.
     let empty = DataFrame::new(vec![]).unwrap();
     assert_same(&empty.lazy(), Ok(empty.clone()));

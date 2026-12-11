@@ -182,7 +182,7 @@ pub(crate) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
         AggKind::Count | AggKind::Mean | AggKind::Min | AggKind::Max => false,
         AggKind::Sum => agg
             .column()
-            .is_none_or(|c| input.select(c).map_or(true, |s| !s.dtype().is_floating())),
+            .is_none_or(|c| input.column(c).map_or(true, |s| !s.dtype().is_floating())),
     }
 }
 
@@ -209,7 +209,7 @@ pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
         } => {
             *how == JoinType::Outer
                 && left_on.iter().zip(right_on).any(|(l, r)| {
-                    match (inputs[0].select(l), inputs[1].select(r)) {
+                    match (inputs[0].column(l), inputs[1].column(r)) {
                         (Ok(l), Ok(r)) => l.dtype() != r.dtype(),
                         _ => true,
                     }

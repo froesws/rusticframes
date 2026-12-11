@@ -583,7 +583,7 @@ fn test_the_arithmetic_classifier_agrees_with_evaluation() {
         let home_dtype = &dtypes[0];
         let (home, others): (Vec<String>, Vec<String>) = (0..dtypes.len())
             .map(|i| format!("c{i}"))
-            .partition(|n| zero.select(n).unwrap().dtype() == home_dtype);
+            .partition(|n| zero.column(n).unwrap().dtype() == home_dtype);
         let others = if others.is_empty() {
             home.clone()
         } else {

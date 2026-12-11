@@ -132,7 +132,7 @@ impl DownUp for Projection {
                 let mut outputs = Vec::with_capacity(exprs.len());
                 for e in exprs {
                     let name = Arc::<str>::from(e.evaluate(&input)?.name());
-                    let appends = input.select(&name).is_err();
+                    let appends = input.column(&name).is_err();
                     if !required.contains(&name) && appends && !may_fail(e, &input) {
                         continue;
                     }
@@ -147,7 +147,7 @@ impl DownUp for Projection {
                 needed.extend(
                     outputs
                         .into_iter()
-                        .filter(|name| input.select(name).is_ok()),
+                        .filter(|name| input.column(name).is_ok()),
                 );
                 (State::WithColumns(kept), vec![needed])
             }

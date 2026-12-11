@@ -487,7 +487,7 @@ impl Expr {
     /// ```
     pub fn evaluate(&self, df: &DataFrame) -> Result<Series, RusticFramesError> {
         match self {
-            Expr::Column(name) => Ok(df.select(name)?.clone()),
+            Expr::Column(name) => Ok(df.column(name)?.clone()),
             Expr::Literal(value) => Ok(Series::new("literal", repeat(value, df.shape().0))),
             Expr::Alias { expr, name } => {
                 let s = expr.evaluate(df)?;
@@ -1196,7 +1196,7 @@ mod tests {
         let df = sample();
         let s = col("a").evaluate(&df).unwrap();
         assert_eq!(s.name(), "a");
-        assert_eq!(s.data(), df.select("a").unwrap().data());
+        assert_eq!(s.data(), df.column("a").unwrap().data());
     }
 
     #[test]

@@ -199,7 +199,7 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     let by_name = read_projected(builder, &indices)?;
     let series = columns
         .iter()
-        .map(|name| by_name.select(name).cloned())
+        .map(|name| by_name.column(name).cloned())
         .collect::<Result<Vec<_>, _>>()?;
     DataFrame::new(series)
 }
@@ -305,8 +305,8 @@ mod tests {
         assert_eq!(all.column_names(), full.column_names());
         for name in full.column_names() {
             assert_eq!(
-                all.select(name).unwrap().data(),
-                full.select(name).unwrap().data(),
+                all.column(name).unwrap().data(),
+                full.column(name).unwrap().data(),
                 "{name}"
             );
         }
@@ -359,8 +359,8 @@ mod tests {
         let back = read_parquet_columns(file.path.to_str().unwrap(), &["id"]).unwrap();
         assert_eq!(back.shape(), (n as usize, 1));
         assert_eq!(
-            back.select("id").unwrap().data(),
-            df.select("id").unwrap().data()
+            back.column("id").unwrap().data(),
+            df.column("id").unwrap().data()
         );
     }
 

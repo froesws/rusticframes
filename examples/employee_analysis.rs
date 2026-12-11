@@ -128,7 +128,7 @@ fn main() {
 
     // ---- Basic Column Analysis ----
     print_separator("Salary Statistics");
-    let salary = df.select("salary").unwrap();
+    let salary = df.column("salary").unwrap();
     println!("Mean salary:   ${:>9.2}", salary.mean().unwrap());
     println!(
         "Min salary:    ${:>9.2}",
@@ -142,7 +142,7 @@ fn main() {
     println!("Variance:      ${:>9.2}", salary.var().unwrap());
 
     print_separator("Age Statistics");
-    let age = df.select("age").unwrap();
+    let age = df.column("age").unwrap();
     println!("Mean age:     {:>6.1} years", age.mean().unwrap());
     println!(
         "Min age:      {:>6.0} years",
@@ -155,7 +155,7 @@ fn main() {
     println!("Std deviation:{:>6.1} years", age.std().unwrap());
 
     print_separator("Performance (Yield) Statistics");
-    let yield_col = df.select("yield").unwrap();
+    let yield_col = df.column("yield").unwrap();
     println!("Mean yield:   {:>8.1}", yield_col.mean().unwrap());
     println!(
         "Min yield:    {:>8.0}",
@@ -192,7 +192,7 @@ fn main() {
     let age_mask = make_int_mask(age, |v| v >= 50);
     let senior = df.filter_by_mask(&age_mask).unwrap();
     println!("Found {} senior employees", senior.shape().0);
-    let senior_salary = senior.select("salary").unwrap();
+    let senior_salary = senior.column("salary").unwrap();
     println!(
         "Senior mean salary: ${:>9.2}",
         senior_salary.mean().unwrap()
@@ -206,14 +206,14 @@ fn main() {
     let high_yield_mask = make_int_mask(yield_col, |v| v > 9000);
     let high_performers = df.filter_by_mask(&high_yield_mask).unwrap();
     println!("Found {} high performers", high_performers.shape().0);
-    let hp_yield = high_performers.select("yield").unwrap();
+    let hp_yield = high_performers.column("yield").unwrap();
     println!("Mean yield: {}", hp_yield.mean().unwrap());
 
     // ---- Combined Filtering ----
     print_separator("Combined: age > 35 AND salary > $20,000");
-    let age_gt_35 = make_int_mask(df.select("age").unwrap(), |v| v > 35);
+    let age_gt_35 = make_int_mask(df.column("age").unwrap(), |v| v > 35);
     let step1 = df.filter_by_mask(&age_gt_35).unwrap();
-    let salary_gt_20k = make_float_mask(step1.select("salary").unwrap(), |v| v > 20000.0);
+    let salary_gt_20k = make_float_mask(step1.column("salary").unwrap(), |v| v > 20000.0);
     let step2 = step1.filter_by_mask(&salary_gt_20k).unwrap();
     println!("Found {} employees", step2.shape().0);
     for i in 0..step2.shape().0.min(5) {
@@ -294,15 +294,15 @@ fn main() {
     print_separator("Individual Value Access");
     println!(
         "First employee:  {}",
-        df.select("employee").unwrap().value_at(0).unwrap()
+        df.column("employee").unwrap().value_at(0).unwrap()
     );
     println!(
         "Employee at 50:  {}",
-        df.select("employee").unwrap().value_at(50).unwrap()
+        df.column("employee").unwrap().value_at(50).unwrap()
     );
 
     // ---- Slice ----
-    let first_100_ages = df.select("age").unwrap().slice(0, 100).unwrap();
+    let first_100_ages = df.column("age").unwrap().slice(0, 100).unwrap();
     println!(
         "\nMean age of first 100 employees: {:.1}",
         first_100_ages.mean().unwrap()

@@ -407,7 +407,7 @@ impl DataFrame {
                 )));
             }
         }
-        let ids = |name: &str| dense_ids(self.select(name)?, options.dropna, options.nan_is_null);
+        let ids = |name: &str| dense_ids(self.column(name)?, options.dropna, options.nan_is_null);
         let mut groups = ids(first)?;
         for name in rest {
             groups = combine_ids(&groups, &ids(name)?)?;
@@ -617,7 +617,7 @@ impl GroupedDataFrame {
         self.group_columns
             .iter()
             .map(|name| {
-                let col = self.dataframe.select(name)?;
+                let col = self.dataframe.column(name)?;
                 // A null first row takes as null already; only a NaN that
                 // counts as null needs rewriting.
                 let mut arr = crate::utils::take_rows(col.data().as_ref(), &idx)?;
@@ -671,7 +671,7 @@ impl GroupedDataFrame {
         is_max: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
+        let agg_col = self.dataframe.column(column_name)?;
         let winners = with_primitive_type!(
             agg_col.dtype(),
             number | temporal,
@@ -696,7 +696,7 @@ impl GroupedDataFrame {
         skipna: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
+        let agg_col = self.dataframe.column(column_name)?;
         let dtype = agg_col.dtype();
         let out = with_primitive_type!(
             dtype,
@@ -758,7 +758,7 @@ impl GroupedDataFrame {
         skipna: bool,
         name: &str,
     ) -> Result<Series, RusticFramesError> {
-        let agg_col = self.dataframe.select(column_name)?;
+        let agg_col = self.dataframe.column(column_name)?;
         let means = with_primitive_type!(
             agg_col.dtype(),
             number,
@@ -806,7 +806,7 @@ impl GroupedDataFrame {
     /// assert_eq!(out.column_names(), ["cat", "qty_sum", "avg_qty", "count"]);
     /// assert_eq!(out.row(0).unwrap(), ["a", "4", "2", "2"]);
     /// // The same column as the single method.
-    /// assert_eq!(out.select("qty_sum").unwrap(), grouped.sum("qty").unwrap().select("qty_sum").unwrap());
+    /// assert_eq!(out.column("qty_sum").unwrap(), grouped.sum("qty").unwrap().column("qty_sum").unwrap());
     /// ```
     pub fn agg(&self, aggs: &[AggExpr]) -> Result<DataFrame, RusticFramesError> {
         if aggs.is_empty() {
@@ -886,7 +886,7 @@ impl GroupedDataFrame {
     /// let result = grouped.sum("val").unwrap();
     /// // a=40, b=20, as an exact Int64 column
     /// assert_eq!(result.shape().0, 2);
-    /// assert_eq!(result.select("val_sum").unwrap().dtype(), &arrow::datatypes::DataType::Int64);
+    /// assert_eq!(result.column("val_sum").unwrap().dtype(), &arrow::datatypes::DataType::Int64);
     /// ```
     pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.sum_with(column_name, AggOptions::new())

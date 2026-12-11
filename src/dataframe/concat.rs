@@ -42,7 +42,7 @@ impl DataFrame {
                 )));
             }
             for base in first.columns() {
-                let other = frame.select(base.name())?;
+                let other = frame.column(base.name())?;
                 if other.dtype() != base.dtype() {
                     return Err(RusticFramesError::TypeMismatch(format!(
                         "column '{}' is {:?} in frame {i} but {:?} in frame 0",
@@ -59,7 +59,7 @@ impl DataFrame {
             .map(|base| {
                 let parts = frames
                     .iter()
-                    .map(|f| f.select(base.name()).map(|s| s.data().as_ref()))
+                    .map(|f| f.column(base.name()).map(|s| s.data().as_ref()))
                     .collect::<Result<Vec<&dyn Array>, _>>()?;
                 // `derived` keeps the first frame's name and date format.
                 Ok(base.derived(base.name(), arrow::compute::concat(&parts)?))
@@ -74,7 +74,7 @@ mod tests {
     use crate::{DataFrame, RusticFramesError, Series};
 
     fn values(df: &DataFrame, col: &str) -> Vec<String> {
-        crate::test_util::values(df.select(col).unwrap())
+        crate::test_util::values(df.column(col).unwrap())
     }
 
     fn frame(ids: Vec<i64>, names: Vec<Option<&'static str>>) -> DataFrame {

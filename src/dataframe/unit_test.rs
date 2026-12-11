@@ -123,7 +123,7 @@ fn test_select_column_success() {
     let s2 = Series::from("col B", vec!["a", "b", "c"]);
     let df = DataFrame::new(vec![s1.clone(), s2]).unwrap();
 
-    let selected_series = df.select("col A");
+    let selected_series = df.column("col A");
     assert!(selected_series.is_ok());
 
     let selected_series = selected_series.unwrap();
@@ -134,7 +134,7 @@ fn test_select_column_success() {
 #[test]
 fn test_select_column_not_found() {
     let df = create_test_dataframe();
-    let result = df.select("col C");
+    let result = df.column("col C");
     assert!(result.is_err());
     assert!(matches!(
         result.err().unwrap(),
@@ -262,7 +262,7 @@ fn test_sort_above_parallel_threshold_asc() {
     let vals: Vec<i32> = (0..len).map(|i| ((len - i - 1) % 100_000) as i32).collect();
     let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
     let sorted = df.sort_by_asc("v").unwrap();
-    let col = sorted.select("v").unwrap();
+    let col = sorted.column("v").unwrap();
     let arr = col.as_primitive::<arrow::array::Int32Array>().unwrap();
     for i in 1..len {
         assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
@@ -281,7 +281,7 @@ fn test_sort_above_parallel_threshold_desc_with_nulls() {
         .collect();
     let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
     let sorted = df.sort_by_desc("v").unwrap();
-    let col = sorted.select("v").unwrap();
+    let col = sorted.column("v").unwrap();
     let arr = col.as_primitive::<arrow::array::Float64Array>().unwrap();
     // Values descending, then the missing ones (null and NaN) last.
     let n_missing = 2 * len / 5;
@@ -311,7 +311,7 @@ fn test_sort_string_keys_above_parallel_threshold() {
         .collect();
     let df = DataFrame::new(vec![Series::from("s", keys)]).unwrap();
     let sorted = df.sort_by_asc("s").unwrap();
-    let col = sorted.select("s").unwrap();
+    let col = sorted.column("s").unwrap();
     let arr = col.as_primitive::<arrow::array::StringArray>().unwrap();
     for i in 1..len {
         assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
@@ -327,8 +327,8 @@ fn test_sort_preserves_row_integrity() {
     let sorted = df.sort_by_asc("age").unwrap();
 
     // Verify that names follow their corresponding ages
-    let ages_col = sorted.select("age").unwrap();
-    let names_col = sorted.select("name").unwrap();
+    let ages_col = sorted.column("age").unwrap();
+    let names_col = sorted.column("name").unwrap();
 
     // Check names are with their correct ages after sort
     assert_eq!(ages_col.value_to_string(0), "25");
@@ -350,7 +350,7 @@ fn test_sort_uniform_values() {
     assert_eq!(sorted.shape(), (5, 2));
 
     // All values should still be 5
-    let vals = sorted.select("val").unwrap();
+    let vals = sorted.column("val").unwrap();
     for i in 0..5 {
         assert_eq!(vals.value_to_string(i), "5");
     }
@@ -362,7 +362,7 @@ fn test_sort_descending_strings() {
     let df = DataFrame::new(vec![s1]).unwrap();
 
     let sorted = df.sort_by_desc("names").unwrap();
-    let names = sorted.select("names").unwrap();
+    let names = sorted.column("names").unwrap();
 
     // Should be in reverse alphabetical order
     let v0 = names.value_to_string(0);
@@ -437,7 +437,7 @@ fn test_column_operations_sequence() {
 
     // Rename column
     let df = df.rename_column("bonus", "bonus_new").unwrap();
-    assert!(df.select("bonus_new").is_ok());
+    assert!(df.column("bonus_new").is_ok());
 
     // Remove column
     let df = df.remove_column("bonus_new").unwrap();
@@ -1262,7 +1262,7 @@ fn test_mismatched_length_error_message() {
 #[test]
 fn test_column_not_found_error_message() {
     let df = create_test_dataframe();
-    let err = df.select("nonexistent").unwrap_err();
+    let err = df.column("nonexistent").unwrap_err();
     let msg = format!("{}", err);
     assert!(msg.contains("column not found"), "msg: {}", msg);
 }
@@ -1529,7 +1529,7 @@ fn test_sort_timestamp_second() {
 
     let sorted = df.sort_by_asc("ts").unwrap();
     let arr = sorted
-        .select("ts")
+        .column("ts")
         .unwrap()
         .as_primitive::<arrow::array::TimestampSecondArray>()
         .unwrap();
@@ -1538,7 +1538,7 @@ fn test_sort_timestamp_second() {
 
     let sorted = df.sort_by_desc("ts").unwrap();
     let arr = sorted
-        .select("ts")
+        .column("ts")
         .unwrap()
         .as_primitive::<arrow::array::TimestampSecondArray>()
         .unwrap();
@@ -1559,7 +1559,7 @@ fn test_sort_timestamp_microsecond() {
     let df = DataFrame::new(vec![ts]).unwrap();
     let sorted = df.sort_by_asc("ts").unwrap();
     let arr = sorted
-        .select("ts")
+        .column("ts")
         .unwrap()
         .as_primitive::<arrow::array::TimestampMicrosecondArray>()
         .unwrap();
@@ -1578,7 +1578,7 @@ fn test_sort_timestamp_nanosecond() {
     let df = DataFrame::new(vec![ts]).unwrap();
     let sorted = df.sort_by_asc("ts").unwrap();
     let arr = sorted
-        .select("ts")
+        .column("ts")
         .unwrap()
         .as_primitive::<arrow::array::TimestampNanosecondArray>()
         .unwrap();
@@ -1911,7 +1911,7 @@ fn test_rename_column_preserves_date_format() {
     let df = DataFrame::new(vec![d]).unwrap();
     let renamed = df.rename_column("d", "created").unwrap();
     assert_eq!(
-        renamed.select("created").unwrap().value_at(0).unwrap(),
+        renamed.column("created").unwrap().value_at(0).unwrap(),
         "10/12/2023"
     );
 }
@@ -1932,7 +1932,7 @@ fn test_groupby_min_max_timestamp_second() {
     let df = DataFrame::new(vec![key, ts]).unwrap();
     let grouped = df.group_by("k").unwrap();
     let mins = grouped.min("ts").unwrap();
-    assert_eq!(mins.select("ts_min").unwrap().dtype(), ts_dtype());
+    assert_eq!(mins.column("ts_min").unwrap().dtype(), ts_dtype());
     assert_eq!(
         sorted_rows(&mins),
         vec![
@@ -2014,7 +2014,7 @@ fn test_groupby_count_column_is_int64() {
     let df = DataFrame::new(vec![key]).unwrap();
     let counts = df.group_by("k").unwrap().count().unwrap();
     assert_eq!(
-        counts.select("count").unwrap().dtype(),
+        counts.column("count").unwrap().dtype(),
         &arrow::datatypes::DataType::Int64
     );
 }
@@ -2257,7 +2257,7 @@ fn test_join_outer_int32_with_int64_keys() {
     .unwrap();
     let joined = left.join_outer(&right, "id", "id").unwrap();
     assert_eq!(joined.shape(), (3, 3));
-    let id = joined.select("id").unwrap();
+    let id = joined.column("id").unwrap();
     assert_eq!(id.dtype(), &arrow::datatypes::DataType::Int64);
     assert_eq!(
         sorted_rows(&joined),
@@ -2293,8 +2293,8 @@ fn test_join_outer_mixed_widths_and_signedness() {
         let left = DataFrame::new(vec![l]).unwrap();
         let right = DataFrame::new(vec![r, Series::from("v", vec![0i32, 1])]).unwrap();
         let joined = left.join_outer(&right, "k", "k").unwrap();
-        assert_eq!(joined.select("k").unwrap().dtype(), &expected);
-        assert_eq!(joined.select("k").unwrap().data().null_count(), 0);
+        assert_eq!(joined.column("k").unwrap().dtype(), &expected);
+        assert_eq!(joined.column("k").unwrap().data().null_count(), 0);
     }
 }
 
@@ -2321,7 +2321,7 @@ fn test_groupby_min_max_int64_exact_above_2_pow_53() {
     let min = g.min("v").unwrap();
     let max = g.max("v").unwrap();
     assert_eq!(
-        min.select("v_min").unwrap().dtype(),
+        min.column("v_min").unwrap().dtype(),
         &arrow::datatypes::DataType::Int64
     );
     assert_eq!(min.row(0).unwrap()[1], (base + 1).to_string());
@@ -2468,7 +2468,7 @@ fn test_head_of_zero_keeps_names_dtypes_and_date_formats() {
     assert_head_of(&df, &head, 0);
     assert_eq!(head.shape(), (0, 4));
     assert_eq!(
-        head.select("d").unwrap().date_format.as_deref(),
+        head.column("d").unwrap().date_format.as_deref(),
         Some("DD/MM/YYYY")
     );
 }

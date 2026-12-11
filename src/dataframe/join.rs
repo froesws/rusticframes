@@ -696,7 +696,7 @@ fn join_impl(
     }
     let mut key_pairs: Vec<(&Series, &Series)> = Vec::with_capacity(left_on.len());
     for (&l, &r) in left_on.iter().zip(right_on) {
-        let (left_col, right_col) = (left.select(l)?, right.select(r)?);
+        let (left_col, right_col) = (left.column(l)?, right.column(r)?);
         // Keys must belong to the same domain. Mixing e.g. Utf8 with
         // numbers, or Date32 (days) with Timestamp (raw units), would
         // otherwise produce empty or silently wrong matches.
