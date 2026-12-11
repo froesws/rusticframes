@@ -45,6 +45,7 @@ rayon = ["dep:rayon"]
 [dependencies]
 arrow = {version = "59.3.0", features = ["prettyprint", "csv", "json"]}
 parquet = "59.3.0"
+bytes = "1"
 csv = "1.4"
 rand = "0.10"
 ahash = "0.8"

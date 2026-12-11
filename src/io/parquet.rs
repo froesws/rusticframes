@@ -7,12 +7,16 @@ use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
+use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
-    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
+    ParquetRecordBatchReaderBuilder,
 };
+use parquet::errors::ParquetError;
+use parquet::file::reader::{ChunkReader, Length};
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter, Read};
 use std::sync::Arc;
 
 /// Reads a Parquet file into a `DataFrame`.
@@ -28,7 +32,7 @@ use std::sync::Arc;
 /// println!("{:?}", df.shape());
 /// ```
 pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
-    read_whole(open(path)?)
+    read_whole(&open(path)?)
 }
 
 /// The schema [`read_parquet`] gives the file at `path`, from its footer
@@ -50,10 +54,10 @@ pub(crate) fn read_scan(
     let file = open(path)?;
     check_unchanged(path, expected, file.schema())?;
     match projection {
-        None => read_whole(file),
+        None => read_whole(&file),
         Some(columns) => {
             let indices = indices_of(file.schema(), columns)?;
-            read_projected(file, &indices)
+            read_projected(&file, &indices)
         }
     }
 }
@@ -127,12 +131,20 @@ fn check_unchanged(
     )))
 }
 
-type Builder = ParquetRecordBatchReaderBuilder<File>;
+type Builder = ParquetRecordBatchReaderBuilder<SharedFile>;
+
+/// Files with fewer rows are decoded by one reader even with `rayon`.
+/// Measured on `lineitem` (16 columns, generic x86-64): from 16,384 rows
+/// one task per column reads 1.7-1.9x faster (whole file or the 7 columns
+/// of TPC-H q1, 7 or 22 threads); at 4,096 rows q1 is a draw (0.1 ms), so
+/// waking the pool and building a reader per column stops paying off.
+#[cfg(feature = "rayon")]
+const PAR_MIN_ROWS: usize = 16_384;
 
 // An open Parquet file and its footer, read once: readers are built from
 // it instead of each reading the footer again.
 struct ParquetFile {
-    file: File,
+    file: SharedFile,
     metadata: ArrowReaderMetadata,
 }
 
@@ -143,14 +155,89 @@ impl ParquetFile {
     }
 
     // A reader builder over the file, from the footer already read.
-    fn into_builder(self) -> Builder {
-        Builder::new_with_metadata(self.file, self.metadata)
+    fn builder(&self) -> Builder {
+        Builder::new_with_metadata(self.file.clone(), self.metadata.clone())
+    }
+
+    // A reader of every row of the root columns at `indices` (every column
+    // for `None`), in batches of the file's row count, so normally one.
+    fn reader(
+        &self,
+        indices: Option<&[usize]>,
+    ) -> Result<ParquetRecordBatchReader, RusticFramesError> {
+        let mut builder = self.builder();
+        if let Some(indices) = indices {
+            let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
+            builder = builder.with_projection(mask);
+        }
+        // Batch size equal to the total row count yields a single batch,
+        // skipping the full data copy in concat_batches.
+        let total_rows = builder.metadata().file_metadata().num_rows() as usize;
+        Ok(builder.with_batch_size(total_rows.max(1)).build()?)
+    }
+}
+
+// The one open file every reader of a read shares, read with positional
+// reads: readers on other threads never move a shared cursor, and all of
+// them read the file that was opened, even if `path` is replaced meanwhile.
+// Reads, errors and lengths are those of `parquet`'s `ChunkReader` for a
+// `File`.
+#[derive(Clone)]
+struct SharedFile(Arc<File>);
+
+impl Length for SharedFile {
+    fn len(&self) -> u64 {
+        Length::len(self.0.as_ref())
+    }
+}
+
+impl ChunkReader for SharedFile {
+    type T = BufReader<FileAt>;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        Ok(BufReader::new(FileAt(Arc::clone(&self.0), start)))
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        let mut buffer = Vec::with_capacity(length);
+        let read = FileAt(Arc::clone(&self.0), start)
+            .take(length as u64)
+            .read_to_end(&mut buffer)?;
+        if read != length {
+            return Err(ParquetError::EOF(format!(
+                "Expected to read {length} bytes, read only {read}"
+            )));
+        }
+        Ok(buffer.into())
+    }
+}
+
+// A reader of a shared file from an offset of its own.
+struct FileAt(Arc<File>, u64);
+
+impl Read for FileAt {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(self.0.as_ref(), buf, self.1)?;
+        #[cfg(windows)]
+        let read = std::os::windows::fs::FileExt::seek_read(self.0.as_ref(), buf, self.1)?;
+        // Elsewhere through the shared cursor, so `read_all` keeps to one
+        // reader there.
+        #[cfg(not(any(unix, windows)))]
+        let read = {
+            use std::io::{Seek, SeekFrom};
+            let mut file = self.0.as_ref();
+            file.seek(SeekFrom::Start(self.1))?;
+            file.read(buf)?
+        };
+        self.1 += read as u64;
+        Ok(read)
     }
 }
 
 // Opens `path` and reads its footer, rejecting empty files.
 fn open(path: &str) -> Result<ParquetFile, RusticFramesError> {
-    let file = open_nonempty(path)?;
+    let file = SharedFile(Arc::new(open_nonempty(path)?));
     // The options `ParquetRecordBatchReaderBuilder::try_new` uses.
     let metadata = ArrowReaderMetadata::load(&file, ArrowReaderOptions::default())
         .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?;
@@ -158,32 +245,99 @@ fn open(path: &str) -> Result<ParquetFile, RusticFramesError> {
 }
 
 // Every column of the file, as `read_parquet` gives it.
-fn read_whole(file: ParquetFile) -> Result<DataFrame, RusticFramesError> {
+fn read_whole(file: &ParquetFile) -> Result<DataFrame, RusticFramesError> {
     let schema = file.schema().clone();
-    let batch = read_all(file.into_builder(), &schema)?;
+    let batch = read_all(file, None, &schema)?;
     batch_to_dataframe(&schema, batch)
 }
 
 // The columns of the file at `indices` (in file order, no repeats), as
 // `read_parquet` gives them. Only those columns are decoded.
-fn read_projected(file: ParquetFile, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
+fn read_projected(file: &ParquetFile, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
     // `file.schema()` describes the whole file, so the projected schema is
     // derived here.
     let schema = SchemaRef::new(file.schema().project(indices)?);
-    let builder = file.into_builder();
-    let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
-    let batch = read_all(builder.with_projection(mask), &schema)?;
+    let batch = read_all(file, Some(indices), &schema)?;
     batch_to_dataframe(&schema, batch)
 }
 
-// Reads every row the builder selects into a single batch with `schema`.
-fn read_all(builder: Builder, schema: &SchemaRef) -> Result<RecordBatch, RusticFramesError> {
-    // Batch size equal to the total row count yields a single batch,
-    // skipping the full data copy in concat_batches.
-    let total_rows = builder.metadata().file_metadata().num_rows() as usize;
-    let reader = builder.with_batch_size(total_rows.max(1)).build()?;
-    let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>()?;
+// Every row of the root columns at `indices` (every column for `None`) as
+// a single batch with `schema`. With the `rayon` feature, several columns
+// and at least `PAR_MIN_ROWS` rows, the columns are decoded in parallel;
+// any other case, and any column that fails or does not decode into one
+// batch like the others, goes through `read_together`, which gives the
+// result and the error of a single reader.
+fn read_all(
+    file: &ParquetFile,
+    indices: Option<&[usize]>,
+    schema: &SchemaRef,
+) -> Result<RecordBatch, RusticFramesError> {
+    #[cfg(feature = "rayon")]
+    {
+        let rows = file.metadata.metadata().file_metadata().num_rows();
+        if cfg!(any(unix, windows))
+            && schema.fields().len() > 1
+            && usize::try_from(rows).is_ok_and(|rows| rows >= PAR_MIN_ROWS)
+        {
+            let all: Vec<usize>;
+            let indices = match indices {
+                Some(indices) => indices,
+                None => {
+                    all = (0..schema.fields().len()).collect();
+                    &all
+                }
+            };
+            if let Some(batch) = read_apart(file, indices, schema) {
+                return Ok(batch);
+            }
+        }
+    }
+    read_together(file, indices, schema)
+}
+
+// The columns at `indices` read by one reader, which decodes them one
+// after the other, each over every row group: the first column of the
+// file that fails gives the error.
+fn read_together(
+    file: &ParquetFile,
+    indices: Option<&[usize]>,
+    schema: &SchemaRef,
+) -> Result<RecordBatch, RusticFramesError> {
+    let batches: Vec<RecordBatch> = file.reader(indices)?.collect::<Result<_, _>>()?;
     single_batch(schema, batches)
+}
+
+// The columns at `indices` decoded in parallel, one reader and one task
+// per column, each straight into one array (no concatenation). `None`
+// when any column fails, panics or does not give exactly one batch with
+// as many rows as the others: `read_together` then reads them again, so
+// that errors (the first failing column in file order, whatever thread
+// fails first), panics and unusual files behave exactly as with one
+// reader.
+#[cfg(feature = "rayon")]
+fn read_apart(file: &ParquetFile, indices: &[usize], schema: &SchemaRef) -> Option<RecordBatch> {
+    use arrow::array::ArrayRef;
+    use rayon::prelude::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let column = |i: usize| -> Option<ArrayRef> {
+        let mut batches = file.reader(Some(&[i])).ok()?;
+        let batch = batches.next()?.ok()?;
+        // The single reader would also ask for the next batch.
+        batches
+            .next()
+            .is_none()
+            .then(|| Arc::clone(batch.column(0)))
+    };
+    let columns: Vec<Option<ArrayRef>> = indices
+        .par_iter()
+        .map(|&i| catch_unwind(AssertUnwindSafe(|| column(i))).ok().flatten())
+        .collect();
+    let columns: Vec<ArrayRef> = columns.into_iter().collect::<Option<_>>()?;
+    let rows = columns.first()?.len();
+    if columns.iter().any(|c| c.len() != rows) {
+        return None;
+    }
+    RecordBatch::try_new(Arc::clone(schema), columns).ok()
 }
 
 /// Reads only the given columns of a Parquet file, in the given order.
@@ -221,7 +375,7 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     }
     // The columns come back in file order, then are put in the asked one.
     indices.sort_unstable();
-    let by_name = read_projected(file, &indices)?;
+    let by_name = read_projected(&file, &indices)?;
     let series = columns
         .iter()
         .map(|name| by_name.column(name).cloned())
