@@ -410,6 +410,125 @@ fn test_streaming_leaves_explain_alone() {
     }
 }
 
+// Forty rows of every kind of column a pipeline collects: fixed widths
+// from 1 to 16 bytes (with a time zone, a precision and scale), booleans,
+// strings and binary, which grow in place, and large strings and
+// dictionaries, which are concatenated; the first null of some columns
+// comes in a late morsel, one column is all nulls.
+fn every_dtype() -> DataFrame {
+    use arrow::array::{
+        BinaryArray, BooleanArray, Date64Array, Decimal128Array, DictionaryArray,
+        DurationSecondArray, Float32Array, Int8Array, Int32Array, LargeStringArray, StringArray,
+        Time64MicrosecondArray, TimestampNanosecondArray, UInt16Array,
+    };
+    use arrow::datatypes::Int8Type;
+    use std::sync::Arc;
+    let n = 40;
+    let late = |i: usize| i != 31;
+    let float = |i: usize| match i % 5 {
+        0 => f32::NAN,
+        1 => -0.0,
+        _ => i as f32 / 4.0,
+    };
+    let text = |i: usize| ["", "a", "bb", "O'Brien"][i % 4];
+    let decimals = Decimal128Array::from_iter((0..n).map(|i| late(i).then_some(i as i128 * 101)))
+        .with_precision_and_scale(10, 2)
+        .unwrap();
+    let dictionary: DictionaryArray<Int8Type> = (0..n).map(|i| late(i).then(|| text(i))).collect();
+    let columns: Vec<(&str, arrow::array::ArrayRef)> = vec![
+        (
+            "id",
+            Arc::new(arrow::array::Int64Array::from_iter_values(0..n as i64)),
+        ),
+        (
+            "i8",
+            Arc::new(Int8Array::from_iter(
+                (0..n).map(|i| late(i).then_some(i as i8 - 20)),
+            )),
+        ),
+        (
+            "u16",
+            Arc::new(UInt16Array::from_iter_values(
+                (0..n).map(|i| i as u16 * 999),
+            )),
+        ),
+        (
+            "f32",
+            Arc::new(Float32Array::from_iter_values((0..n).map(float))),
+        ),
+        ("dec", Arc::new(decimals)),
+        (
+            "date64",
+            Arc::new(Date64Array::from_iter_values(
+                (0..n).map(|i| i as i64 * 86_400_000),
+            )),
+        ),
+        (
+            "time",
+            Arc::new(Time64MicrosecondArray::from_iter_values(
+                (0..n).map(|i| i as i64),
+            )),
+        ),
+        (
+            "ts",
+            Arc::new(
+                TimestampNanosecondArray::from_iter((0..n).map(|i| late(i).then_some(i as i64)))
+                    .with_timezone("+02:00"),
+            ),
+        ),
+        (
+            "secs",
+            Arc::new(DurationSecondArray::from_iter_values(
+                (0..n).map(|i| i as i64),
+            )),
+        ),
+        (
+            "flag",
+            Arc::new(BooleanArray::from_iter(
+                (0..n).map(|i| late(i).then_some(i % 3 == 0)),
+            )),
+        ),
+        (
+            "text",
+            Arc::new(StringArray::from_iter(
+                (0..n).map(|i| late(i).then(|| text(i))),
+            )),
+        ),
+        (
+            "bytes",
+            Arc::new(BinaryArray::from_iter(
+                (0..n).map(|i| late(i).then(|| text(i).as_bytes())),
+            )),
+        ),
+        (
+            "large",
+            Arc::new(LargeStringArray::from_iter_values((0..n).map(text))),
+        ),
+        ("dict", Arc::new(dictionary)),
+        ("nulls", Arc::new(Int32Array::from(vec![None; n]))),
+    ];
+    let series = columns
+        .into_iter()
+        .map(|(name, a)| Series::new(name, a))
+        .collect();
+    DataFrame::new(series).unwrap()
+}
+
+#[test]
+fn test_every_dtype_streams_like_eager() {
+    let df = every_dtype();
+    let keep = || (col("id") % lit(7)).neq(lit(3));
+    check(&df.lazy().filter(keep()), df.filter(keep()));
+    // Every row of some morsels goes, and the columns are renamed.
+    let exprs = || [col("text").alias("t"), col("dict"), col("dec"), col("flag")];
+    let lf = df.lazy().filter(col("id").gt(lit(25))).select(exprs());
+    check(
+        &lf,
+        df.filter(col("id").gt(lit(25)))
+            .and_then(|f| f.select(exprs())),
+    );
+}
+
 // ---- Parquet ----
 
 // The fixture five times over (40 rows).
