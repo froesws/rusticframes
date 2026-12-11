@@ -237,6 +237,7 @@ mod execute;
 mod explain;
 mod optimize;
 mod plan;
+mod stream;
 
 #[cfg(test)]
 mod tests;

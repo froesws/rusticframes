@@ -17,9 +17,10 @@ use crate::RusticFramesError;
 use std::sync::Arc;
 
 /// Which rewrites [`LazyFrame::collect_with`](super::LazyFrame::collect_with)
-/// may apply. The default turns every rewrite on; none of them changes a
-/// result or an error (see the [module documentation](super#optimization)),
-/// so turning one off only makes a query slower.
+/// may apply, and whether it streams. The default turns every rewrite and
+/// streaming on; none of them changes a result or an error (see the
+/// [module documentation](super#optimization)), so turning one off only
+/// makes a query slower.
 ///
 /// # Examples
 ///
@@ -46,6 +47,11 @@ pub struct OptimizeOptions {
     pub top_k: bool,
     /// Read and carry only the columns the query needs (default `true`).
     pub projection_pushdown: bool,
+    /// Run each chain of filters, `select`s and `with_columns` over slices
+    /// of its input in parallel, without materializing the steps between
+    /// them (default `true`). Not a rewrite: [`OptimizeOptions::none`]
+    /// keeps it on.
+    pub streaming: bool,
 }
 
 impl OptimizeOptions {
@@ -57,10 +63,12 @@ impl OptimizeOptions {
             filter_merge: true,
             top_k: true,
             projection_pushdown: true,
+            streaming: true,
         }
     }
 
-    /// Every rewrite off: the plan runs as built.
+    /// Every rewrite off: the plan runs as built (streamed, as
+    /// [`streaming`](OptimizeOptions::streaming) is not a rewrite).
     #[must_use]
     pub const fn none() -> Self {
         OptimizeOptions {
@@ -68,6 +76,7 @@ impl OptimizeOptions {
             filter_merge: false,
             top_k: false,
             projection_pushdown: false,
+            streaming: true,
         }
     }
 
@@ -98,6 +107,13 @@ impl OptimizeOptions {
         self.projection_pushdown = on;
         self
     }
+
+    /// Sets [`streaming`](OptimizeOptions::streaming).
+    #[must_use]
+    pub const fn streaming(mut self, on: bool) -> Self {
+        self.streaming = on;
+        self
+    }
 }
 
 impl Default for OptimizeOptions {
@@ -118,6 +134,8 @@ pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc
         filter_merge,
         top_k,
         projection_pushdown,
+        // How the plan runs, not a rewrite.
+        streaming: _,
     } = options;
     let mut optimized = Arc::clone(plan);
     if predicate_pushdown {

@@ -23,10 +23,15 @@
 //!
 //! Each rule alone must also rewrite a good share of the valid plans, so
 //! that a rule which silently stopped rewriting fails the test.
+//!
+//! The same plans, streamed in tiny morsels, must give what they give with
+//! whole steps (see the `streaming` tests), results and errors alike.
 
+use super::streaming::{TINY, assert_streams_like_whole_steps};
 use super::{assert_optimized_like_as_built, assert_schema_matches};
 use crate::dtype::{is_float, is_integer, is_number};
 use crate::io::test_util::TempFile;
+use crate::lazy::stream::morsels_run;
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
 use crate::{
@@ -1046,5 +1051,38 @@ fn test_random_plans_match_eager() {
     assert!(
         value_errors >= PLANS / 40,
         "only {value_errors} plans fail on values"
+    );
+}
+
+#[test]
+#[ignore = "M4: streaming executor not implemented yet"]
+fn test_random_plans_stream_like_whole_steps() {
+    // The same plans, streamed in tiny morsels on every pool, with every
+    // rule and with none, against each plan run with whole steps.
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut streamed = 0;
+    for case in 0..PLANS {
+        let Case {
+            lf, file: _file, ..
+        } = random_case(&mut rng);
+        let before = morsels_run();
+        for options in [OptimizeOptions::none(), OptimizeOptions::default()] {
+            let checked = catch_unwind(AssertUnwindSafe(|| {
+                let _ = assert_streams_like_whole_steps(&lf, options, &TINY);
+            }));
+            if checked.is_err() {
+                fail(
+                    case,
+                    &lf,
+                    "streaming changed the result (see the panic above)".to_string(),
+                );
+            }
+        }
+        streamed += usize::from(morsels_run() > before);
+    }
+    // Many plans have a filter over more rows than a tiny morsel.
+    assert!(
+        streamed >= PLANS / 3,
+        "only {streamed} of {PLANS} plans streamed"
     );
 }

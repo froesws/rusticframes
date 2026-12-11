@@ -22,6 +22,7 @@ mod random_plans;
 mod scan_parquet;
 mod select;
 mod sort;
+mod streaming;
 mod top_k;
 mod top_k_rewrite;
 

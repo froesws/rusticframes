@@ -8,6 +8,7 @@
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
+use super::stream::Morsels;
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -33,6 +34,18 @@ pub(crate) fn collect(
     plan: &Arc<LogicalPlan>,
     options: OptimizeOptions,
 ) -> Result<DataFrame, RusticFramesError> {
+    collect_in(plan, options, Morsels::DEFAULT)
+}
+
+/// [`collect`], with streamed pipelines (when `options` streams) cut as
+/// `morsels` says: the tests use tiny morsels.
+pub(super) fn collect_in(
+    plan: &Arc<LogicalPlan>,
+    options: OptimizeOptions,
+    morsels: Morsels,
+) -> Result<DataFrame, RusticFramesError> {
+    debug_assert!(morsels.rows > 0 && morsels.chunk_rows > 0, "empty morsels");
+    // M4: nothing streams yet.
     run(plan, Mode::Schema)?;
     run(&optimize(plan, options), Mode::Data)
 }
