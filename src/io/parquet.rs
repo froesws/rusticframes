@@ -8,7 +8,9 @@ use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_ba
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
 use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+};
 use std::fs::File;
 use std::io::BufWriter;
 use std::sync::Arc;
@@ -45,13 +47,13 @@ pub(crate) fn read_scan(
     expected: &SchemaRef,
     projection: Option<&[Arc<str>]>,
 ) -> Result<DataFrame, RusticFramesError> {
-    let builder = open(path)?;
-    check_unchanged(path, expected, builder.schema())?;
+    let file = open(path)?;
+    check_unchanged(path, expected, file.schema())?;
     match projection {
-        None => read_whole(builder),
+        None => read_whole(file),
         Some(columns) => {
-            let indices = indices_of(builder.schema(), columns)?;
-            read_projected(builder, &indices)
+            let indices = indices_of(file.schema(), columns)?;
+            read_projected(file, &indices)
         }
     }
 }
@@ -127,25 +129,48 @@ fn check_unchanged(
 
 type Builder = ParquetRecordBatchReaderBuilder<File>;
 
-// Opens `path` as a Parquet reader builder, rejecting empty files.
-fn open(path: &str) -> Result<Builder, RusticFramesError> {
-    Builder::try_new(open_nonempty(path)?)
-        .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))
+// An open Parquet file and its footer, read once: readers are built from
+// it instead of each reading the footer again.
+struct ParquetFile {
+    file: File,
+    metadata: ArrowReaderMetadata,
+}
+
+impl ParquetFile {
+    // The whole schema of the file, from its footer.
+    fn schema(&self) -> &SchemaRef {
+        self.metadata.schema()
+    }
+
+    // A reader builder over the file, from the footer already read.
+    fn into_builder(self) -> Builder {
+        Builder::new_with_metadata(self.file, self.metadata)
+    }
+}
+
+// Opens `path` and reads its footer, rejecting empty files.
+fn open(path: &str) -> Result<ParquetFile, RusticFramesError> {
+    let file = open_nonempty(path)?;
+    // The options `ParquetRecordBatchReaderBuilder::try_new` uses.
+    let metadata = ArrowReaderMetadata::load(&file, ArrowReaderOptions::default())
+        .map_err(|e| RusticFramesError::SchemaMismatch(e.to_string()))?;
+    Ok(ParquetFile { file, metadata })
 }
 
 // Every column of the file, as `read_parquet` gives it.
-fn read_whole(builder: Builder) -> Result<DataFrame, RusticFramesError> {
-    let schema = builder.schema().clone();
-    let batch = read_all(builder, &schema)?;
+fn read_whole(file: ParquetFile) -> Result<DataFrame, RusticFramesError> {
+    let schema = file.schema().clone();
+    let batch = read_all(file.into_builder(), &schema)?;
     batch_to_dataframe(&schema, batch)
 }
 
 // The columns of the file at `indices` (in file order, no repeats), as
 // `read_parquet` gives them. Only those columns are decoded.
-fn read_projected(builder: Builder, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
-    // `builder.schema()` keeps describing the whole file, so the projected
-    // schema is derived here.
-    let schema = SchemaRef::new(builder.schema().project(indices)?);
+fn read_projected(file: ParquetFile, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
+    // `file.schema()` describes the whole file, so the projected schema is
+    // derived here.
+    let schema = SchemaRef::new(file.schema().project(indices)?);
+    let builder = file.into_builder();
     let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
     let batch = read_all(builder.with_projection(mask), &schema)?;
     batch_to_dataframe(&schema, batch)
@@ -180,7 +205,7 @@ fn read_all(builder: Builder, schema: &SchemaRef) -> Result<RecordBatch, RusticF
 /// assert_eq!(df.column_names(), vec!["l_shipdate", "l_discount"]);
 /// ```
 pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, RusticFramesError> {
-    let builder = open(path)?;
+    let file = open(path)?;
     if columns.is_empty() {
         return DataFrame::new(Vec::new());
     }
@@ -188,7 +213,7 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     // repeated names before any data is read.
     let mut indices = Vec::with_capacity(columns.len());
     for &name in columns {
-        let i = index_of(builder.schema(), name)?;
+        let i = index_of(file.schema(), name)?;
         if indices.contains(&i) {
             return Err(RusticFramesError::DuplicateColumnName(name.to_string()));
         }
@@ -196,7 +221,7 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     }
     // The columns come back in file order, then are put in the asked one.
     indices.sort_unstable();
-    let by_name = read_projected(builder, &indices)?;
+    let by_name = read_projected(file, &indices)?;
     let series = columns
         .iter()
         .map(|name| by_name.column(name).cloned())
