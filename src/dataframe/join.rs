@@ -168,6 +168,33 @@ struct RowSlots<K> {
     rows: Vec<usize>,
 }
 
+// Stable counting sort of `(bucket, value)` entries: returns `offsets` and
+// `values` such that `values[offsets[b]..offsets[b + 1]]` are the values of
+// bucket `b` in the order `entries` yields them. `counts[b]` must be the
+// number of entries of bucket `b`; its buffer becomes the write cursors.
+fn bucket(
+    mut counts: Vec<usize>,
+    entries: impl Iterator<Item = (usize, usize)>,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut offsets = Vec::with_capacity(counts.len() + 1);
+    offsets.push(0);
+    let mut total = 0;
+    for c in &mut counts {
+        let n = *c;
+        *c = total;
+        total += n;
+        offsets.push(total);
+    }
+    let mut cursor = counts;
+    let mut values = vec![0usize; total];
+    for (b, value) in entries {
+        let c = &mut cursor[b];
+        values[*c] = value;
+        *c += 1;
+    }
+    (offsets, values)
+}
+
 impl<K: std::hash::Hash + Eq> RowSlots<K> {
     // `keys` yields one key per row; `None` rows belong to no slot.
     fn build(keys: impl Iterator<Item = Option<K>>, len: usize) -> Self {
@@ -189,22 +216,11 @@ impl<K: std::hash::Hash + Eq> RowSlots<K> {
             };
             row_slot.push(slot);
         }
-        let mut offsets = Vec::with_capacity(counts.len() + 1);
-        let mut total = 0;
-        offsets.push(0);
-        for c in &counts {
-            total += c;
-            offsets.push(total);
-        }
-        let mut cursor = offsets[..counts.len()].to_vec();
-        let mut rows = vec![0usize; total];
-        for (row, &slot) in row_slot.iter().enumerate() {
-            if slot != u32::MAX {
-                let c = &mut cursor[slot as usize];
-                rows[*c] = row;
-                *c += 1;
-            }
-        }
+        let in_slots = row_slot
+            .iter()
+            .enumerate()
+            .filter(|&(_, &slot)| slot != u32::MAX);
+        let (offsets, rows) = bucket(counts, in_slots.map(|(row, &slot)| (slot as usize, row)));
         RowSlots {
             slot_of,
             offsets,
@@ -463,20 +479,13 @@ fn swapped_index_lists(
 ) -> Result<JoinIndexLists, RusticFramesError> {
     debug_assert!(join_type != JoinType::Outer);
     let (rights, lefts) = build_index_lists(right_keys, left_len, left_map, JoinType::Inner)?;
-    let mut starts = vec![0usize; left_len + 1];
+    let left_of = |l: &Option<usize>| l.expect("inner pairs are matched");
+    let mut counts = vec![0usize; left_len];
     for l in &lefts {
-        starts[l.expect("inner pairs are matched") + 1] += 1;
+        counts[left_of(l)] += 1;
     }
-    for i in 0..left_len {
-        starts[i + 1] += starts[i];
-    }
-    let mut cursor = starts.clone();
-    let mut sorted_rights = vec![0usize; rights.len()];
-    for (&r, l) in rights.iter().zip(&lefts) {
-        let c = &mut cursor[l.expect("inner pairs are matched")];
-        sorted_rights[*c] = r;
-        *c += 1;
-    }
+    let pairs = lefts.iter().zip(&rights).map(|(l, &r)| (left_of(l), r));
+    let (starts, sorted_rights) = bucket(counts, pairs);
     let capacity = rights.len()
         + if join_type == JoinType::Left {
             left_len
@@ -742,13 +751,12 @@ fn join_impl(
         build_index_lists(&probe_keys, right_len, &map, join_type)?
     };
 
-    let left_rows = left.shape().0;
     let mut new_columns: Vec<Series> =
         Vec::with_capacity(left.columns().len() + right.columns().len());
 
-    // Left indices >= left_rows are sentinels for right-only rows (outer join):
+    // Left indices >= left_len are sentinels for right-only rows (outer join):
     // they become null slots in the index array, producing nulls in left columns.
-    let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_rows)?;
+    let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_len)?;
     let right_idx_array = opt_indices_to_u32(&out_right_indices)?;
 
     new_columns.extend(left.take(&left_idx_array)?.columns);
@@ -756,7 +764,7 @@ fn join_impl(
     if join_type == JoinType::Outer {
         let left_present: arrow::array::BooleanArray = out_left_indices
             .iter()
-            .map(|&i| Some(i < left_rows))
+            .map(|&i| Some(i < left_len))
             .collect();
         for (&left_name, &(_, right_key)) in left_on.iter().zip(&key_pairs) {
             let key_pos = left
