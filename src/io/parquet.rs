@@ -2,9 +2,9 @@
 //!
 //! Reads Parquet files with all row groups loaded in memory.
 //! Writes DataFrames using Snappy-compressed Parquet files.
-use crate::DataFrame;
 use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
+use crate::{DataFrame, Series};
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
 use bytes::Bytes;
@@ -221,8 +221,8 @@ impl Read for FileAt {
         let read = std::os::unix::fs::FileExt::read_at(self.0.as_ref(), buf, self.1)?;
         #[cfg(windows)]
         let read = std::os::windows::fs::FileExt::seek_read(self.0.as_ref(), buf, self.1)?;
-        // Elsewhere through the shared cursor, so `read_all` keeps to one
-        // reader there.
+        // Elsewhere through the shared cursor, so `read_all` and
+        // `ScanChunks::read` keep to one reader there.
         #[cfg(not(any(unix, windows)))]
         let read = {
             use std::io::{Seek, SeekFrom};
@@ -343,39 +343,82 @@ fn read_apart(file: &ParquetFile, indices: &[usize], schema: &SchemaRef) -> Opti
 /// A lazy scan's file cut into chunks of consecutive row groups, for the
 /// streaming executor, which decodes one chunk at a time instead of the
 /// whole file (see [`scan_chunks`]).
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
-pub(crate) struct ScanChunks;
+pub(crate) struct ScanChunks {
+    file: ParquetFile,
+    // The root columns read, in file order.
+    indices: Vec<usize>,
+    // Their schema.
+    schema: SchemaRef,
+    chunks: Vec<Chunk>,
+}
+
+// Consecutive row groups decoded together: `groups`, holding `rows` rows.
+struct Chunk {
+    groups: Vec<usize>,
+    rows: usize,
+}
 
 /// The file at `path` for a lazy scan as [`read_scan`] reads it (same
 /// checks and errors first, same columns), cut into chunks: each holds
 /// consecutive row groups, as few as give at least `min_rows` rows (fewer
 /// at the end of the file). Row groups without rows are left out.
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
 pub(crate) fn scan_chunks(
     path: &str,
     expected: &SchemaRef,
     projection: Option<&[Arc<str>]>,
     min_rows: usize,
 ) -> Result<ScanChunks, RusticFramesError> {
-    let _ = (path, expected, projection, min_rows);
-    todo!("M4: reading Parquet scans in chunks")
+    let file = open(path)?;
+    check_unchanged(path, expected, file.schema())?;
+    let indices = match projection {
+        None => (0..file.schema().fields().len()).collect(),
+        Some(columns) => indices_of(file.schema(), columns)?,
+    };
+    let schema = SchemaRef::new(file.schema().project(&indices)?);
+    let mut chunks: Vec<Chunk> = Vec::new();
+    for (group, metadata) in file.metadata.metadata().row_groups().iter().enumerate() {
+        let rows = usize::try_from(metadata.num_rows()).map_err(|_| {
+            RusticFramesError::InvalidSchema(format!(
+                "row group {group} has {} rows",
+                metadata.num_rows()
+            ))
+        })?;
+        if rows == 0 {
+            continue;
+        }
+        match chunks.last_mut() {
+            Some(chunk) if chunk.rows < min_rows => {
+                chunk.groups.push(group);
+                chunk.rows += rows;
+            }
+            _ => chunks.push(Chunk {
+                groups: vec![group],
+                rows,
+            }),
+        }
+    }
+    Ok(ScanChunks {
+        file,
+        indices,
+        schema,
+        chunks,
+    })
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
 impl ScanChunks {
     /// The number of chunks.
     pub(crate) fn len(&self) -> usize {
-        todo!("M4: reading Parquet scans in chunks")
+        self.chunks.len()
     }
 
     /// The rows of the whole file.
     pub(crate) fn rows(&self) -> usize {
-        todo!("M4: reading Parquet scans in chunks")
+        self.chunks.iter().map(|c| c.rows).sum()
     }
 
     /// The schema of every chunk read.
     pub(crate) fn schema(&self) -> &SchemaRef {
-        todo!("M4: reading Parquet scans in chunks")
+        &self.schema
     }
 
     /// The rows of chunk `i` in batches of `batch_rows` rows (the last one
@@ -385,8 +428,57 @@ impl ScanChunks {
     /// panics or does not decode into those batches: the caller then reads
     /// the file with `read_scan`, for its result or its error.
     pub(crate) fn read(&self, i: usize, batch_rows: usize) -> Option<Vec<DataFrame>> {
-        let _ = (i, batch_rows);
-        todo!("M4: reading Parquet scans in chunks")
+        use arrow::array::ArrayRef;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let chunk = self.chunks.get(i)?;
+        let batches = chunk.rows.div_ceil(batch_rows);
+        let column = |c: usize| -> Option<Vec<ArrayRef>> {
+            let builder = self.file.builder();
+            let mask = ProjectionMask::roots(builder.parquet_schema(), [c]);
+            let reader = builder
+                .with_row_groups(chunk.groups.clone())
+                .with_projection(mask)
+                .with_batch_size(batch_rows)
+                .build()
+                .ok()?;
+            let arrays: Vec<ArrayRef> = reader
+                .map(|batch| batch.ok().map(|b| Arc::clone(b.column(0))))
+                .collect::<Option<_>>()?;
+            let sizes_ok = arrays.len() == batches
+                && arrays
+                    .iter()
+                    .enumerate()
+                    .all(|(b, a)| a.len() == batch_rows.min(chunk.rows - b * batch_rows));
+            sizes_ok.then_some(arrays)
+        };
+        let decode = |c: usize| catch_unwind(AssertUnwindSafe(|| column(c))).ok().flatten();
+        // Elsewhere than on Unix and Windows, readers share the file's
+        // cursor (see `FileAt`), so they take turns.
+        #[cfg(feature = "rayon")]
+        let columns: Vec<Option<Vec<ArrayRef>>> = if cfg!(any(unix, windows)) {
+            use rayon::prelude::*;
+            self.indices.par_iter().map(|&c| decode(c)).collect()
+        } else {
+            self.indices.iter().map(|&c| decode(c)).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let columns: Vec<Option<Vec<ArrayRef>>> = self.indices.iter().map(|&c| decode(c)).collect();
+        let mut columns: Vec<std::vec::IntoIter<ArrayRef>> = columns
+            .into_iter()
+            .map(|c| c.map(Vec::into_iter))
+            .collect::<Option<_>>()?;
+        (0..batches)
+            .map(|_| {
+                let series = self
+                    .schema
+                    .fields()
+                    .iter()
+                    .zip(columns.iter_mut())
+                    .map(|(field, arrays)| Some(Series::new(field.name(), arrays.next()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                DataFrame::new(series).ok()
+            })
+            .collect()
     }
 }
 
@@ -872,7 +964,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
     fn parquet_scan_chunks_hold_whole_row_groups_in_batches() {
         // Row groups of 40,000, 40,000, 40,000 and 30,000 rows.
         let written = wide_frame(150_000);
@@ -906,7 +997,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
     fn parquet_scan_chunks_fail_like_read_scan() {
         let written = wide_frame(1_000);
         let file = file_with(&written, "chunks_errors", small_pages().build());
@@ -933,7 +1023,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
     fn parquet_scan_chunks_do_not_read_a_corrupt_chunk() {
         let n = 70_000;
         let written = DataFrame::new(vec![

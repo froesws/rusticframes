@@ -85,6 +85,8 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
         // The pipeline steps `ops` (in the order they apply) over the last
         // result, which they replace.
         Stream(Vec<&'a LogicalPlan>),
+        // The pipeline steps `ops` over a Parquet scan.
+        Scan(&'a LogicalPlan, Vec<&'a LogicalPlan>),
     }
     let mut todo = vec![Step::Visit(plan)];
     let mut results: Vec<DataFrame> = Vec::new();
@@ -93,8 +95,12 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
             Step::Visit(node) if node.inputs().is_empty() => results.push(leaf(node, mode)?),
             Step::Visit(node) if matches!(mode, Mode::Stream(_)) && stream::streams(node) => {
                 let (ops, source) = pipeline(node);
-                todo.push(Step::Stream(ops));
-                todo.push(Step::Visit(source));
+                if let LogicalPlan::ParquetScan { .. } = source {
+                    todo.push(Step::Scan(source, ops));
+                } else {
+                    todo.push(Step::Stream(ops));
+                    todo.push(Step::Visit(source));
+                }
             }
             Step::Visit(node) => {
                 todo.push(Step::Apply(node));
@@ -109,6 +115,7 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                 let input = results.pop().expect("the pipeline's source ran");
                 results.push(stream::over_frame(input, &ops, morsels(mode))?);
             }
+            Step::Scan(scan, ops) => results.push(stream::over_scan(scan, &ops, morsels(mode))?),
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
