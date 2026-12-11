@@ -4,11 +4,14 @@
 //! eager method per node, called with the arguments the user gave. Both
 //! [`collect`] and [`schema`] walk the plan with it, `schema` over zero-row
 //! copies of the sources, so a plan's schema, its errors and its results
-//! all come from the same eager code.
+//! all come from the same eager code. With streaming on, `collect` runs
+//! each chain of filters, `select`s and `with_columns` as a pipeline over
+//! morsels of its input (see [`stream`](super::stream)), which still calls
+//! `apply`, once per morsel and step.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
-use super::stream::Morsels;
+use super::stream::{self, Morsels};
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -17,11 +20,14 @@ use arrow::array::RecordBatch;
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use std::sync::Arc;
 
-// What a leaf gives the walk.
+// What a leaf gives the walk, and how the walk runs the plan.
 #[derive(Clone, Copy)]
 enum Mode {
-    // The data itself.
+    // The data itself, every node over its inputs' whole results.
     Data,
+    // The data, with chains of pipeline steps over a source streamed in
+    // morsels cut as `Morsels` says.
+    Stream(Morsels),
     // A zero-row frame with the leaf's schema.
     Schema,
 }
@@ -45,9 +51,13 @@ pub(super) fn collect_in(
     morsels: Morsels,
 ) -> Result<DataFrame, RusticFramesError> {
     debug_assert!(morsels.rows > 0 && morsels.chunk_rows > 0, "empty morsels");
-    // M4: nothing streams yet.
     run(plan, Mode::Schema)?;
-    run(&optimize(plan, options), Mode::Data)
+    let mode = if options.streaming {
+        Mode::Stream(morsels)
+    } else {
+        Mode::Data
+    };
+    run(&optimize(plan, options), mode)
 }
 
 /// The names and dtypes of `plan`'s result, every field nullable.
@@ -63,19 +73,29 @@ pub(crate) fn schema(plan: &LogicalPlan) -> Result<SchemaRef, RusticFramesError>
 
 // Post-order walk: the inputs from left to right, then the node, so the
 // first error is the one the same eager chain gives. Iterative, with an
-// explicit work list, so a plan of any depth runs in constant stack.
+// explicit work list, so a plan of any depth runs in constant stack. A
+// pipeline (`Mode::Stream`) runs where its last step would, after its
+// source, and gives that step's result or the chain's first error.
 fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
     enum Step<'a> {
         // Run the node's inputs, then the node.
         Visit(&'a LogicalPlan),
         // The node's inputs are the last results; replace them by its own.
         Apply(&'a LogicalPlan),
+        // The pipeline steps `ops` (in the order they apply) over the last
+        // result, which they replace.
+        Stream(Vec<&'a LogicalPlan>),
     }
     let mut todo = vec![Step::Visit(plan)];
     let mut results: Vec<DataFrame> = Vec::new();
     while let Some(step) = todo.pop() {
         match step {
             Step::Visit(node) if node.inputs().is_empty() => results.push(leaf(node, mode)?),
+            Step::Visit(node) if matches!(mode, Mode::Stream(_)) && stream::streams(node) => {
+                let (ops, source) = pipeline(node);
+                todo.push(Step::Stream(ops));
+                todo.push(Step::Visit(source));
+            }
             Step::Visit(node) => {
                 todo.push(Step::Apply(node));
                 // Pushed in reverse, so the leftmost input runs first.
@@ -85,16 +105,41 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                 let inputs = results.split_off(results.len() - node.inputs().len());
                 results.push(apply(node, inputs)?);
             }
+            Step::Stream(ops) => {
+                let input = results.pop().expect("the pipeline's source ran");
+                results.push(stream::over_frame(input, &ops, morsels(mode))?);
+            }
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
+}
+
+// The pipeline that ends at `top`, a pipeline step: its steps in the order
+// they apply, and the node below the first one, its source.
+fn pipeline(top: &LogicalPlan) -> (Vec<&LogicalPlan>, &LogicalPlan) {
+    let mut ops = Vec::new();
+    let mut node = top;
+    while stream::streams(node) {
+        ops.push(node);
+        node = node.inputs()[0];
+    }
+    ops.reverse();
+    (ops, node)
+}
+
+// The morsels of a streaming walk.
+fn morsels(mode: Mode) -> Morsels {
+    match mode {
+        Mode::Stream(morsels) => morsels,
+        Mode::Data | Mode::Schema => unreachable!("only a streaming walk has pipelines"),
+    }
 }
 
 // What a leaf gives the walk in `mode`.
 fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
     match node {
         LogicalPlan::DataFrameScan { df } => Ok(match mode {
-            Mode::Data => df.clone(),
+            Mode::Data | Mode::Stream(_) => df.clone(),
             Mode::Schema => df.head(0),
         }),
         LogicalPlan::ParquetScan {
@@ -105,7 +150,7 @@ fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> 
             // The file must still have the schema the plan was checked
             // against, or the result could break the plan's promises
             // (`schema()`, and the validation `collect` did).
-            Mode::Data => read_scan(path, schema, projection.as_deref()),
+            Mode::Data | Mode::Stream(_) => read_scan(path, schema, projection.as_deref()),
             Mode::Schema => {
                 let schema = scan_schema(schema, projection.as_deref())?;
                 batch_to_dataframe(&schema, RecordBatch::new_empty(Arc::clone(&schema)))
@@ -130,9 +175,12 @@ pub(super) fn zero_rows(
     }
 }
 
-// The one eager call of an inner node, over its inputs' results (in
-// `LogicalPlan::inputs` order).
-fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, RusticFramesError> {
+/// The one eager call of an inner node, over its inputs' results (in
+/// [`LogicalPlan::inputs`] order).
+pub(super) fn apply(
+    node: &LogicalPlan,
+    inputs: Vec<DataFrame>,
+) -> Result<DataFrame, RusticFramesError> {
     match node {
         LogicalPlan::Filter { predicate, .. } => inputs[0].filter(predicate.clone()),
         LogicalPlan::Select { exprs, .. } => inputs[0].select(exprs.iter().cloned()),

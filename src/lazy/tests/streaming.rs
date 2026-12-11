@@ -141,7 +141,6 @@ fn check_inputs(
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_streaming_is_on_by_default_and_not_a_rewrite() {
     // The builder is `const`.
     const WHOLE_STEPS: OptimizeOptions = OptimizeOptions::new().streaming(false);
@@ -157,7 +156,6 @@ fn test_streaming_is_on_by_default_and_not_a_rewrite() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_filters_stream_like_eager() {
     check_inputs(
         |df| df.lazy().filter(col("i32").gt(lit(0))),
@@ -176,7 +174,6 @@ fn test_filters_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_selects_and_with_columns_stream_like_eager() {
     let exprs = || {
         vec![
@@ -208,7 +205,6 @@ fn test_selects_and_with_columns_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_chains_without_a_filter_run_like_eager() {
     // Every row goes through: the steps run whole, sharing columns.
     let exprs = || [(col("i64") * lit(2)).alias("twice"), col("s")];
@@ -222,7 +218,6 @@ fn test_chains_without_a_filter_run_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_chains_stream_like_eager() {
     let lazy = |df: &DataFrame| {
         df.lazy()
@@ -251,7 +246,6 @@ fn test_chains_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_zero_columns_stream_like_eager() {
     // A chain through no columns at all: every frame without columns has
     // no rows.
@@ -279,7 +273,6 @@ fn test_zero_columns_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_pipelines_over_whole_input_steps_stream_like_eager() {
     // A pipeline whose source is the result of a sort, a group-by, a join
     // or a concat, and pipelines under them.
@@ -342,7 +335,6 @@ fn overflowing() -> DataFrame {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_streamed_errors_are_the_eager_chains() {
     let df = overflowing();
     // Keeps every row.
@@ -385,7 +377,6 @@ fn test_streamed_errors_are_the_eager_chains() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_a_deep_pipeline_streams_on_a_small_stack() {
     on_small_stack(|| {
         let df = DataFrame::new(vec![Series::from("x", (0..20).collect::<Vec<i64>>())]).unwrap();
@@ -403,7 +394,6 @@ fn test_a_deep_pipeline_streams_on_a_small_stack() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_streaming_leaves_explain_alone() {
     let df = fixture();
     let lf = df
@@ -451,7 +441,6 @@ fn parquet_file(df: &DataFrame, group_rows: usize, offset_index: bool) -> TempFi
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_pipelines_over_parquet_scans_stream_like_eager() {
     let written = forty_rows();
     for (group_rows, offset_index) in [(7, true), (7, false), (40, true), (13, false)] {
@@ -490,7 +479,6 @@ fn test_pipelines_over_parquet_scans_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_a_parquet_scan_without_rows_streams_like_eager() {
     let written = fixture().head(0);
     let file = parquet_file(&written, 7, true);
@@ -507,7 +495,6 @@ fn test_a_parquet_scan_without_rows_streams_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_streamed_scan_errors_are_the_eager_chains() {
     // `a + 1` fails in the first row group, and a page of `pad` in the last
     // one cannot be decoded: reading the file comes first.
@@ -561,7 +548,6 @@ fn test_streamed_scan_errors_are_the_eager_chains() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_default_morsels_stream_large_inputs() {
     // 150,000 rows: three morsels of 65,536 rows at most, in memory or read
     // in row groups of 40,000 (a chunk of four), with and without an offset

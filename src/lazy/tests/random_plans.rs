@@ -1055,7 +1055,6 @@ fn test_random_plans_match_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming executor not implemented yet"]
 fn test_random_plans_stream_like_whole_steps() {
     // The same plans, streamed in tiny morsels on every pool, with every
     // rule and with none, against each plan run with whole steps.

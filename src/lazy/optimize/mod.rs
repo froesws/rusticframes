@@ -49,8 +49,8 @@ pub struct OptimizeOptions {
     pub projection_pushdown: bool,
     /// Run each chain of filters, `select`s and `with_columns` over slices
     /// of its input in parallel, without materializing the steps between
-    /// them (default `true`). Not a rewrite: [`OptimizeOptions::none`]
-    /// keeps it on.
+    /// them (default `true`; see [Streaming](super#streaming)). Not a
+    /// rewrite: [`OptimizeOptions::none`] keeps it on.
     pub streaming: bool,
 }
 
@@ -109,6 +109,17 @@ impl OptimizeOptions {
     }
 
     /// Sets [`streaming`](OptimizeOptions::streaming).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, OptimizeOptions, Series, col, lit};
+    ///
+    /// let df = DataFrame::new(vec![Series::from("x", vec![3i32, 1, 2])]).unwrap();
+    /// let lf = df.lazy().filter(col("x").gt(lit(1)));
+    /// let whole_steps = OptimizeOptions::new().streaming(false);
+    /// assert_eq!(lf.collect_with(whole_steps).unwrap(), lf.collect().unwrap());
+    /// ```
     #[must_use]
     pub const fn streaming(mut self, on: bool) -> Self {
         self.streaming = on;

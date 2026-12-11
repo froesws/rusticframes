@@ -209,6 +209,28 @@
 //! [`scan_parquet`] still compares its whole footer schema, so a changed
 //! file gives the same [`RusticFramesError::SchemaMismatch`] either way.
 //!
+//! # Streaming
+//!
+//! [`collect`](LazyFrame::collect) streams by default: each chain of
+//! filters, `select`s and `with_columns` that has a filter, over one source
+//! (a frame, a Parquet scan read whole, or the result of a step that needs
+//! its whole input), runs as a pipeline. The source is cut into slices of
+//! 65,536 rows, which go through the whole chain in parallel (with the
+//! `rayon` feature, on the current thread pool) and are then stacked in
+//! order. The steps of a chain are never materialized over the whole input.
+//! A chain without a filter keeps every row: it runs as without streaming,
+//! which shares the columns it does not change. Steps that need their whole
+//! input (group-by, join, sort, top-k, head, concat) run over the collected
+//! rows, as without streaming.
+//!
+//! Streaming changes neither results nor errors. Each streamed step
+//! computes a row from that row alone and the slices are stacked in their
+//! order, so the result is the same bit for bit with any number of
+//! threads. When a slice fails, the chain runs again over its whole input
+//! without streaming, so the error is the eager chain's (an overflow at the
+//! same row index, the first failing expression of a `select`).
+//! [`OptimizeOptions::streaming`] turns streaming off.
+//!
 //! # Errors
 //!
 //! Building a plan never fails. [`LazyFrame::schema`] and
