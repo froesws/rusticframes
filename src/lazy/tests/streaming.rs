@@ -729,7 +729,6 @@ fn buffers(data: &arrow::array::ArrayData) -> Vec<(usize, usize)> {
 }
 
 #[test]
-#[ignore = "M4: bounded collect buffers not implemented yet"]
 fn test_streamed_results_hold_about_what_they_use() {
     // A million rows filtered to three: the collected columns hold about
     // the three rows' bytes, not room for every input row.

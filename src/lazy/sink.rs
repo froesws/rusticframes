@@ -1,16 +1,25 @@
 //! The ordered Collect sink of the streaming executor.
 //!
 //! The results of a pipeline's morsels are appended, in morsel order, to
-//! columns that grow (by `realloc`, which large buffers do without copying),
-//! and each result is freed as soon as it is copied. Concatenating all the
-//! results at the end would also copy every value once, but it keeps
-//! all of them alive until then; freed together at the end, the
-//! allocator's arenas keep most of their memory, and the process peaks at
-//! about twice the result. Appending as the morsels finish lets the
-//! next morsels reuse that memory. A pipeline never has more rows than its
-//! input, so fixed-width values, booleans, validity and offsets are
-//! allocated once for that many rows: only the pages written are ever
-//! resident, and no buffer is copied to grow.
+//! columns that grow, and each result is freed as soon as it is copied.
+//! Concatenating all the results at the end would also copy every value
+//! once, but it keeps all of them alive until then; freed together at the
+//! end, the allocator's arenas keep most of their memory, and the process
+//! peaks at about twice the result. Appending as the morsels finish lets
+//! the next morsels reuse that memory.
+//!
+//! A pipeline never has more rows than its input, so each fixed-width,
+//! boolean, validity and offsets buffer starts with room for every input
+//! row, up to [`FIRST_BYTES`]: only the pages written are ever resident,
+//! and up to that size no buffer is copied to grow. Past it a buffer
+//! doubles as it fills, so the reservation made up front stays modest
+//! however large the input (a filtered scan of a huge file would otherwise
+//! ask for more than the allocator may grant). Growing copies the buffer:
+//! Arrow aligns buffers to 64 bytes or more, past what `realloc` keeps, so
+//! the standard allocator allocates, copies and frees. A finished buffer
+//! more than half empty, as one is when a filter drops most rows, is
+//! copied to one that fits, so a result never holds more than about twice
+//! the memory it uses.
 //!
 //! Fixed-width columns (numbers, dates, timestamps, decimals), booleans and
 //! `Utf8`/`Binary` columns grow in place. Any other column keeps its parts
@@ -19,13 +28,17 @@
 use crate::{DataFrame, Series};
 use arrow::array::{Array, ArrayRef, AsArray, BinaryArray, BooleanArray, StringArray, make_array};
 use arrow::array::{ArrayData, BooleanBufferBuilder};
-use arrow::buffer::{MutableBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
+use arrow::buffer::{BooleanBuffer, Buffer, MutableBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
 
 /// Columns of other types concatenate their parts at the end this many at
 /// a time, each part freed once its column is whole, so that needs memory
 /// for two more columns, not for a second copy of the result.
 const CONCAT_COLUMNS: usize = 2;
+
+/// The most bytes a buffer has room for before it first grows: the 8-byte
+/// values of 8,388,608 rows (TPC-H `lineitem` has 6,001,215 at SF1).
+const FIRST_BYTES: usize = 64 << 20;
 
 /// Morsel results stacked in order (see the [module documentation](self)).
 pub(super) struct Collector {
@@ -38,7 +51,7 @@ pub(super) struct Collector {
 impl Collector {
     /// A collector of frames with `first`'s columns (names, dtypes and date
     /// formats), holding no rows yet, for at most `rows` rows (more only
-    /// cost reallocations).
+    /// cost reallocations; see the [module documentation](self)).
     pub(super) fn new(first: &DataFrame, rows: usize) -> Collector {
         let template = first.head(0).columns().to_vec();
         let columns = template
@@ -111,7 +124,7 @@ impl Collector {
 // One growing column.
 struct Column {
     dtype: DataType,
-    // The rows it has room for.
+    // The rows it will have at most.
     rows: usize,
     len: usize,
     // The validity of the rows so far, once some row is null.
@@ -136,12 +149,13 @@ enum Values {
 }
 
 impl Column {
-    // An empty column of `dtype` with room for `rows` rows.
+    // An empty column of `dtype` for at most `rows` rows, with room for
+    // them up to [`FIRST_BYTES`] a buffer.
     fn new(dtype: &DataType, rows: usize) -> Column {
         let values = match dtype {
-            DataType::Boolean => Values::Boolean(BooleanBufferBuilder::new(rows)),
+            DataType::Boolean => Values::Boolean(BooleanBufferBuilder::new(bits_room(rows))),
             DataType::Utf8 | DataType::Binary => {
-                let mut offsets = MutableBuffer::new((rows + 1) * size_of::<i32>());
+                let mut offsets = MutableBuffer::new(bytes_room(rows + 1, size_of::<i32>()));
                 offsets.push(0i32);
                 Values::Bytes {
                     offsets,
@@ -151,7 +165,7 @@ impl Column {
             _ => match dtype.primitive_width() {
                 Some(width) => Values::Fixed {
                     width,
-                    bytes: MutableBuffer::new(rows * width),
+                    bytes: MutableBuffer::new(bytes_room(rows, width)),
                 },
                 None => Values::Parts(Vec::new()),
             },
@@ -206,7 +220,7 @@ impl Column {
         match (array.nulls(), &mut self.nulls) {
             (Some(valid), Some(nulls)) => nulls.append_buffer(valid.inner()),
             (Some(valid), None) => {
-                let mut nulls = BooleanBufferBuilder::new(self.rows.max(self.len + n));
+                let mut nulls = BooleanBufferBuilder::new(bits_room(self.rows).max(self.len + n));
                 nulls.append_n(self.len, true);
                 nulls.append_buffer(valid.inner());
                 self.nulls = Some(nulls);
@@ -218,9 +232,11 @@ impl Column {
         true
     }
 
-    // The column as one array.
+    // The column as one array, its buffers no larger than they need be.
     fn finish(self) -> Option<ArrayRef> {
-        let nulls = self.nulls.map(|mut b| NullBuffer::new(b.finish()));
+        let nulls = self
+            .nulls
+            .map(|mut b| NullBuffer::new(shrunk_bits(b.finish())));
         match self.values {
             Values::Parts(parts) => {
                 let refs: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
@@ -229,26 +245,59 @@ impl Column {
             Values::Fixed { bytes, .. } => {
                 let data = ArrayData::builder(self.dtype)
                     .len(self.len)
-                    .add_buffer(bytes.into())
+                    .add_buffer(shrunk(bytes))
                     .nulls(nulls)
                     .build()
                     .ok()?;
                 Some(make_array(data))
             }
-            Values::Boolean(mut bits) => {
-                Some(std::sync::Arc::new(BooleanArray::new(bits.finish(), nulls)))
-            }
+            Values::Boolean(mut bits) => Some(std::sync::Arc::new(BooleanArray::new(
+                shrunk_bits(bits.finish()),
+                nulls,
+            ))),
             Values::Bytes { offsets, bytes } => {
-                let offsets = OffsetBuffer::new(ScalarBuffer::<i32>::from(offsets));
+                let offsets = OffsetBuffer::new(ScalarBuffer::<i32>::from(shrunk(offsets)));
+                let bytes = shrunk(bytes);
                 Some(match self.dtype {
-                    DataType::Utf8 => std::sync::Arc::new(
-                        StringArray::try_new(offsets, bytes.into(), nulls).ok()?,
-                    ) as ArrayRef,
-                    _ => std::sync::Arc::new(
-                        BinaryArray::try_new(offsets, bytes.into(), nulls).ok()?,
-                    ),
+                    DataType::Utf8 => {
+                        std::sync::Arc::new(StringArray::try_new(offsets, bytes, nulls).ok()?)
+                            as ArrayRef
+                    }
+                    _ => std::sync::Arc::new(BinaryArray::try_new(offsets, bytes, nulls).ok()?),
                 })
             }
         }
     }
+}
+
+// The bytes of room for `rows` values of `width` bytes, up to
+// [`FIRST_BYTES`].
+fn bytes_room(rows: usize, width: usize) -> usize {
+    rows.saturating_mul(width).min(FIRST_BYTES)
+}
+
+// The bits of room for `rows` bits, up to [`FIRST_BYTES`].
+fn bits_room(rows: usize) -> usize {
+    rows.min(FIRST_BYTES * 8)
+}
+
+// `bytes` as a buffer, copied to one that fits if it is more than half
+// empty.
+fn shrunk(bytes: MutableBuffer) -> Buffer {
+    fit(bytes.into())
+}
+
+// `bits` (built from offset 0), copied to a buffer that fits if theirs is
+// more than half empty.
+fn shrunk_bits(bits: BooleanBuffer) -> BooleanBuffer {
+    let len = bits.len();
+    BooleanBuffer::new(fit(bits.into_inner()), 0, len)
+}
+
+// `buffer`, copied to one that fits if it is more than half empty.
+fn fit(mut buffer: Buffer) -> Buffer {
+    if buffer.capacity() > 2 * buffer.len() {
+        buffer.shrink_to_fit();
+    }
+    buffer
 }
