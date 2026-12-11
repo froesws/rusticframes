@@ -943,6 +943,52 @@ const RULES: [(&str, OptimizeOptions); 4] = [
     ),
 ];
 
+// One random chain.
+struct Case {
+    // The chain built lazily.
+    lf: LazyFrame,
+    // The eager chain's result.
+    eager: Result<DataFrame, RusticFramesError>,
+    // The kinds of its operations, in order.
+    kinds: Vec<usize>,
+    // Whether it ends in a shape the rules rewrite.
+    tail: bool,
+    // The Parquet file it scans (removed on drop), if any.
+    file: Option<TempFile>,
+}
+
+fn random_case(rng: &mut StdRng) -> Case {
+    let frame = random_frame(rng);
+    let (mut lf, source, file) = random_source(rng, frame);
+    let mut eager = Ok(source);
+    let mut kinds = Vec::new();
+    let steps = rng.random_range(1..=6);
+    let tail = rng.random_bool(0.4).then(|| random_tail(rng));
+    for step in 0..steps + if tail.is_some() { 2 } else { 0 } {
+        let Ok(df) = &eager else { break };
+        let op = match tail {
+            Some(pair) if step >= steps => {
+                let kind = pair[step - steps];
+                match op_of_kind(rng, df, step, kind) {
+                    Some(op) => op,
+                    None => random_op(rng, df, step),
+                }
+            }
+            _ => random_op(rng, df, step),
+        };
+        kinds.push(op.kind());
+        lf = lazy_step(&lf, &op);
+        eager = eager_step(df, &op);
+    }
+    Case {
+        lf,
+        eager,
+        kinds,
+        tail: tail.is_some(),
+        file,
+    }
+}
+
 #[test]
 fn test_random_plans_match_eager() {
     let mut rng = StdRng::seed_from_u64(SEED);
@@ -952,35 +998,19 @@ fn test_random_plans_match_eager() {
     // How many valid plans each rule alone rewrites.
     let mut rewritten = [0usize; RULES.len()];
     for case in 0..PLANS {
-        let frame = random_frame(&mut rng);
-        let (mut lf, source, _file) = random_source(&mut rng, frame);
-        let scanned = _file.is_some();
-        let mut eager = Ok(source);
-        let mut kinds = Vec::new();
-        let steps = rng.random_range(1..=6);
-        let tail = rng.random_bool(0.4).then(|| random_tail(&mut rng));
-        for step in 0..steps + if tail.is_some() { 2 } else { 0 } {
-            let Ok(df) = &eager else { break };
-            let op = match tail {
-                Some(pair) if step >= steps => {
-                    let kind = pair[step - steps];
-                    match op_of_kind(&mut rng, df, step, kind) {
-                        Some(op) => op,
-                        None => random_op(&mut rng, df, step),
-                    }
-                }
-                _ => random_op(&mut rng, df, step),
-            };
-            kinds.push(op.kind());
-            lf = lazy_step(&lf, &op);
-            eager = eager_step(df, &op);
-        }
+        let Case {
+            lf,
+            eager,
+            kinds,
+            tail,
+            file,
+        } = random_case(&mut rng);
         match compare(case, &lf, eager) {
             Err(e) => value_errors += usize::from(data_dependent(&e)),
             Ok(_) => {
                 valid += 1;
-                tails += usize::from(tail.is_some());
-                scans += usize::from(scanned);
+                tails += usize::from(tail);
+                scans += usize::from(file.is_some());
                 for k in kinds {
                     valid_ops[k] += 1;
                 }
