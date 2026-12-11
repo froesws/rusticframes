@@ -31,6 +31,7 @@
 
 pub(crate) mod agg;
 pub(crate) mod arith;
+pub(crate) mod cmp;
 
 use arrow::buffer::NullBuffer;
 use std::ops::Range;

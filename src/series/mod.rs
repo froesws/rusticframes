@@ -119,14 +119,15 @@ impl IntoDatum for String {
 }
 
 macro_rules! impl_comparison_op {
-    ($func_name:ident, $kernel:path, $not_equal:expr, $doc:expr) => {
+    ($func_name:ident, $op:ident, $doc:expr) => {
         #[doc = $doc]
         pub fn $func_name(
             &self,
             value: impl crate::IntoDatum,
         ) -> Result<Series, RusticFramesError> {
             let datum = value.into_datum();
-            let mask = crate::series::comparison::compare(self, &datum, $kernel, $not_equal)?;
+            let mask =
+                crate::series::comparison::compare(self, &datum, crate::kernels::cmp::CmpOp::$op)?;
             Ok(Series::new(self.name(), std::sync::Arc::new(mask)))
         }
     };

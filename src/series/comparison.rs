@@ -9,6 +9,7 @@
 
 use crate::dtype::is_float;
 use crate::error::RusticFramesError;
+use crate::kernels::cmp::CmpOp;
 use crate::series::Series;
 use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, Scalar};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
@@ -21,13 +22,22 @@ type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
 /// Compares `lhs` with `rhs` using an Arrow kernel, then fixes up float
 /// columns so that the result follows IEEE and pandas, not Arrow's total order:
 /// `-0.0` and `0.0` are equal, and every comparison involving NaN is false
-/// except `!=` (`not_equal` is `true` for the `!=` kernel). Nulls stay null.
+/// except `!=`. Nulls stay null.
 pub(crate) fn compare(
     lhs: &Series,
     rhs: &dyn Datum,
-    kernel: Kernel,
-    not_equal: bool,
+    op: CmpOp,
 ) -> Result<BooleanArray, RusticFramesError> {
+    use arrow::compute::kernels::cmp;
+    let kernel: Kernel = match op {
+        CmpOp::Eq => cmp::eq,
+        CmpOp::Ne => cmp::neq,
+        CmpOp::Lt => cmp::lt,
+        CmpOp::Le => cmp::lt_eq,
+        CmpOp::Gt => cmp::gt,
+        CmpOp::Ge => cmp::gt_eq,
+    };
+    let not_equal = op == CmpOp::Ne;
     let (right, is_scalar) = rhs.get();
     let left: &dyn Array = lhs.data().as_ref();
     if !is_float(left.data_type()) && !is_float(right.data_type()) {
@@ -158,8 +168,7 @@ fn apply_nan(not_equal: bool, mask: BooleanArray, nan: &BooleanArray) -> Boolean
 impl Series {
     impl_comparison_op!(
         greater_than,
-        arrow::compute::kernels::cmp::gt,
-        false,
+        Gt,
         "Returns `true` where values are **greater than** `value`.\n\n\
          Produces a boolean `Series` suitable as a filter mask.\n\n\
          # Examples\n\n\
@@ -173,8 +182,7 @@ impl Series {
     );
     impl_comparison_op!(
         less_than,
-        arrow::compute::kernels::cmp::lt,
-        false,
+        Lt,
         "Returns `true` where values are **less than** `value`.\n\n\
          # Examples\n\n\
          ```\n\
@@ -187,8 +195,7 @@ impl Series {
     );
     impl_comparison_op!(
         equal,
-        arrow::compute::kernels::cmp::eq,
-        false,
+        Eq,
         "Returns `true` where values are **equal to** `value`.\n\n\
          Textual values are accepted directly via [`crate::IntoDatum`].\n\n\
          # Examples\n\n\
@@ -206,8 +213,7 @@ impl Series {
     );
     impl_comparison_op!(
         not_equal,
-        arrow::compute::kernels::cmp::neq,
-        true,
+        Ne,
         "Returns `true` where values are **not equal to** `value`.\n\n\
          # Examples\n\n\
          ```\n\
@@ -220,8 +226,7 @@ impl Series {
     );
     impl_comparison_op!(
         greater_than_or_equal,
-        arrow::compute::kernels::cmp::gt_eq,
-        false,
+        Ge,
         "Returns `true` where values are **greater than or equal to** `value`.\n\n\
          # Examples\n\n\
          ```\n\
@@ -234,8 +239,7 @@ impl Series {
     );
     impl_comparison_op!(
         less_than_or_equal,
-        arrow::compute::kernels::cmp::lt_eq,
-        false,
+        Le,
         "Returns `true` where values are **less than or equal to** `value`.\n\n\
          # Examples\n\n\
          ```\n\
