@@ -244,7 +244,7 @@ mod tests;
 use crate::dataframe::join::JoinType;
 use crate::{
     AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError,
-    SortOptions,
+    SelectItem, SortOptions,
 };
 use arrow::datatypes::SchemaRef;
 pub use optimize::OptimizeOptions;
@@ -400,10 +400,14 @@ impl LazyFrame {
     /// );
     /// assert_eq!(lf.collect().unwrap(), df.select([revenue]).unwrap());
     /// ```
-    pub fn select<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
+    pub fn select<I>(&self, exprs: I) -> LazyFrame
+    where
+        I: IntoIterator,
+        I::Item: SelectItem,
+    {
         LazyFrame::new(LogicalPlan::Select {
             input: Arc::clone(&self.plan),
-            exprs: exprs.into_iter().collect(),
+            exprs: exprs.into_iter().map(SelectItem::into_expr).collect(),
         })
     }
 

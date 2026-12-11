@@ -61,7 +61,7 @@ pub use dataframe::groupby::{AggExpr, GroupByOptions};
 pub use dataframe::join::JoinOptions;
 pub use dataframe::sort::SortOptions;
 pub use error::RusticFramesError;
-pub use expr::{BinaryOp, Expr, Literal, col, lit, lit_date};
+pub use expr::{BinaryOp, Expr, Literal, SelectItem, col, lit, lit_date};
 pub use io::csv::{read_csv, write_csv};
 pub use io::parquet::{read_parquet, read_parquet_columns, write_parquet};
 pub use kernels::{SimdLevel, simd_level};

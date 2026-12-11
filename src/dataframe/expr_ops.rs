@@ -1,7 +1,7 @@
 //! Expression-driven column operations: [`DataFrame::with_columns`] and
 //! [`DataFrame::select`].
 
-use crate::{DataFrame, Expr, RusticFramesError, Series};
+use crate::{DataFrame, Expr, RusticFramesError, SelectItem, Series};
 use std::collections::HashSet;
 
 impl DataFrame {
@@ -83,13 +83,14 @@ impl DataFrame {
     /// assert_eq!(out.column_names(), vec!["revenue", "tag"]);
     /// assert_eq!(out.row(1).unwrap(), vec!["150", "x"]);
     /// ```
-    pub fn select<I: IntoIterator<Item = Expr>>(
-        &self,
-        exprs: I,
-    ) -> Result<DataFrame, RusticFramesError> {
+    pub fn select<I>(&self, exprs: I) -> Result<DataFrame, RusticFramesError>
+    where
+        I: IntoIterator,
+        I::Item: SelectItem,
+    {
         let columns = exprs
             .into_iter()
-            .map(|expr| expr.evaluate(self))
+            .map(|item| item.into_expr().evaluate(self))
             .collect::<Result<Vec<_>, _>>()?;
         DataFrame::new(columns)
     }
@@ -280,8 +281,35 @@ mod tests {
         // selection, whatever the row count of the source.
         let expected = DataFrame::new(vec![]).unwrap();
         assert_eq!(expected.shape(), (0, 0));
-        let out = sample().select(Vec::new()).unwrap();
+        let out = sample().select(Vec::<crate::Expr>::new()).unwrap();
         assert_eq!(out, expected);
         assert_eq!(out.shape(), (0, 0));
+    }
+
+    #[test]
+    #[ignore = "select: column names not implemented yet"]
+    fn select_takes_column_names() {
+        let out = sample().select(["s", "a"]).unwrap();
+        assert_eq!(out, sample().select([col("s"), col("a")]).unwrap());
+        assert_eq!(out.column_names(), vec!["s", "a"]);
+        let owned = vec![String::from("b")];
+        let expected = sample().select([col("b")]).unwrap();
+        assert_eq!(sample().select(&owned).unwrap(), expected);
+        assert_eq!(sample().select(owned).unwrap(), expected);
+    }
+
+    #[test]
+    #[ignore = "select: column names not implemented yet"]
+    fn select_by_name_errors_like_col() {
+        let err = sample().select(["nope"]).unwrap_err();
+        assert!(
+            matches!(&err, RusticFramesError::ColumnNotFound(n) if n == "nope"),
+            "{err:?}"
+        );
+        let err = sample().select(["a", "a"]).unwrap_err();
+        assert!(
+            matches!(&err, RusticFramesError::DuplicateColumnName(n) if n == "a"),
+            "{err:?}"
+        );
     }
 }

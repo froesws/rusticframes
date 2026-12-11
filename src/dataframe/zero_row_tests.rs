@@ -137,7 +137,7 @@ fn test_select_and_with_columns_keep_the_schema_on_zero_rows() {
                 .map(|(i, e)| e.alias(&format!("e{i}"))),
         )
     });
-    check("select []", |df| df.select([]));
+    check("select []", |df| df.select(Vec::<crate::Expr>::new()));
     check("with_columns []", |df| df.with_columns([]));
 }
 

@@ -1176,6 +1176,49 @@ fn repeat(value: &Literal, len: usize) -> ArrayRef {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Expr {}
+    impl Sealed for &str {}
+    impl Sealed for String {}
+    impl Sealed for &String {}
+}
+
+/// What a `select` list can hold: an [`Expr`], or a column name (`&str` or
+/// `String`), which selects that column like [`col`]. A bare string is never
+/// a text value: use [`lit`] for that.
+///
+/// The items of one list have the same type, so a list that mixes names and
+/// expressions writes the names with [`col`]. This trait is sealed.
+pub trait SelectItem: sealed::Sealed {
+    #[doc(hidden)]
+    fn into_expr(self) -> Expr;
+}
+
+impl SelectItem for Expr {
+    fn into_expr(self) -> Expr {
+        self
+    }
+}
+
+impl SelectItem for &str {
+    fn into_expr(self) -> Expr {
+        todo!("column names in select")
+    }
+}
+
+impl SelectItem for String {
+    fn into_expr(self) -> Expr {
+        todo!("column names in select")
+    }
+}
+
+impl SelectItem for &String {
+    fn into_expr(self) -> Expr {
+        todo!("column names in select")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -120,10 +120,20 @@ fn test_errors_match_eager() {
 #[test]
 fn test_empty_lists() {
     // An empty selection is the (0, 0) frame, whatever the input.
-    let out = fixture().lazy().select([]).collect().unwrap();
+    let out = fixture()
+        .lazy()
+        .select(Vec::<Expr>::new())
+        .collect()
+        .unwrap();
     assert_eq!(out.shape(), (0, 0));
     assert_eq!(
-        fixture().lazy().select([]).schema().unwrap().fields().len(),
+        fixture()
+            .lazy()
+            .select(Vec::<Expr>::new())
+            .schema()
+            .unwrap()
+            .fields()
+            .len(),
         0
     );
     // No new columns leave the frame as it is.
@@ -194,7 +204,7 @@ fn test_explain() {
         "WITH_COLUMNS [a + 1.0 AS a, s is null]\n  DATAFRAME [a, s] (3 rows)\n"
     );
     assert_eq!(
-        df.lazy().select([]).explain(),
+        df.lazy().select(Vec::<Expr>::new()).explain(),
         "SELECT []\n  DATAFRAME [a, s] (3 rows)\n"
     );
     assert_eq!(
@@ -208,4 +218,19 @@ fn test_explain() {
          WITH_COLUMNS [1995-03-15 AS day]\n      \
          DATAFRAME [a, s] (3 rows)\n"
     );
+}
+
+#[test]
+#[ignore = "select: column names not implemented yet"]
+fn test_select_by_name_matches_col() {
+    let lf = fixture().lazy();
+    let names: Vec<String> = fixture()
+        .column_names()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let by_col: Vec<Expr> = names.iter().map(|n| col(n)).collect();
+    let named = lf.select(&names);
+    assert_eq!(named.explain(), lf.select(by_col.clone()).explain());
+    assert_eq!(named.collect().unwrap(), fixture().select(by_col).unwrap());
 }
