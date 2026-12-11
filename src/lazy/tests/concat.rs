@@ -48,13 +48,13 @@ fn test_concat_matches_eager() {
 fn test_columns_are_matched_by_name_like_eager() {
     // The second frame's columns in another order: the first frame's order
     // wins.
-    let reordered = |df: &DataFrame| df.select_exprs(df.column_names().into_iter().rev().map(col));
+    let reordered = |df: &DataFrame| df.select(df.column_names().into_iter().rev().map(col));
     check(
         |df| {
             LazyFrame::concat(&[
                 df.lazy(),
                 df.lazy()
-                    .select_exprs(df.column_names().into_iter().rev().map(col)),
+                    .select(df.column_names().into_iter().rev().map(col)),
             ])
         },
         |df| DataFrame::concat(&[df.clone(), reordered(df)?]),
@@ -89,8 +89,8 @@ fn test_errors_match_eager() {
     let cases: [(Lazy, Eager); 4] = [
         // Different column names.
         (
-            |df| LazyFrame::concat(&[df.lazy(), df.lazy().select_exprs([col("i32")])]),
-            |df| DataFrame::concat(&[df.clone(), df.select_exprs([col("i32")])?]),
+            |df| LazyFrame::concat(&[df.lazy(), df.lazy().select([col("i32")])]),
+            |df| DataFrame::concat(&[df.clone(), df.select([col("i32")])?]),
         ),
         // A column with another dtype.
         (

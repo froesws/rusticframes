@@ -159,11 +159,11 @@ fn test_a_step_between_the_sort_and_the_head_stops_the_rewrite() {
     let lf = df
         .lazy()
         .sort_by_desc("b")
-        .select_exprs([col("a"), col("b")])
+        .select([col("a"), col("b")])
         .head(3);
     let eager = df
         .sort_by_desc("b")
-        .and_then(|d| d.select_exprs([col("a"), col("b")]))
+        .and_then(|d| d.select([col("a"), col("b")]))
         .map(|d| d.head(3));
     assert_rewritten(
         &lf,

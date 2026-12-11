@@ -307,7 +307,7 @@ fn one_of_each_kind() -> Vec<Arc<LogicalPlan>> {
         leaf(),
         LazyFrame::new(scan),
         leaf().filter(col("i32").gt(lit(0))),
-        leaf().select_exprs([col("i32").alias("x"), col("f64") * lit(2.0)]),
+        leaf().select([col("i32").alias("x"), col("f64") * lit(2.0)]),
         leaf().with_columns([col("i32").is_in([1, 3]).alias("k")]),
         leaf()
             .group_by_with(

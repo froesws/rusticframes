@@ -1,5 +1,5 @@
 //! Expression-driven column operations: [`DataFrame::with_columns`] and
-//! [`DataFrame::select_exprs`].
+//! [`DataFrame::select`].
 
 use crate::{DataFrame, Expr, RusticFramesError, Series};
 use std::collections::HashSet;
@@ -75,7 +75,7 @@ impl DataFrame {
     /// ])
     /// .unwrap();
     /// let out = df
-    ///     .select_exprs([
+    ///     .select([
     ///         (col("price") * (lit(1.0) - col("disc"))).alias("revenue"),
     ///         lit("x").alias("tag"),
     ///     ])
@@ -83,7 +83,7 @@ impl DataFrame {
     /// assert_eq!(out.column_names(), vec!["revenue", "tag"]);
     /// assert_eq!(out.row(1).unwrap(), vec!["150", "x"]);
     /// ```
-    pub fn select_exprs<I: IntoIterator<Item = Expr>>(
+    pub fn select<I: IntoIterator<Item = Expr>>(
         &self,
         exprs: I,
     ) -> Result<DataFrame, RusticFramesError> {
@@ -214,9 +214,9 @@ mod tests {
     }
 
     #[test]
-    fn select_exprs_keeps_order_and_subset() {
+    fn select_keeps_order_and_subset() {
         let out = sample()
-            .select_exprs([col("s"), (col("a") * lit(10)).alias("a10"), col("a")])
+            .select([col("s"), (col("a") * lit(10)).alias("a10"), col("a")])
             .unwrap();
         assert_eq!(out.column_names(), vec!["s", "a10", "a"]);
         assert_eq!(out.shape(), (3, 3));
@@ -225,17 +225,17 @@ mod tests {
     }
 
     #[test]
-    fn select_exprs_names_by_alias_or_by_default() {
+    fn select_names_by_alias_or_by_default() {
         let out = sample()
-            .select_exprs([col("a") + lit(1), col("b").alias("beta")])
+            .select([col("a") + lit(1), col("b").alias("beta")])
             .unwrap();
         assert_eq!(out.column_names(), vec!["a + 1", "beta"]);
     }
 
     #[test]
-    fn select_exprs_broadcasts_a_literal() {
+    fn select_broadcasts_a_literal() {
         let out = sample()
-            .select_exprs([col("a"), lit(7).alias("seven"), lit("k").alias("tag")])
+            .select([col("a"), lit(7).alias("seven"), lit("k").alias("tag")])
             .unwrap();
         assert_eq!(out.shape(), (3, 3));
         assert_eq!(values(&out, "seven"), vec!["7", "7", "7"]);
@@ -243,14 +243,14 @@ mod tests {
     }
 
     #[test]
-    fn select_exprs_duplicate_output_names_are_an_error() {
-        let err = sample().select_exprs([col("a"), col("a")]).unwrap_err();
+    fn select_duplicate_output_names_are_an_error() {
+        let err = sample().select([col("a"), col("a")]).unwrap_err();
         assert!(
             matches!(&err, RusticFramesError::DuplicateColumnName(n) if n == "a"),
             "{err:?}"
         );
         let err = sample()
-            .select_exprs([col("a"), col("b").alias("a")])
+            .select([col("a"), col("b").alias("a")])
             .unwrap_err();
         assert!(
             matches!(err, RusticFramesError::DuplicateColumnName(_)),
@@ -259,8 +259,8 @@ mod tests {
     }
 
     #[test]
-    fn select_exprs_unknown_column_is_column_not_found() {
-        let err = sample().select_exprs([col("nope")]).unwrap_err();
+    fn select_unknown_column_is_column_not_found() {
+        let err = sample().select([col("nope")]).unwrap_err();
         assert!(
             matches!(err, RusticFramesError::ColumnNotFound(_)),
             "{err:?}"
@@ -268,21 +268,19 @@ mod tests {
     }
 
     #[test]
-    fn select_exprs_on_empty_frame_has_zero_rows() {
-        let out = empty()
-            .select_exprs([col("s"), lit(1).alias("one")])
-            .unwrap();
+    fn select_on_empty_frame_has_zero_rows() {
+        let out = empty().select([col("s"), lit(1).alias("one")]).unwrap();
         assert_eq!(out.shape(), (0, 2));
         assert_eq!(out.column_names(), vec!["s", "one"]);
     }
 
     #[test]
-    fn select_exprs_empty_list_matches_dataframe_new_of_nothing() {
+    fn select_empty_list_matches_dataframe_new_of_nothing() {
         // `DataFrame::new(vec![])` is the (0, 0) frame; so is an empty
         // selection, whatever the row count of the source.
         let expected = DataFrame::new(vec![]).unwrap();
         assert_eq!(expected.shape(), (0, 0));
-        let out = sample().select_exprs(Vec::new()).unwrap();
+        let out = sample().select(Vec::new()).unwrap();
         assert_eq!(out, expected);
         assert_eq!(out.shape(), (0, 0));
     }

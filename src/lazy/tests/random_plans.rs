@@ -121,7 +121,7 @@ fn pairs(by: &[(String, bool)]) -> Vec<(&str, bool)> {
 fn eager_step(df: &DataFrame, op: &Op) -> Result<DataFrame, RusticFramesError> {
     match op {
         Op::Filter(p) => df.filter(p.clone()),
-        Op::Select(exprs) => df.select_exprs(exprs.iter().cloned()),
+        Op::Select(exprs) => df.select(exprs.iter().cloned()),
         Op::WithColumns(exprs) => df.with_columns(exprs.iter().cloned()),
         Op::Aggregate {
             keys,
@@ -172,7 +172,7 @@ fn eager_step(df: &DataFrame, op: &Op) -> Result<DataFrame, RusticFramesError> {
 fn lazy_step(lf: &LazyFrame, op: &Op) -> LazyFrame {
     match op {
         Op::Filter(p) => lf.filter(p.clone()),
-        Op::Select(exprs) => lf.select_exprs(exprs.iter().cloned()),
+        Op::Select(exprs) => lf.select(exprs.iter().cloned()),
         Op::WithColumns(exprs) => lf.with_columns(exprs.iter().cloned()),
         Op::Aggregate {
             keys,

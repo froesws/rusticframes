@@ -26,9 +26,9 @@ fn plans() -> Vec<Plan> {
         (
             |df| {
                 df.lazy()
-                    .select_exprs([col("f64"), (col("i64") * lit(3)).alias("x")])
+                    .select([col("f64"), (col("i64") * lit(3)).alias("x")])
             },
-            |df| df.select_exprs([col("f64"), (col("i64") * lit(3)).alias("x")]),
+            |df| df.select([col("f64"), (col("i64") * lit(3)).alias("x")]),
         ),
         (
             |df| {
@@ -62,11 +62,11 @@ fn plans() -> Vec<Plan> {
         ),
         (
             |df| {
-                let right = df.lazy().select_exprs([col("s"), col("f64").alias("g")]);
+                let right = df.lazy().select([col("s"), col("f64").alias("g")]);
                 df.lazy().join_left(&right, "s", "s")
             },
             |df| {
-                let right = df.select_exprs([col("s"), col("f64").alias("g")])?;
+                let right = df.select([col("s"), col("f64").alias("g")])?;
                 df.join_left(&right, "s", "s")
             },
         ),
@@ -81,17 +81,17 @@ fn plans() -> Vec<Plan> {
             |df| {
                 df.lazy()
                     .filter(col("f64").gt(lit(0.0)))
-                    .select_exprs([col("s"), col("f64"), col("u8")])
+                    .select([col("s"), col("f64"), col("u8")])
                     .sort_by_asc("s")
                     .head(3)
-                    .select_exprs([col("f64")])
+                    .select([col("f64")])
             },
             |df| {
                 df.filter(col("f64").gt(lit(0.0)))?
-                    .select_exprs([col("s"), col("f64"), col("u8")])?
+                    .select([col("s"), col("f64"), col("u8")])?
                     .sort_by_asc("s")?
                     .head(3)
-                    .select_exprs([col("f64")])
+                    .select([col("f64")])
             },
         ),
     ]
@@ -201,11 +201,11 @@ fn test_invalid_plans_fail_with_the_schema_error() {
     let invalid = [
         df.lazy().filter(col("nope").gt(lit(1))),
         df.lazy().filter(col("i32")),
-        df.lazy().select_exprs([col("i32"), col("i32")]),
-        df.lazy().sort_by_asc("s").head(2).select_exprs([col("x")]),
+        df.lazy().select([col("i32"), col("i32")]),
+        df.lazy().sort_by_asc("s").head(2).select([col("x")]),
         df.lazy().group_by("nope").count(),
         df.lazy().join_inner(&df.lazy(), "i32", "s"),
-        LazyFrame::concat(&[df.lazy(), df.lazy().select_exprs([col("i32")])]),
+        LazyFrame::concat(&[df.lazy(), df.lazy().select([col("i32")])]),
     ];
     for lf in invalid {
         let want = format!("{:?}", lf.schema().unwrap_err());
@@ -240,7 +240,7 @@ fn test_value_errors_are_the_eager_ones_under_every_setting() {
             df.lazy()
                 .with_columns([overflow.clone()])
                 .filter(col("x").lt(lit(5)))
-                .select_exprs([col("z")]),
+                .select([col("z")]),
             df.with_columns([overflow.clone()])
                 .and_then(|d| d.filter(col("x").lt(lit(5)))),
         ),
@@ -260,10 +260,10 @@ fn test_value_errors_are_the_eager_ones_under_every_setting() {
         // An overflow before a sort and head.
         (
             df.lazy()
-                .select_exprs([overflow.clone(), col("z")])
+                .select([overflow.clone(), col("z")])
                 .sort_by_asc("z")
                 .head(1),
-            df.select_exprs([overflow, col("z")]),
+            df.select([overflow, col("z")]),
         ),
     ];
     for (lf, eager) in cases {
@@ -291,7 +291,7 @@ fn test_deep_plans_optimize_on_a_small_stack() {
         let step = |lf: LazyFrame, i: usize| match i % 4 {
             0 => lf.head(10),
             1 => lf.filter(col("x").gt(lit(0))),
-            2 => lf.select_exprs([col("x"), col("y")]),
+            2 => lf.select([col("x"), col("y")]),
             _ => lf.sort_by_asc("y"),
         };
         let mut lf = df.lazy();
@@ -342,7 +342,7 @@ fn test_verification_falls_back_to_the_plan_as_built() {
     assert!(Arc::ptr_eq(&verify(&plan, invalid), &plan));
     // Nor one with other columns.
     let narrower: Vec<Expr> = vec![col("i32")];
-    let other = df.lazy().select_exprs(narrower).plan;
+    let other = df.lazy().select(narrower).plan;
     assert!(Arc::ptr_eq(&verify(&plan, other), &plan));
 }
 

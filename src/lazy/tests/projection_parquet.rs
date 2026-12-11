@@ -25,15 +25,15 @@ fn test_a_parquet_scan_reads_only_the_needed_columns_in_file_order() {
         let lf = scan_parquet(p).unwrap();
         let read = || read_parquet(p).unwrap();
         assert_pruned(
-            &lf.select_exprs([col("d"), col("i32")]),
-            read().select_exprs([col("d"), col("i32")]),
+            &lf.select([col("d"), col("i32")]),
+            read().select([col("d"), col("i32")]),
             &format!("SELECT [d, i32]\n  SCAN PARQUET \"{p}\" [i32, d]\n"),
         );
         assert_pruned(
-            &lf.filter(col("f64").gt(lit(0.0))).select_exprs([col("s")]),
+            &lf.filter(col("f64").gt(lit(0.0))).select([col("s")]),
             read()
                 .filter(col("f64").gt(lit(0.0)))
-                .and_then(|d| d.select_exprs([col("s")])),
+                .and_then(|d| d.select([col("s")])),
             &format!("SELECT [s]\n  FILTER f64 > 0.0\n    SCAN PARQUET \"{p}\" [f64, s]\n"),
         );
         assert_pruned(
@@ -49,10 +49,10 @@ fn test_a_parquet_scan_reads_only_the_needed_columns_in_file_order() {
         // A derived column: its inputs are read, the rest is not.
         assert_pruned(
             &lf.with_columns([(col("f64") * lit(2.0)).alias("x")])
-                .select_exprs([col("x"), col("b")]),
+                .select([col("x"), col("b")]),
             read()
                 .with_columns([(col("f64") * lit(2.0)).alias("x")])
-                .and_then(|d| d.select_exprs([col("x"), col("b")])),
+                .and_then(|d| d.select([col("x"), col("b")])),
             &format!(
                 "SELECT [x, b]\n  WITH_COLUMNS [f64 * 2.0 AS x]\n    SCAN PARQUET \"{p}\" [f64, b]\n"
             ),
@@ -80,30 +80,26 @@ fn test_a_parquet_scan_needing_every_column_has_no_column_list() {
         .rev()
         .map(col)
         .collect();
-    let plan = lf.select_exprs(reversed.clone());
+    let plan = lf.select(reversed.clone());
     assert_pruned(
         &plan,
-        read_parquet(p).unwrap().select_exprs(reversed),
+        read_parquet(p).unwrap().select(reversed),
         &plan.explain(),
     );
     // A projection that turns out to need every column of a narrower file.
-    let narrow = fixture().select_exprs([col("i32"), col("s")]).unwrap();
+    let narrow = fixture().select([col("i32"), col("s")]).unwrap();
     let file = file_of(&narrow, "proj_scan_narrow");
     let q = path(&file);
-    let plan = scan_parquet(q)
-        .unwrap()
-        .select_exprs([col("s"), col("i32")]);
+    let plan = scan_parquet(q).unwrap().select([col("s"), col("i32")]);
     assert_pruned(
         &plan,
-        read_parquet(q)
-            .unwrap()
-            .select_exprs([col("s"), col("i32")]),
+        read_parquet(q).unwrap().select([col("s"), col("i32")]),
         &format!("SELECT [s, i32]\n  SCAN PARQUET \"{q}\"\n"),
     );
     // With a column fewer needed, the list appears (and the select, now
     // an identity, goes).
     assert_eq!(
-        pruned(&scan_parquet(q).unwrap().select_exprs([col("s")])),
+        pruned(&scan_parquet(q).unwrap().select([col("s")])),
         format!("SCAN PARQUET \"{q}\" [s]\n")
     );
 }
@@ -163,23 +159,23 @@ fn test_a_projected_read_is_the_full_read_then_select_across_row_groups() {
     let lf = scan_parquet(p).unwrap();
     let read = || read_parquet(p).unwrap();
     assert_pruned(
-        &lf.select_exprs([col("s"), col("f"), col("d")]),
-        read().select_exprs([col("s"), col("f"), col("d")]),
+        &lf.select([col("s"), col("f"), col("d")]),
+        read().select([col("s"), col("f"), col("d")]),
         &format!("SELECT [s, f, d]\n  SCAN PARQUET \"{p}\" [f, s, d]\n"),
     );
     assert_pruned(
-        &lf.filter(col("flag")).select_exprs([col("id")]),
+        &lf.filter(col("flag")).select([col("id")]),
         read()
             .filter(col("flag"))
-            .and_then(|d| d.select_exprs([col("id")])),
+            .and_then(|d| d.select([col("id")])),
         &format!("SELECT [id]\n  FILTER flag\n    SCAN PARQUET \"{p}\" [id, flag]\n"),
     );
     // The projected scan alone, run as is, is the full read's columns.
-    let once = optimized(&lf.select_exprs([col("d"), col("id")]), projection_alone());
+    let once = optimized(&lf.select([col("d"), col("id")]), projection_alone());
     let projected = once.collect_with(OptimizeOptions::none()).unwrap();
     crate::test_util::assert_bit_identical(
         &projected,
-        &read().select_exprs([col("d"), col("id")]).unwrap(),
+        &read().select([col("d"), col("id")]).unwrap(),
     );
 }
 
@@ -188,9 +184,7 @@ fn test_a_changed_file_gives_the_same_schema_mismatch_projected_or_not() {
     let file = file_of(&fixture(), "proj_scan_changed");
     let p = path(&file);
     let then = read_parquet(p).unwrap();
-    let lf = scan_parquet(p)
-        .unwrap()
-        .select_exprs([col("d"), col("i32")]);
+    let lf = scan_parquet(p).unwrap().select([col("d"), col("i32")]);
     assert_eq!(
         pruned(&lf),
         format!("SELECT [d, i32]\n  SCAN PARQUET \"{p}\" [i32, d]\n")
@@ -204,14 +198,14 @@ fn test_a_changed_file_gives_the_same_schema_mismatch_projected_or_not() {
     };
     let others = [
         // A column the query does not need is gone.
-        fixture().select_exprs([col("i32"), col("d")]).unwrap(),
+        fixture().select([col("i32"), col("d")]).unwrap(),
         // A column the query does not need changed its dtype.
         fixture().with_columns([col("i32").alias("u8")]).unwrap(),
         // A needed one did.
         fixture().with_columns([col("i64").alias("i32")]).unwrap(),
         // Same columns, another order.
         fixture()
-            .select_exprs(fixture().column_names().into_iter().rev().map(col))
+            .select(fixture().column_names().into_iter().rev().map(col))
             .unwrap(),
     ];
     for other in others {
@@ -241,8 +235,8 @@ fn test_a_scan_needed_only_for_its_row_count_reads_its_first_column() {
         let p = path(&file);
         let lf = scan_parquet(p).unwrap();
         assert_pruned(
-            &lf.select_exprs([lit(1)]),
-            read_parquet(p).unwrap().select_exprs([lit(1)]),
+            &lf.select([lit(1)]),
+            read_parquet(p).unwrap().select([lit(1)]),
             &format!("SELECT [1]\n  SCAN PARQUET \"{p}\" [i32]\n"),
         );
     }
@@ -257,24 +251,24 @@ fn test_projected_scans_under_concat_and_a_self_join() {
     // The projected scan's schema is its columns: the first concat input
     // needs no select, the filtered one does (it also gives `b`); the
     // select on top only repeats the concat's columns and goes.
-    let concat = LazyFrame::concat(&[lf.clone(), lf.filter(col("b"))]).select_exprs([col("s")]);
+    let concat = LazyFrame::concat(&[lf.clone(), lf.filter(col("b"))]).select([col("s")]);
     let filtered = read().filter(col("b")).unwrap();
     assert_pruned(
         &concat,
-        DataFrame::concat(&[read(), filtered]).and_then(|d| d.select_exprs([col("s")])),
+        DataFrame::concat(&[read(), filtered]).and_then(|d| d.select([col("s")])),
         &format!(
             "CONCAT\n  SCAN PARQUET \"{p}\" [s]\n  SELECT [s]\n    FILTER b\n      SCAN PARQUET \"{p}\" [s, b]\n"
         ),
     );
     // One scan on both sides, each side projected for its own use.
-    let join =
-        lf.join_inner(&lf, "i32", "i32")
-            .select_exprs([col("s"), col("f64"), col("s_right")]);
+    let join = lf
+        .join_inner(&lf, "i32", "i32")
+        .select([col("s"), col("f64"), col("s_right")]);
     assert_pruned(
         &join,
         read()
             .join_inner(&read(), "i32", "i32")
-            .and_then(|d| d.select_exprs([col("s"), col("f64"), col("s_right")])),
+            .and_then(|d| d.select([col("s"), col("f64"), col("s_right")])),
         &format!(
             "SELECT [s, f64, s_right]\n  JOIN INNER ON [i32 = i32]\n    SCAN PARQUET \"{p}\" [i32, f64, s]\n    SCAN PARQUET \"{p}\" [i32, s]\n"
         ),
@@ -286,7 +280,7 @@ fn test_an_already_projected_scan_is_pruned_within_its_projection() {
     let file = file_of(&fixture(), "proj_scan_again");
     let p = path(&file);
     let lf = scan_parquet(p).unwrap();
-    let once = optimized(&lf.select_exprs([col("d"), col("i32")]), projection_alone());
+    let once = optimized(&lf.select([col("d"), col("i32")]), projection_alone());
     assert_eq!(
         once.explain(),
         format!("SELECT [d, i32]\n  SCAN PARQUET \"{p}\" [i32, d]\n")
@@ -295,17 +289,17 @@ fn test_an_already_projected_scan_is_pruned_within_its_projection() {
     assert_eq!(pruned(&once), once.explain());
     assert_eq!(
         once.schema().unwrap(),
-        lf.select_exprs([col("d"), col("i32")]).schema().unwrap()
+        lf.select([col("d"), col("i32")]).schema().unwrap()
     );
     // A step on top that needs fewer of its columns: both selects become
     // identities over the narrower scan.
-    let narrower = once.select_exprs([col("d")]);
+    let narrower = once.select([col("d")]);
     assert_pruned(
         &narrower,
         read_parquet(p)
             .unwrap()
-            .select_exprs([col("d"), col("i32")])
-            .and_then(|d| d.select_exprs([col("d")])),
+            .select([col("d"), col("i32")])
+            .and_then(|d| d.select([col("d")])),
         &format!("SCAN PARQUET \"{p}\" [d]\n"),
     );
 }

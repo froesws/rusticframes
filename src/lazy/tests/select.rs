@@ -1,4 +1,4 @@
-//! Lazy `select_exprs` and `with_columns`.
+//! Lazy `select` and `with_columns`.
 
 use super::{assert_same, check, fixture};
 use crate::{DataFrame, Expr, RusticFramesError, Series, col, lit, lit_date};
@@ -58,18 +58,18 @@ fn bad_lists() -> Vec<Vec<Expr>> {
 }
 
 #[test]
-fn test_select_exprs_matches_eager() {
+fn test_select_matches_eager() {
     for exprs in lists() {
-        assert!(fixture().select_exprs(exprs.clone()).is_ok(), "{exprs:?}");
+        assert!(fixture().select(exprs.clone()).is_ok(), "{exprs:?}");
         check(
-            |df| df.lazy().select_exprs(exprs.clone()),
-            |df| df.select_exprs(exprs.clone()),
+            |df| df.lazy().select(exprs.clone()),
+            |df| df.select(exprs.clone()),
         );
     }
     // The same column twice is a duplicate name.
     check(
-        |df| df.lazy().select_exprs([col("i32"), col("i32")]),
-        |df| df.select_exprs([col("i32"), col("i32")]),
+        |df| df.lazy().select([col("i32"), col("i32")]),
+        |df| df.select([col("i32"), col("i32")]),
     );
 }
 
@@ -95,27 +95,24 @@ fn test_with_columns_matches_eager() {
 #[test]
 fn test_errors_match_eager() {
     for exprs in bad_lists() {
-        assert!(fixture().select_exprs(exprs.clone()).is_err(), "{exprs:?}");
+        assert!(fixture().select(exprs.clone()).is_err(), "{exprs:?}");
         check(
-            |df| df.lazy().select_exprs(exprs.clone()),
-            |df| df.select_exprs(exprs.clone()),
+            |df| df.lazy().select(exprs.clone()),
+            |df| df.select(exprs.clone()),
         );
         check(
             |df| df.lazy().with_columns(exprs.clone()),
             |df| df.with_columns(exprs.clone()),
         );
-        let schema_err = fixture().lazy().select_exprs(exprs.clone()).schema();
-        let eager_err = fixture().select_exprs(exprs.clone()).unwrap_err();
+        let schema_err = fixture().lazy().select(exprs.clone()).schema();
+        let eager_err = fixture().select(exprs.clone()).unwrap_err();
         assert_eq!(
             format!("{:?}", schema_err.unwrap_err()),
             format!("{eager_err:?}")
         );
     }
     assert!(matches!(
-        fixture()
-            .lazy()
-            .select_exprs([col("s"), col("s")])
-            .collect(),
+        fixture().lazy().select([col("s"), col("s")]).collect(),
         Err(RusticFramesError::DuplicateColumnName(_))
     ));
 }
@@ -123,16 +120,10 @@ fn test_errors_match_eager() {
 #[test]
 fn test_empty_lists() {
     // An empty selection is the (0, 0) frame, whatever the input.
-    let out = fixture().lazy().select_exprs([]).collect().unwrap();
+    let out = fixture().lazy().select([]).collect().unwrap();
     assert_eq!(out.shape(), (0, 0));
     assert_eq!(
-        fixture()
-            .lazy()
-            .select_exprs([])
-            .schema()
-            .unwrap()
-            .fields()
-            .len(),
+        fixture().lazy().select([]).schema().unwrap().fields().len(),
         0
     );
     // No new columns leave the frame as it is.
@@ -147,26 +138,23 @@ fn test_chains_match_the_eager_chain() {
                 .filter(col("i32").is_not_null())
                 .with_columns([(col("i32") * lit(10)).alias("t"), lit("k").alias("s")])
                 .filter(col("t").gt(lit(0)))
-                .select_exprs([col("t"), col("s"), col("d")])
+                .select([col("t"), col("s"), col("d")])
         },
         |df| {
             df.filter(col("i32").is_not_null())?
                 .with_columns([(col("i32") * lit(10)).alias("t"), lit("k").alias("s")])?
                 .filter(col("t").gt(lit(0)))?
-                .select_exprs([col("t"), col("s"), col("d")])
+                .select([col("t"), col("s"), col("d")])
         },
     );
     // A column dropped by a select is gone for the next step.
     check(
         |df| {
             df.lazy()
-                .select_exprs([col("i32")])
+                .select([col("i32")])
                 .with_columns([col("i64") + lit(1)])
         },
-        |df| {
-            df.select_exprs([col("i32")])?
-                .with_columns([col("i64") + lit(1)])
-        },
+        |df| df.select([col("i32")])?.with_columns([col("i64") + lit(1)]),
     );
 }
 
@@ -181,12 +169,7 @@ fn test_values_that_depend_on_data_fail_at_collect_like_eager() {
     ));
     assert_same(&df.lazy().with_columns(overflow.clone()), eager);
     assert_eq!(
-        df.lazy()
-            .select_exprs(overflow)
-            .schema()
-            .unwrap()
-            .field(0)
-            .name(),
+        df.lazy().select(overflow).schema().unwrap().field(0).name(),
         "y"
     );
 }
@@ -200,7 +183,7 @@ fn test_explain() {
     .unwrap();
     assert_eq!(
         df.lazy()
-            .select_exprs([col("a"), (col("a") * lit(2)).alias("b"), lit("O'Brien")])
+            .select([col("a"), (col("a") * lit(2)).alias("b"), lit("O'Brien")])
             .explain(),
         "SELECT [a, a * 2 AS b, 'O''Brien']\n  DATAFRAME [a, s] (3 rows)\n"
     );
@@ -211,14 +194,14 @@ fn test_explain() {
         "WITH_COLUMNS [a + 1.0 AS a, s is null]\n  DATAFRAME [a, s] (3 rows)\n"
     );
     assert_eq!(
-        df.lazy().select_exprs([]).explain(),
+        df.lazy().select([]).explain(),
         "SELECT []\n  DATAFRAME [a, s] (3 rows)\n"
     );
     assert_eq!(
         df.lazy()
             .with_columns([lit_date(1995, 3, 15).alias("day")])
             .filter(col("day").gt(col("a")))
-            .select_exprs([col("nope")])
+            .select([col("nope")])
             .explain(),
         "SELECT [nope]\n  \
          FILTER day > a\n    \

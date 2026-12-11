@@ -56,8 +56,8 @@
 //! - **Projection pushdown**: every step gets only the columns the steps
 //!   after it need, so in-memory sources are narrowed to those columns
 //!   (their arrays are shared, not copied), Parquet scans decode only
-//!   those columns, and a `select_exprs` that would only repeat its
-//!   input's columns is removed. A `select_exprs` or `with_columns`
+//!   those columns, and a `select` that would only repeat its
+//!   input's columns is removed. A `select` or `with_columns`
 //!   expression whose column nobody needs is dropped (a `with_columns`
 //!   left with none is removed), unless it can fail on values (integer
 //!   `+`, `-`, `*` and `%`), or, in `with_columns`, replaces a column.
@@ -71,29 +71,29 @@
 //!     Series::from("c", vec!["x", "y", "z"]),
 //! ])
 //! .unwrap();
-//! let lf = df.lazy().filter(col("a").gt(lit(1))).select_exprs([col("b")]);
+//! let lf = df.lazy().filter(col("a").gt(lit(1))).select([col("b")]);
 //! // `c` is never carried.
 //! assert_eq!(
 //!     lf.explain_optimized().unwrap(),
 //!     "SELECT [b]\n  FILTER a > 1\n    DATAFRAME [a, b] (3 rows)\n"
 //! );
-//! let eager = df.filter(col("a").gt(lit(1))).unwrap().select_exprs([col("b")]).unwrap();
+//! let eager = df.filter(col("a").gt(lit(1))).unwrap().select([col("b")]).unwrap();
 //! assert_eq!(lf.collect().unwrap(), eager);
 //! // Nobody reads `twice`, and float arithmetic cannot fail: it is not
 //! // computed. `a + 1` may overflow, so it still runs.
 //! let exprs = [(col("b") * lit(2.0)).alias("twice"), (col("a") + lit(1)).alias("next")];
-//! let lf = df.lazy().with_columns(exprs.clone()).select_exprs([col("c")]);
+//! let lf = df.lazy().with_columns(exprs.clone()).select([col("c")]);
 //! assert_eq!(
 //!     lf.explain_optimized().unwrap(),
 //!     "SELECT [c]\n  WITH_COLUMNS [a + 1 AS next]\n    DATAFRAME [a, c] (3 rows)\n"
 //! );
-//! let eager = df.with_columns(exprs).unwrap().select_exprs([col("c")]).unwrap();
+//! let eager = df.with_columns(exprs).unwrap().select([col("c")]).unwrap();
 //! assert_eq!(lf.collect().unwrap(), eager);
 //! ```
 //!
 //! - **Predicate pushdown**: a filter moves below the steps that cannot
 //!   change which rows it keeps, toward the sources, so those steps
-//!   process fewer rows: sorts, other filters, and `select_exprs` and
+//!   process fewer rows: sorts, other filters, and `select` and
 //!   `with_columns` when the filter reads none of the columns they
 //!   compute (a renamed column is read under its old name). A filter that
 //!   reads one side of an inner join goes into that side (a `_right`
@@ -104,7 +104,7 @@
 //!   when it reads only group keys that are not floats (it then keeps or
 //!   removes whole groups; float keys group NaN with null and -0.0 with
 //!   0.0, so a filter on them could split a group).
-//!   Filters, `select_exprs` and `with_columns` that can fail on values
+//!   Filters, `select` and `with_columns` that can fail on values
 //!   (integer `+`, `-`, `*` and `%`), and group-bys that can (an integer
 //!   `sum` can overflow), stop it: they always see the rows they see as
 //!   built. `head` and `top_k` stop it too.
@@ -119,7 +119,7 @@
 //! .unwrap();
 //! let lf = df
 //!     .lazy()
-//!     .select_exprs([col("a").alias("x"), col("b")])
+//!     .select([col("a").alias("x"), col("b")])
 //!     .sort_by_asc("x")
 //!     .filter(col("x").gt(lit(1)));
 //! assert_eq!(
@@ -327,13 +327,13 @@ impl DataFrame {
 /// ])
 /// .unwrap();
 /// write_parquet(&wide, path).unwrap();
-/// let lf = scan_parquet(path).unwrap().filter(col("x").gt(lit(2))).select_exprs([col("z")]);
+/// let lf = scan_parquet(path).unwrap().filter(col("x").gt(lit(2))).select([col("z")]);
 /// assert_eq!(
 ///     lf.explain_optimized().unwrap(),
 ///     format!("SELECT [z]\n  FILTER x > 2\n    SCAN PARQUET \"{path}\" [x, z]\n")
 /// );
 /// let eager = read_parquet(path).unwrap().filter(col("x").gt(lit(2))).unwrap();
-/// assert_eq!(lf.collect().unwrap(), eager.select_exprs([col("z")]).unwrap());
+/// assert_eq!(lf.collect().unwrap(), eager.select([col("z")]).unwrap());
 /// std::fs::remove_file(path).unwrap();
 /// ```
 ///
@@ -380,7 +380,7 @@ impl LazyFrame {
     }
 
     /// A frame of exactly the evaluated expressions, in order, as
-    /// [`DataFrame::select_exprs`].
+    /// [`DataFrame::select`].
     ///
     /// # Examples
     ///
@@ -393,14 +393,14 @@ impl LazyFrame {
     /// ])
     /// .unwrap();
     /// let revenue = (col("price") * (lit(1.0) - col("disc"))).alias("revenue");
-    /// let lf = df.lazy().select_exprs([revenue.clone()]);
+    /// let lf = df.lazy().select([revenue.clone()]);
     /// assert_eq!(
     ///     lf.explain(),
     ///     "SELECT [price * (1.0 - disc) AS revenue]\n  DATAFRAME [price, disc] (2 rows)\n"
     /// );
-    /// assert_eq!(lf.collect().unwrap(), df.select_exprs([revenue]).unwrap());
+    /// assert_eq!(lf.collect().unwrap(), df.select([revenue]).unwrap());
     /// ```
-    pub fn select_exprs<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
+    pub fn select<I: IntoIterator<Item = Expr>>(&self, exprs: I) -> LazyFrame {
         LazyFrame::new(LogicalPlan::Select {
             input: Arc::clone(&self.plan),
             exprs: exprs.into_iter().collect(),

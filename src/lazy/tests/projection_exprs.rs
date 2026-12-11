@@ -1,4 +1,4 @@
-//! Projection pushdown dropping the `select_exprs` and `with_columns`
+//! Projection pushdown dropping the `select` and `with_columns`
 //! expressions nobody needs, unless they can fail on values. Plans are
 //! printed with projection pushdown alone; results are checked under every
 //! setting.
@@ -19,23 +19,20 @@ fn test_an_unused_select_expression_is_dropped() {
     // Only `cx` is needed: the other expressions go, and the outer select
     // then repeats its input's columns.
     assert_pruned(
-        &df.lazy()
-            .select_exprs(exprs.clone())
-            .select_exprs([col("cx")]),
-        df.select_exprs(exprs.clone())
-            .and_then(|d| d.select_exprs([col("cx")])),
+        &df.lazy().select(exprs.clone()).select([col("cx")]),
+        df.select(exprs.clone()).and_then(|d| d.select([col("cx")])),
         "SELECT [c == 'x' AS cx]\n  DATAFRAME [c] (4 rows)\n",
     );
     // A filter on a computed column keeps it.
     let p = col("b2").gt(lit(0.0));
     assert_pruned(
         &df.lazy()
-            .select_exprs(exprs.clone())
+            .select(exprs.clone())
             .filter(p.clone())
-            .select_exprs([col("a")]),
-        df.select_exprs(exprs)
+            .select([col("a")]),
+        df.select(exprs)
             .and_then(|d| d.filter(p.clone()))
-            .and_then(|d| d.select_exprs([col("a")])),
+            .and_then(|d| d.select([col("a")])),
         "SELECT [a]\n  FILTER b2 > 0.0\n    SELECT [a, b * 2.0 AS b2]\n      \
          DATAFRAME [a, b] (4 rows)\n",
     );
@@ -51,9 +48,7 @@ fn test_an_unused_select_expression_that_may_fail_stays() {
         (col("a") * lit(1_000_000_000)).alias("big"),
         (col("b") * lit(2.0)).alias("b2"),
     ];
-    let eager = df
-        .select_exprs(exprs.clone())
-        .and_then(|d| d.select_exprs([col("c")]));
+    let eager = df.select(exprs.clone()).and_then(|d| d.select([col("c")]));
     assert!(matches!(
         eager,
         Err(RusticFramesError::ArithmeticOverflow(_))
@@ -61,9 +56,7 @@ fn test_an_unused_select_expression_that_may_fail_stays() {
     let expected =
         "SELECT [c]\n  SELECT [c, a * 1000000000 AS big]\n    DATAFRAME [a, c] (4 rows)\n";
     assert_pruned(
-        &df.lazy()
-            .select_exprs(exprs.clone())
-            .select_exprs([col("c")]),
+        &df.lazy().select(exprs.clone()).select([col("c")]),
         eager,
         expected,
     );
@@ -71,11 +64,8 @@ fn test_an_unused_select_expression_that_may_fail_stays() {
     // eager one.
     let two = df.head(2);
     assert_pruned(
-        &two.lazy()
-            .select_exprs(exprs.clone())
-            .select_exprs([col("c")]),
-        two.select_exprs(exprs)
-            .and_then(|d| d.select_exprs([col("c")])),
+        &two.lazy().select(exprs.clone()).select([col("c")]),
+        two.select(exprs).and_then(|d| d.select([col("c")])),
         &expected.replace("(4 rows)", "(2 rows)"),
     );
 }
@@ -89,11 +79,8 @@ fn test_float_arithmetic_is_dropped_but_integer_arithmetic_stays() {
         (col("a") / lit(2)).alias("half"),
     ];
     assert_pruned(
-        &df.lazy()
-            .with_columns(exprs.clone())
-            .select_exprs([col("c")]),
-        df.with_columns(exprs)
-            .and_then(|d| d.select_exprs([col("c")])),
+        &df.lazy().with_columns(exprs.clone()).select([col("c")]),
+        df.with_columns(exprs).and_then(|d| d.select([col("c")])),
         "SELECT [c]\n  WITH_COLUMNS [a + 1 AS a1]\n    DATAFRAME [a, c] (4 rows)\n",
     );
 }
@@ -105,9 +92,8 @@ fn test_a_remainder_always_stays() {
     // whatever the divisor.
     let two = [(col("a") % lit(2)).alias("r"), col("d").is_null()];
     assert_pruned(
-        &df.lazy().with_columns(two.clone()).select_exprs([col("c")]),
-        df.with_columns(two)
-            .and_then(|d| d.select_exprs([col("c")])),
+        &df.lazy().with_columns(two.clone()).select([col("c")]),
+        df.with_columns(two).and_then(|d| d.select([col("c")])),
         "SELECT [c]\n  WITH_COLUMNS [a % 2 AS r]\n    DATAFRAME [a, c] (4 rows)\n",
     );
     // An integer one divides by zero on the first row, though nobody reads
@@ -115,10 +101,10 @@ fn test_a_remainder_always_stays() {
     let int = [(col("a") % (col("a") - lit(1))).alias("r")];
     let eager = df
         .with_columns(int.clone())
-        .and_then(|d| d.select_exprs([col("c")]));
+        .and_then(|d| d.select([col("c")]));
     assert!(matches!(eager, Err(RusticFramesError::DivisionByZero)));
     assert_pruned(
-        &df.lazy().with_columns(int).select_exprs([col("c")]),
+        &df.lazy().with_columns(int).select([col("c")]),
         eager,
         "SELECT [c]\n  WITH_COLUMNS [a % (a - 1) AS r]\n    DATAFRAME [a, c] (4 rows)\n",
     );
@@ -136,10 +122,10 @@ fn test_a_with_columns_left_without_expressions_is_removed() {
         &df.lazy()
             .with_columns(exprs.clone())
             .filter(p.clone())
-            .select_exprs([col("a"), col("d")]),
+            .select([col("a"), col("d")]),
         df.with_columns(exprs)
             .and_then(|d| d.filter(p.clone()))
-            .and_then(|d| d.select_exprs([col("a"), col("d")])),
+            .and_then(|d| d.select([col("a"), col("d")])),
         "FILTER a > 1\n  DATAFRAME [a, d] (4 rows)\n",
     );
 }
@@ -155,13 +141,10 @@ fn test_an_expression_that_replaces_a_column_stays() {
         (col("b") * lit(2.0)).alias("b"),
         (col("b") * lit(3.0)).alias("e"),
     ];
-    let lf = df
-        .lazy()
-        .with_columns(exprs.clone())
-        .select_exprs([col("a")]);
+    let lf = df.lazy().with_columns(exprs.clone()).select([col("a")]);
     let eager = df
         .with_columns(exprs.clone())
-        .and_then(|d| d.select_exprs([col("a")]));
+        .and_then(|d| d.select([col("a")]));
     assert_pruned(
         &lf,
         eager,
@@ -186,17 +169,17 @@ fn test_pruning_matches_eager_for_every_dtype() {
     let lazy = |df: &crate::DataFrame| {
         df.lazy()
             .with_columns(exprs.clone())
-            .select_exprs(exprs.clone())
+            .select(exprs.clone())
             .filter(col("promo") | col("has_d"))
-            .select_exprs([col("i32"), col("f")])
+            .select([col("i32"), col("f")])
     };
     let plan = pruned(&lazy(&super::fixture()));
     // Nobody reads `inf`, and a float division cannot fail.
     assert!(!plan.contains("AS inf"), "{plan}");
     check_all_optimized(lazy, |df| {
         df.with_columns(exprs.clone())
-            .and_then(|d| d.select_exprs(exprs.clone()))
+            .and_then(|d| d.select(exprs.clone()))
             .and_then(|d| d.filter(col("promo") | col("has_d")))
-            .and_then(|d| d.select_exprs([col("i32"), col("f")]))
+            .and_then(|d| d.select([col("i32"), col("f")]))
     });
 }

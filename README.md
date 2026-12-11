@@ -419,7 +419,7 @@ let schema = query.schema().unwrap(); // o_priority: Utf8, total: Float64, count
 let result = query.collect().unwrap(); // 1-URGENT 194 3, 2-HIGH 47.5 1
 ```
 
-The plan steps are `filter`, `select_exprs`, `with_columns`, `group_by` /
+The plan steps are `filter`, `select`, `with_columns`, `group_by` /
 `group_by_columns` / `group_by_with` followed by `agg([...])` or
 `count`/`sum`/`mean`/`min`/`max` (and `sum_with`/`mean_with`), `sort_by*`,
 `sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/
@@ -451,7 +451,7 @@ use rusticframes::{col, scan_parquet};
 
 let top = scan_parquet("lineitem.parquet")
     .unwrap()
-    .select_exprs([col("l_orderkey"), col("l_price")])
+    .select([col("l_orderkey"), col("l_price")])
     .sort_by_desc("l_price")
     .head(3)
     .collect()
@@ -466,14 +466,14 @@ into one that computes the same result with less work.
 - **Projection pushdown**: each step receives only the columns the steps
   after it need. In-memory sources are narrowed (their arrays are shared,
   not copied), `scan_parquet` decodes only the needed columns, and a
-  `select_exprs` that only repeats its input's columns is removed.
-- **Unused expressions are dropped**: a `select_exprs` or `with_columns`
+  `select` that only repeats its input's columns is removed.
+- **Unused expressions are dropped**: a `select` or `with_columns`
   expression whose column nobody reads is not computed (a `with_columns`
   left with none is removed), unless it can fail on values (integer `+`,
   `-`, `*`, `%`) or, in `with_columns`, replaces an existing column.
 - **Predicate pushdown**: a filter moves toward the sources, below the
   steps that cannot change which rows it keeps: sorts, other filters, and
-  `select_exprs`/`with_columns` when it reads none of the columns they
+  `select`/`with_columns` when it reads none of the columns they
   compute (a renamed column is read under its old name). Into one side of
   an inner join when it reads only that side (a `_right` column under the
   right side's name); below a left join only when it reads the left side;
@@ -481,7 +481,7 @@ into one that computes the same result with less work.
   get nulls. Into every input of a `concat`, and below a group-by when it
   reads only group keys that are not floats (it then keeps or removes
   whole groups). It stops at `head` and `top_k`, and at filters,
-  `select_exprs`/`with_columns` and group-bys that can fail on values
+  `select`/`with_columns` and group-bys that can fail on values
   (integer arithmetic, integer `sum`): those always see the rows they see
   in the plan as built. A filter on `a & b` moves as one predicate.
 - **Filter merge**: adjacent filters become one whose predicate is the `&`

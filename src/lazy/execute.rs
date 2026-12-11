@@ -122,7 +122,7 @@ pub(super) fn zero_rows(
 fn apply(node: &LogicalPlan, inputs: Vec<DataFrame>) -> Result<DataFrame, RusticFramesError> {
     match node {
         LogicalPlan::Filter { predicate, .. } => inputs[0].filter(predicate.clone()),
-        LogicalPlan::Select { exprs, .. } => inputs[0].select_exprs(exprs.iter().cloned()),
+        LogicalPlan::Select { exprs, .. } => inputs[0].select(exprs.iter().cloned()),
         LogicalPlan::WithColumns { exprs, .. } => inputs[0].with_columns(exprs.iter().cloned()),
         LogicalPlan::Aggregate {
             keys,

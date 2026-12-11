@@ -1,4 +1,4 @@
-//! Predicate pushdown through `select_exprs`, `with_columns`, sorts and
+//! Predicate pushdown through `select`, `with_columns`, sorts and
 //! other filters. Plans are printed with this rule alone, so other rules
 //! do not change the expected text; results are checked under every
 //! setting.
@@ -171,30 +171,30 @@ fn test_a_filter_passes_bare_and_renamed_columns_of_a_select() {
     let exprs = || [col("a"), col("b").alias("x"), col("c")];
     let p = col("x").gt(lit(0.0)) & col("c").eq(lit("x"));
     assert_pushed(
-        &df.lazy().select_exprs(exprs()).filter(p.clone()),
-        df.select_exprs(exprs()).and_then(|d| d.filter(p.clone())),
+        &df.lazy().select(exprs()).filter(p.clone()),
+        df.select(exprs()).and_then(|d| d.filter(p.clone())),
         &format!("SELECT [a, b AS x, c]\n  FILTER (b > 0.0) & (c == 'x')\n    {DF}\n"),
     );
     // Swapped names follow the column, not the name.
     let swap = || [col("a").alias("b"), col("b").alias("a")];
     let p = col("a").lt(lit(1.0)) | col("b").eq(lit(2));
     assert_pushed(
-        &df.lazy().select_exprs(swap()).filter(p.clone()),
-        df.select_exprs(swap()).and_then(|d| d.filter(p.clone())),
+        &df.lazy().select(swap()).filter(p.clone()),
+        df.select(swap()).and_then(|d| d.filter(p.clone())),
         &format!("SELECT [a AS b, b AS a]\n  FILTER (b < 1.0) | (a == 2)\n    {DF}\n"),
     );
     // Through a chain of selects, renamed twice, and a sort.
     let lf = df
         .lazy()
-        .select_exprs([col("d"), col("b")])
+        .select([col("d"), col("b")])
         .sort_by_asc("b")
-        .select_exprs([col("d").alias("day")])
+        .select([col("d").alias("day")])
         .filter(col("day").gt(lit_date(1994, 8, 1)));
     assert_pushed(
         &lf,
-        df.select_exprs([col("d"), col("b")])
+        df.select([col("d"), col("b")])
             .and_then(|d| d.sort_by_asc("b"))
-            .and_then(|d| d.select_exprs([col("d").alias("day")]))
+            .and_then(|d| d.select([col("d").alias("day")]))
             .and_then(|d| d.filter(col("day").gt(lit_date(1994, 8, 1)))),
         &format!(
             "SELECT [d AS day]\n  SORT BY [b ASC]\n    SELECT [d, b]\n      \
@@ -210,18 +210,18 @@ fn test_a_filter_on_a_computed_column_stays_above_a_select() {
     // `y` is computed: the filter stays.
     let p = col("y").gt(lit(1.0));
     assert_pushed(
-        &df.lazy().select_exprs(exprs()).filter(p.clone()),
-        df.select_exprs(exprs()).and_then(|d| d.filter(p.clone())),
+        &df.lazy().select(exprs()).filter(p.clone()),
+        df.select(exprs()).and_then(|d| d.filter(p.clone())),
         &format!("FILTER y > 1.0\n  SELECT [a, b * 2.0 AS y]\n    {DF}\n"),
     );
     // Mixed: one predicate passes, the other stays, in their order.
     let q = col("a").gt(lit(1));
     assert_pushed(
         &df.lazy()
-            .select_exprs(exprs())
+            .select(exprs())
             .filter(p.clone())
             .filter(q.clone()),
-        df.select_exprs(exprs())
+        df.select(exprs())
             .and_then(|d| d.filter(p.clone()))
             .and_then(|d| d.filter(q.clone())),
         &format!("FILTER y > 1.0\n  SELECT [a, b * 2.0 AS y]\n    FILTER a > 1\n      {DF}\n"),
@@ -230,13 +230,13 @@ fn test_a_filter_on_a_computed_column_stays_above_a_select() {
     // and its overflow (at the row `a > 3` removes) is still raised.
     let exprs = || [col("a"), (col("a") + lit(1)).alias("y")];
     let q = col("a").lt(lit(3));
-    let eager = df.select_exprs(exprs()).and_then(|d| d.filter(q.clone()));
+    let eager = df.select(exprs()).and_then(|d| d.filter(q.clone()));
     assert!(
         matches!(eager, Err(RusticFramesError::ArithmeticOverflow(_))),
         "{eager:?}"
     );
     assert_pushed(
-        &df.lazy().select_exprs(exprs()).filter(q.clone()),
+        &df.lazy().select(exprs()).filter(q.clone()),
         eager,
         &format!("FILTER a < 3\n  SELECT [a, a + 1 AS y]\n    {DF}\n"),
     );
@@ -363,13 +363,13 @@ fn test_pushed_filters_keep_every_dtype_and_edge_case() {
     ];
     let lazy = |df: &DataFrame, p: &Expr| {
         df.lazy()
-            .select_exprs(exprs())
+            .select(exprs())
             .with_columns([(col("f64") * lit(2.0)).alias("w")])
             .sort_by_desc("f64")
             .filter(p.clone())
     };
     let eager = |df: &DataFrame, p: &Expr| {
-        df.select_exprs(exprs())
+        df.select(exprs())
             .and_then(|d| d.with_columns([(col("f64") * lit(2.0)).alias("w")]))
             .and_then(|d| d.sort_by_desc("f64"))
             .and_then(|d| d.filter(p.clone()))
@@ -453,9 +453,7 @@ fn test_predicate_pushdown_is_linear_in_chain_length() {
         let threshold = |i: usize| i64::try_from(i).unwrap() - 100_000;
         let mut lf = df.lazy();
         for i in 0..N {
-            lf = lf
-                .select_exprs(swap())
-                .filter(col("a").gt(lit(threshold(i))));
+            lf = lf.select(swap()).filter(col("a").gt(lit(threshold(i))));
         }
         let o = OptimizeOptions::none().predicate_pushdown(true);
         let plan = super::optimized(&lf, o).plan;

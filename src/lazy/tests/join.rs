@@ -75,7 +75,7 @@ fn test_joins_with_options_match_eager() {
                 assert!(
                     eager(
                         &full,
-                        &full.select_exprs(right_exprs()).unwrap(),
+                        &full.select(right_exprs()).unwrap(),
                         left_on,
                         right_on,
                         options
@@ -88,48 +88,32 @@ fn test_joins_with_options_match_eager() {
                     |df| {
                         lazy(
                             &df.lazy(),
-                            &df.lazy().select_exprs(right_exprs()),
+                            &df.lazy().select(right_exprs()),
                             left_on,
                             right_on,
                             options,
                         )
                     },
-                    |df| {
-                        eager(
-                            df,
-                            &df.select_exprs(right_exprs())?,
-                            left_on,
-                            right_on,
-                            options,
-                        )
-                    },
+                    |df| eager(df, &df.select(right_exprs())?, left_on, right_on, options),
                 );
                 // One side with fewer rows (or none) than the other.
                 check(
                     |df| {
                         lazy(
                             &df.lazy(),
-                            &full.lazy().select_exprs(right_exprs()),
+                            &full.lazy().select(right_exprs()),
                             left_on,
                             right_on,
                             options,
                         )
                     },
-                    |df| {
-                        eager(
-                            df,
-                            &full.select_exprs(right_exprs())?,
-                            left_on,
-                            right_on,
-                            options,
-                        )
-                    },
+                    |df| eager(df, &full.select(right_exprs())?, left_on, right_on, options),
                 );
                 check(
                     |df| {
                         lazy(
                             &full.lazy(),
-                            &df.lazy().select_exprs(right_exprs()),
+                            &df.lazy().select(right_exprs()),
                             left_on,
                             right_on,
                             options,
@@ -138,7 +122,7 @@ fn test_joins_with_options_match_eager() {
                     |df| {
                         eager(
                             &full,
-                            &df.select_exprs(right_exprs())?,
+                            &df.select(right_exprs())?,
                             left_on,
                             right_on,
                             options,
@@ -152,8 +136,8 @@ fn test_joins_with_options_match_eager() {
 
 #[test]
 fn test_sugar_matches_eager() {
-    let right = |df: &DataFrame| df.select_exprs(right_exprs());
-    let lazy_right = |df: &DataFrame| df.lazy().select_exprs(right_exprs());
+    let right = |df: &DataFrame| df.select(right_exprs());
+    let lazy_right = |df: &DataFrame| df.lazy().select(right_exprs());
     for (l, r) in [("i32", "i32"), ("s", "s"), ("d", "rd"), ("f64", "f64")] {
         check(
             |df| df.lazy().join_inner(&lazy_right(df), l, r),
@@ -185,10 +169,7 @@ fn test_sugar_matches_eager() {
 
 #[test]
 fn test_sugar_builds_the_with_plan() {
-    let (a, b) = (
-        fixture().lazy(),
-        fixture().lazy().select_exprs(right_exprs()),
-    );
+    let (a, b) = (fixture().lazy(), fixture().lazy().select(right_exprs()));
     let d = JoinOptions::default();
     assert_eq!(
         a.join_inner(&b, "s", "s").explain(),
@@ -253,10 +234,10 @@ fn test_a_plan_on_both_sides() {
     let lf = fixture().lazy();
     let twice = lf
         .join_inner(&lf, "i32", "i32")
-        .select_exprs([col("i32"), col("s")]);
+        .select([col("i32"), col("s")]);
     let eager = fixture()
         .join_inner(&fixture(), "i32", "i32")
-        .and_then(|d| d.select_exprs([col("i32"), col("s")]));
+        .and_then(|d| d.select([col("i32"), col("s")]));
     assert_same(
         &twice.join_left(&twice, "s", "s"),
         eager.and_then(|d| d.join_left(&d, "s", "s")),
@@ -265,7 +246,7 @@ fn test_a_plan_on_both_sides() {
 
 #[test]
 fn test_errors_match_eager() {
-    let right = fixture().select_exprs(right_exprs()).unwrap();
+    let right = fixture().select(right_exprs()).unwrap();
     let bad: [(&[&str], &[&str]); 5] = [
         (&["nope"], &["i32"]),
         (&["i32"], &["nope"]),

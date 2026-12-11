@@ -34,9 +34,8 @@ fn test_concat_inputs_may_order_their_columns_differently() {
     let df = df();
     let p = col("c").eq(lit("x")) & col("a").gt(lit(1));
     let swapped = [col("d"), col("c"), col("b"), col("a")];
-    let lf =
-        LazyFrame::concat(&[df.lazy(), df.lazy().select_exprs(swapped.clone())]).filter(p.clone());
-    let eager = DataFrame::concat(&[df.clone(), df.select_exprs(swapped).unwrap()])
+    let lf = LazyFrame::concat(&[df.lazy(), df.lazy().select(swapped.clone())]).filter(p.clone());
+    let eager = DataFrame::concat(&[df.clone(), df.select(swapped).unwrap()])
         .and_then(|d| d.filter(p.clone()));
     assert_pushed(
         &lf,
@@ -249,13 +248,13 @@ fn test_a_filter_on_an_aggregate_stays() {
     let (key, value) = (col("count").gt(lit(1)), col("count_agg").lt(lit(3)));
     let lazy = |p: &Expr| {
         df.lazy()
-            .select_exprs(renamed.clone())
+            .select(renamed.clone())
             .group_by("count")
             .count()
             .filter(p.clone())
     };
     let eager = |p: &Expr| {
-        df.select_exprs(renamed.clone())
+        df.select(renamed.clone())
             .and_then(|d| d.group_by("count")?.count())
             .and_then(|d| d.filter(p.clone()))
     };

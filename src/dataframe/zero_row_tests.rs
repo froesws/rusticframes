@@ -122,24 +122,22 @@ fn test_filter_keeps_the_schema_on_zero_rows() {
 }
 
 #[test]
-fn test_select_exprs_and_with_columns_keep_the_schema_on_zero_rows() {
+fn test_select_and_with_columns_keep_the_schema_on_zero_rows() {
     for e in exprs() {
-        check(&format!("select_exprs [{e}]"), |df| {
-            df.select_exprs([e.clone()])
-        });
+        check(&format!("select [{e}]"), |df| df.select([e.clone()]));
         check(&format!("with_columns [{e}]"), |df| {
             df.with_columns([e.clone().alias("new")])
         });
     }
-    check("select_exprs all", |df| {
-        df.select_exprs(
+    check("select all", |df| {
+        df.select(
             exprs()
                 .into_iter()
                 .enumerate()
                 .map(|(i, e)| e.alias(&format!("e{i}"))),
         )
     });
-    check("select_exprs []", |df| df.select_exprs([]));
+    check("select []", |df| df.select([]));
     check("with_columns []", |df| df.with_columns([]));
 }
 
@@ -159,12 +157,10 @@ fn test_expression_type_errors_are_the_same_on_zero_rows() {
         col("i32").alias("a").alias("a"),
     ];
     for e in errors {
-        check(&format!("select_exprs [{e}]"), |df| {
-            df.select_exprs([e.clone()])
-        });
+        check(&format!("select [{e}]"), |df| df.select([e.clone()]));
     }
     check("duplicate names", |df| {
-        df.select_exprs([col("i32"), col("i64").alias("i32")])
+        df.select([col("i32"), col("i64").alias("i32")])
     });
     check("duplicate new names", |df| {
         df.with_columns([lit(1).alias("x"), lit(2).alias("x")])
@@ -246,7 +242,7 @@ fn test_joins_keep_the_schema_on_zero_rows() {
     // The right side shares key and value names with the left one, so the
     // `_right` renaming is exercised.
     let right = |df: &DataFrame| {
-        df.select_exprs([
+        df.select([
             col("i32"),
             col("s"),
             col("f64"),
@@ -314,7 +310,7 @@ fn test_concat_and_head_keep_the_schema_on_zero_rows() {
         DataFrame::concat(&[df.clone(), df.with_columns([lit(1.5).alias("i32")])?])
     });
     check("concat column mismatch", |df| {
-        DataFrame::concat(&[df.clone(), df.select_exprs([col("i32")])?])
+        DataFrame::concat(&[df.clone(), df.select([col("i32")])?])
     });
     for n in [0, 1, 10] {
         check(&format!("head {n}"), |df| Ok(df.head(n)));

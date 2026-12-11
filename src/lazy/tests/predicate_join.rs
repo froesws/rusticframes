@@ -233,7 +233,7 @@ fn test_multi_key_and_renamed_key_joins() {
     let (l, r) = (left(), right());
     // Keys with other names on the right: they are not in the output.
     let r2 = r
-        .select_exprs([col("k").alias("rk"), col("v").alias("rv"), col("w")])
+        .select([col("k").alias("rk"), col("v").alias("rv"), col("w")])
         .unwrap();
     let lf = l
         .lazy()

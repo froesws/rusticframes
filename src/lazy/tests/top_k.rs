@@ -81,12 +81,12 @@ fn test_top_k_after_other_steps_matches_the_eager_chain() {
         .filter(col("i32").is_not_null())
         .with_columns([(col("f64") * lit(2.0)).alias("f2")])
         .top_k(&[("f2", false), ("s", true)], 7)
-        .select_exprs([col("f2"), col("s")]);
+        .select([col("f2"), col("s")]);
     let eager = big
         .filter(col("i32").is_not_null())
         .and_then(|d| d.with_columns([(col("f64") * lit(2.0)).alias("f2")]))
         .and_then(|d| d.top_k(&[("f2", false), ("s", true)], 7))
-        .and_then(|d| d.select_exprs([col("f2"), col("s")]));
+        .and_then(|d| d.select([col("f2"), col("s")]));
     assert_same(&lazy, eager);
 }
 

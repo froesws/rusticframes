@@ -82,18 +82,18 @@ fn test_file_rewritten_with_another_schema_is_a_schema_mismatch() {
     let lf = scan_parquet(path(&file)).unwrap();
     let others = [
         // A column fewer.
-        fixture().select_exprs([col("i32"), col("i64")]).unwrap(),
+        fixture().select([col("i32"), col("i64")]).unwrap(),
         // Same names, a dtype changed.
         fixture().with_columns([col("i32").alias("u8")]).unwrap(),
         // Same columns, another order.
         fixture()
-            .select_exprs(fixture().column_names().into_iter().rev().map(col))
+            .select(fixture().column_names().into_iter().rev().map(col))
             .unwrap(),
         // A column renamed.
         fixture()
             .with_columns([col("i64").alias("x")])
             .unwrap()
-            .select_exprs(
+            .select(
                 fixture()
                     .column_names()
                     .into_iter()

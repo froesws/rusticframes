@@ -69,12 +69,12 @@ fn test_two_filters_become_one_in_the_order_they_apply() {
     let lf = df
         .lazy()
         .filter(col("a").gt(lit(1)))
-        .select_exprs([col("a"), col("b")])
+        .select([col("a"), col("b")])
         .filter(col("b").lt(lit(5.0)));
     assert_merged(
         &lf,
         df.filter(col("a").gt(lit(1)))
-            .and_then(|d| d.select_exprs([col("a"), col("b")]))
+            .and_then(|d| d.select([col("a"), col("b")]))
             .and_then(|d| d.filter(col("b").lt(lit(5.0)))),
         "FILTER b < 5.0\n  SELECT [a, b]\n    FILTER a > 1\n      DATAFRAME [a, b, c, z] (5 rows)\n",
     );

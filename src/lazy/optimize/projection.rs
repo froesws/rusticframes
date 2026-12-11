@@ -44,7 +44,7 @@
 //!   only those are read; none when every column is needed.
 //!
 //! A node asked for no column at all (only its row count matters, as under
-//! `select_exprs([lit(1)])`) is asked for its first column instead: a
+//! `select([lit(1)])`) is asked for its first column instead: a
 //! frame without columns has no rows.
 
 use super::analysis::{column_refs, may_fail};

@@ -34,7 +34,7 @@ pub(crate) enum LogicalPlan {
         input: Arc<LogicalPlan>,
         predicate: Expr,
     },
-    /// [`DataFrame::select_exprs`].
+    /// [`DataFrame::select`].
     Select {
         input: Arc<LogicalPlan>,
         exprs: Vec<Expr>,
