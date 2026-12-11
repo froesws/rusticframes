@@ -591,6 +591,12 @@ the rewrites only remove, move or fuse calls whose composition is provably the
 same. So `collect()`, `collect_with()` with any options, and the eager
 chain return the same values, names, dtypes, pandas defaults and options,
 with the same independence from SIMD level, `rayon` and thread count.
+One exception: a group-by that streams (the default) aggregates its input
+in slices of 65,536 rows and adds the slices' float sums in order, so its
+float sums and means can differ from the eager ones in their last digits
+(the same on every run and thread count; `OptimizeOptions::streaming(false)`
+gives the eager bits). Groups, keys, counts, integer sums, minima and maxima
+are exact.
 
 **Errors are not changed by the optimizer.** An error that depends on the
 values (integer overflow, division by zero) is never added, removed or
