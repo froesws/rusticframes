@@ -239,7 +239,17 @@ pub fn write_parquet(df: &DataFrame, path: &str) -> Result<(), RusticFramesError
 mod tests {
     use super::*;
     use crate::io::test_util::TempFile;
+    use crate::lazy::scan_parquet;
+    use crate::test_util::assert_bit_identical;
     use crate::{DataFrame, RusticFramesError, Series};
+    use arrow::array::{
+        Date32Array, Int32Array, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    };
+    use parquet::basic::{Compression, Encoding};
+    use parquet::column::page::Page;
+    use parquet::file::metadata::{PageIndexPolicy, ParquetMetaDataReader};
+    use parquet::file::properties::{EnabledStatistics, WriterProperties, WriterPropertiesBuilder};
+    use parquet::file::reader::{FileReader, SerializedFileReader};
 
     #[test]
     fn parquet_roundtrip_with_nulls() {
@@ -400,5 +410,230 @@ mod tests {
         ] {
             assert!(matches!(err, RusticFramesError::InvalidSchema(m) if m == "file is empty"));
         }
+    }
+
+    // `array`'s element `i` for every row of `0..n`, null on every `k`th.
+    fn nullable<T>(n: usize, k: usize, value: impl Fn(usize) -> T) -> Vec<Option<T>> {
+        (0..n).map(|i| (i % k != 0).then(|| value(i))).collect()
+    }
+
+    // `n` rows of every kind of column the reads are checked on, with nulls
+    // (a whole run of pages of them in `i32`), NaN and -0.0. `high` has a
+    // different string on every row, `low` repeats eleven.
+    fn wide_frame(n: usize) -> DataFrame {
+        let float = |i: usize| match i % 7 {
+            1 => f64::NAN,
+            2 => -0.0,
+            3 => 0.0,
+            _ => i as f64 / 3.0,
+        };
+        let i32s =
+            Int32Array::from_iter((0..n).map(|i| {
+                (i % 13 != 0 && !(10_000..13_000).contains(&i)).then_some(i as i32 - 500)
+            }));
+        let dates = Date32Array::from(nullable(n, 5, |i| 9_000 + (i % 3_000) as i32));
+        let millis = TimestampMillisecondArray::from(nullable(n, 17, |i| i as i64 * 1_001));
+        let micros =
+            TimestampMicrosecondArray::from(nullable(n, 19, |i| -(i as i64))).with_timezone("UTC");
+        let low = StringArray::from(nullable(n, 3, |i| format!("k{}", i % 11)));
+        let high = StringArray::from(nullable(n, 23, |i| format!("row-{i:08}")));
+        DataFrame::new(vec![
+            Series::new("i32", Arc::new(i32s)),
+            Series::from("i64", (0..n).map(|i| i as i64 * 3).collect::<Vec<_>>()),
+            Series::from("u8", nullable(n, 29, |i| (i % 256) as u8)),
+            Series::from("f32", nullable(n, 11, |i| float(i) as f32)),
+            Series::from("f64", nullable(n, 9, float)),
+            Series::from("flag", nullable(n, 4, |i| i % 3 == 0)),
+            Series::new("low", Arc::new(low)),
+            Series::new("high", Arc::new(high)),
+            Series::new("date", Arc::new(dates)),
+            Series::new("millis", Arc::new(millis)),
+            Series::new("micros_utc", Arc::new(micros)),
+        ])
+        .unwrap()
+    }
+
+    // Row groups of 40,000 rows, data pages of 1,000, and a dictionary small
+    // enough for high-cardinality strings to fall back to plain pages.
+    fn small_pages() -> WriterPropertiesBuilder {
+        WriterProperties::builder()
+            .set_compression(Compression::SNAPPY)
+            .set_max_row_group_row_count(Some(40_000))
+            .set_data_page_row_count_limit(1_000)
+            .set_write_batch_size(500)
+            .set_dictionary_page_size_limit(64 * 1024)
+    }
+
+    fn file_with(df: &DataFrame, stem: &str, props: WriterProperties) -> TempFile {
+        let file = TempFile::new(stem, "parquet");
+        let batch = crate::io::df_to_record_batch(df).unwrap();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(
+            File::create(&file.path).unwrap(),
+            batch.schema(),
+            Some(props),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        file
+    }
+
+    // Every way of reading the file at `path`, whole or projected, against
+    // `written`, the frame it was written from.
+    #[track_caller]
+    fn assert_reads(path: &str, written: &DataFrame) {
+        let scan = || scan_parquet(path).unwrap();
+        assert_bit_identical(&read_parquet(path).unwrap(), written);
+        assert_bit_identical(&scan().collect().unwrap(), written);
+
+        let all: Vec<&str> = written.column_names();
+        let reversed: Vec<&str> = all.iter().rev().copied().collect();
+        let some = vec!["high", "f64", "i32", "micros_utc", "flag"];
+        for names in [all, reversed, some, vec!["low"]] {
+            let expected = written.select(names.iter().copied()).unwrap();
+            assert_bit_identical(&read_parquet_columns(path, &names).unwrap(), &expected);
+            let selected = scan().select(names.iter().copied()).collect().unwrap();
+            assert_bit_identical(&selected, &expected);
+        }
+    }
+
+    #[test]
+    fn parquet_reads_return_the_written_values_across_row_groups_and_pages() {
+        let written = wide_frame(150_000);
+        let file = file_with(&written, "pages", small_pages().build());
+        let path = file.path.to_str().unwrap();
+
+        // The file has the layout this test is about.
+        let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        assert_eq!(reader.metadata().num_row_groups(), 4);
+        let high = written.column_names().iter().position(|&n| n == "high");
+        let pages = reader.get_row_group(0).unwrap();
+        let encodings: Vec<Encoding> = pages
+            .get_column_page_reader(high.unwrap())
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|page| matches!(page, Page::DataPage { .. }))
+            .map(|page| page.encoding())
+            .collect();
+        assert!(encodings.len() >= 40, "{}", encodings.len());
+        assert!(encodings.contains(&Encoding::RLE_DICTIONARY));
+        assert!(encodings.contains(&Encoding::PLAIN));
+
+        assert_reads(path, &written);
+    }
+
+    #[test]
+    fn parquet_reads_a_file_without_a_page_index() {
+        // Neither column nor offset index, as pandas writes by default.
+        let written = wide_frame(70_000);
+        let props = small_pages()
+            .set_statistics_enabled(EnabledStatistics::Chunk)
+            .set_offset_index_disabled(true)
+            .build();
+        let file = file_with(&written, "no_index", props);
+        let path = file.path.to_str().unwrap();
+
+        let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        for group in reader.metadata().row_groups() {
+            for column in group.columns() {
+                assert_eq!(column.column_index_offset(), None);
+                assert_eq!(column.offset_index_offset(), None);
+            }
+        }
+
+        assert_reads(path, &written);
+    }
+
+    #[test]
+    fn parquet_reads_zero_rows_with_every_column() {
+        let written = wide_frame(0);
+        let file = file_with(&written, "zero_rows", small_pages().build());
+        assert_reads(file.path.to_str().unwrap(), &written);
+    }
+
+    // The `(offset, length)` of page `page` of column `column` in row group
+    // `group`, from the offset index.
+    fn page_at(path: &str, group: usize, column: usize, page: usize) -> (usize, usize) {
+        let metadata = ParquetMetaDataReader::new()
+            .with_page_index_policy(PageIndexPolicy::Required)
+            .parse_and_finish(&File::open(path).unwrap())
+            .unwrap();
+        let location = &metadata.offset_index().unwrap()[group][column].page_locations()[page];
+        (
+            location.offset as usize,
+            location.compressed_page_size as usize,
+        )
+    }
+
+    #[test]
+    fn parquet_corrupt_pages_fail_with_the_first_corrupt_column_in_file_order() {
+        let n = 70_000;
+        let written = DataFrame::new(vec![
+            Series::from("early", (0..n).collect::<Vec<i64>>()),
+            Series::from("middle", (0..n).map(|i| i * 2).collect::<Vec<i64>>()),
+            Series::from("late", (0..n).map(|i| i * 3).collect::<Vec<i64>>()),
+        ])
+        .unwrap();
+        // `late` is gzip, whose checksum tells it from a bad page header.
+        let props = small_pages()
+            .set_column_compression("late".into(), Compression::GZIP(Default::default()))
+            .build();
+        let file = file_with(&written, "corrupt", props);
+        let path = file.path.to_str().unwrap();
+        let sound = std::fs::read(path).unwrap();
+        // The header of a page of `early` in the last row group, and the
+        // trailer of a page of `late` in the first one.
+        let (early, _) = page_at(path, 1, 0, 1);
+        let (late, late_len) = page_at(path, 0, 2, 1);
+        let corrupt = |ranges: &[std::ops::Range<usize>]| {
+            let mut bytes = sound.clone();
+            for range in ranges {
+                bytes[range.clone()].fill(0xFF);
+            }
+            std::fs::write(path, bytes).unwrap();
+        };
+        let (bad_header, bad_checksum) = (early..early + 8, late + late_len - 8..late + late_len);
+
+        // Every read of `names` (and of the whole file when `None`).
+        let errors = |names: Option<&[&str]>| {
+            let scan = scan_parquet(path).unwrap();
+            match names {
+                None => [read_parquet(path).unwrap_err(), scan.collect().unwrap_err()],
+                Some(names) => [
+                    read_parquet_columns(path, names).unwrap_err(),
+                    scan.select(names.iter().copied()).collect().unwrap_err(),
+                ],
+            }
+        };
+        #[track_caller]
+        fn assert_arrow(errors: [RusticFramesError; 2], message: &str) {
+            for err in errors {
+                assert!(matches!(err, RusticFramesError::Arrow(_)), "{err:?}");
+                assert_eq!(err.to_string(), message);
+            }
+        }
+        let header =
+            "arrow error: Parquet argument error: Parquet error: Unexpected struct field type 15";
+        let checksum = "arrow error: Parquet argument error: External: corrupt gzip stream does not have a matching checksum";
+
+        corrupt(std::slice::from_ref(&bad_checksum));
+        assert_arrow(errors(None), checksum);
+        assert_arrow(errors(Some(&["late", "early"])), checksum);
+
+        corrupt(std::slice::from_ref(&bad_header));
+        assert_arrow(errors(None), header);
+
+        // Both: the earlier column of the file wins, although its bad page
+        // comes in a later row group and is asked for last.
+        corrupt(&[bad_header, bad_checksum]);
+        assert_arrow(errors(None), header);
+        assert_arrow(errors(Some(&["late", "early"])), header);
+        assert_arrow(errors(Some(&["late", "middle"])), checksum);
+
+        // A column that is not asked for is not decoded.
+        let middle = written.select(["middle"]).unwrap();
+        assert_bit_identical(&read_parquet_columns(path, &["middle"]).unwrap(), &middle);
+        let selected = scan_parquet(path).unwrap().select(["middle"]).collect();
+        assert_bit_identical(&selected.unwrap(), &middle);
     }
 }
