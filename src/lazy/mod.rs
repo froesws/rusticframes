@@ -224,7 +224,11 @@
 //! through the whole chain in parallel (with the `rayon` feature, on the
 //! current thread pool); a Parquet file is decoded a chunk of row groups
 //! at a time, the next chunk while the slices of the last one go through
-//! the chain. The steps of a chain are never materialized over the whole
+//! the chain. When a chain over a scan starts with a filter that dropped
+//! most rows of a chunk in long runs (as a filter on the column a file is
+//! sorted by does), the next chunks decode the filter's columns first and
+//! the others only for the rows it keeps, skipping the pages that hold
+//! none; the slices, and so the results, are the same. The steps of a chain are never materialized over the whole
 //! input, and a filtered scan never holds the rows it drops. The slices
 //! are then stacked in order or, when the chain ends in a group-by,
 //! aggregated each on its own, and the partial aggregates merged in the
@@ -262,6 +266,11 @@
 //! each chunk and the rows the chain keeps fit (under 2 GiB of text).
 //! When they do not, the chain runs again without streaming and fails
 //! with that same error.
+//!
+//! And as a column the query does not need is not read (see
+//! [Optimization](#optimization)), a page of a needed column that holds
+//! only rows such a filter drops is not decoded, so a corrupt page there
+//! no longer makes the query fail.
 //!
 //! [`OptimizeOptions::streaming`] turns streaming off.
 //!

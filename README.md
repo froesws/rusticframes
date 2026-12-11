@@ -605,6 +605,9 @@ that can fail on values always sees the rows it sees in the plan as built.
 The one accepted difference: a Parquet column the query does not need is
 not read, so a corrupt chunk in it no longer fails the query (a file whose
 schema changed since `scan_parquet` still gives the same `SchemaMismatch`).
+Likewise, when a streamed filter over a scan drops long runs of rows, the
+pages that hold only dropped rows are not decoded, so a corrupt page there
+no longer fails the query.
 
 **Plans are checked before they run.** `collect()` first validates the
 whole plan as built (unknown columns, type errors, duplicate names) on
@@ -619,9 +622,14 @@ Not yet in this release:
 
 - **No streaming**: each step materializes its whole result, as the
   eager API does (planned for M4).
-- **No filtering inside the Parquet reader**: pushed filters stop right
-  above `SCAN PARQUET`, which reads every row of the needed columns.
-  Evaluating them while decoding was measured on TPC-H and deferred.
+- **Filtering inside the Parquet reader only for long runs**: a streamed
+  filter right above `SCAN PARQUET` decodes its own columns first and the
+  others only for the rows it keeps once it has dropped most rows of a
+  chunk in long runs (a file sorted by the filtered column; TPC-H q6, q14
+  and q15 run 30-51% faster over a `lineitem` sorted by `l_shipdate`).
+  Rows it keeps spread over every page, as in `tpchgen`'s order, are read
+  whole: skipping them was measured slower. Row-group statistics are not
+  used to skip chunks.
 - **No `scan_csv`**: use `read_csv(path)?.lazy()`.
 
 ## Complete Example
