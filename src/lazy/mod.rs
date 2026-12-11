@@ -261,6 +261,7 @@ mod execute;
 mod explain;
 mod optimize;
 mod plan;
+mod sink;
 mod stream;
 
 #[cfg(test)]

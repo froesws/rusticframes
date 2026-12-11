@@ -7,9 +7,10 @@
 //! into morsels of [`MORSEL_ROWS`] rows, counted from the first row (of the
 //! frame, or of each Parquet chunk); each morsel goes through the whole
 //! chain on one task, by the same eager calls (`execute::apply`), and the
-//! results are concatenated in morsel order. Every step of the chain computes each row
-//! from that row alone, so the result is the eager chain's bit for bit,
-//! whatever the thread count or the order in which morsels finish.
+//! results are stacked in morsel order by a [`Collector`]. Every step of
+//! the chain computes each row from that row alone, so the result is the
+//! eager chain's bit for bit, whatever the thread count or the order in
+//! which morsels finish.
 //!
 //! Errors are not reported from the morsels: an eager error message can
 //! name a row by its index in the whole input, and which error the eager
@@ -25,18 +26,18 @@
 //! of columns, the columns `with_columns` keeps) where collecting morsels
 //! would copy them.
 //!
-//! With the `rayon` feature, morsels run in parallel on the current pool
-//! (`ThreadPool::install` chooses it), and the next Parquet chunk is decoded
-//! while the morsels of the current one run; without it the same code runs
-//! on the calling thread.
+//! Morsels run a window at a time (a Parquet chunk, or as many rows of a
+//! frame): with the `rayon` feature, the morsels of a window run in
+//! parallel on the current pool (`ThreadPool::install` chooses it) while
+//! the next window is read and the results of the last one are appended;
+//! without it the same code runs on the calling thread.
 
 use super::execute::apply;
 use super::plan::LogicalPlan;
-use crate::io::parquet::{ScanChunks, read_scan, scan_chunks};
-use crate::{DataFrame, RusticFramesError, Series};
-use arrow::array::{Array, ArrayRef};
+use super::sink::Collector;
+use crate::io::parquet::{read_scan, scan_chunks};
+use crate::{DataFrame, RusticFramesError};
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Rows per morsel (measured on TPC-H q1 and q6 at SF1: faster than
@@ -45,20 +46,17 @@ pub(super) const MORSEL_ROWS: usize = 65_536;
 
 /// Consecutive Parquet row groups are decoded together until they hold at
 /// least this many rows (one row group as pandas and `tpchgen` write
-/// them), so that small row groups do not make tiny decoding tasks.
+/// them), so that small row groups do not make tiny decoding tasks; a
+/// frame's morsels run in windows of as many rows.
 const CHUNK_ROWS: usize = 1_048_576;
-
-/// Collected columns are concatenated this many at a time, each part freed
-/// once its column is whole, so concatenating needs memory for two more
-/// columns rather than for a second copy of the result.
-const CONCAT_COLUMNS: usize = 2;
 
 /// How a pipeline cuts its input: [`Morsels::DEFAULT`] outside tests.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Morsels {
     /// Rows per morsel.
     pub(super) rows: usize,
-    /// Minimum rows of a chunk of Parquet row groups decoded together.
+    /// Minimum rows of a chunk of Parquet row groups decoded together, and
+    /// rows of a window of a frame's morsels.
     pub(super) chunk_rows: usize,
 }
 
@@ -88,9 +86,13 @@ pub(super) fn over_frame(
 ) -> Result<DataFrame, RusticFramesError> {
     let ranges = morsel_ranges(input.shape().0, morsels.rows);
     if ranges.len() > 1 && filters(ops) {
-        let failed = AtomicBool::new(false);
-        let slices = ranges.into_iter().map(|r| slice(&input, r)).collect();
-        if let Some(df) = run_morsels(slices, ops, &failed).and_then(concat_morsels) {
+        let window = (morsels.chunk_rows / morsels.rows).max(1);
+        let windows: Vec<&[Range<usize>]> = ranges.chunks(window).collect();
+        let load = |w: usize| {
+            let ranges: &[Range<usize>] = windows.get(w)?;
+            Some(ranges.iter().map(|r| slice(&input, r.clone())).collect())
+        };
+        if let Some(df) = drive(windows.len(), load, input.shape().0, ops) {
             return Ok(df);
         }
     }
@@ -123,7 +125,8 @@ pub(super) fn over_scan(
     if chunks.rows() <= morsels.rows || chunks.schema().fields().is_empty() {
         return eager();
     }
-    match stream_chunks(&chunks, ops, morsels) {
+    let load = |i: usize| chunks.read(i, morsels.rows);
+    match drive(chunks.len(), load, chunks.rows(), ops) {
         Some(df) => Ok(df),
         None => eager(),
     }
@@ -140,23 +143,53 @@ fn eagerly(input: DataFrame, ops: &[&LogicalPlan]) -> Result<DataFrame, RusticFr
     ops.iter().try_fold(input, |df, op| apply(op, vec![df]))
 }
 
-// The chunks of `chunks` through `ops`, each decoded straight into its
-// morsels, the next chunk decoded while the morsels of the current one
-// run. `None` as soon as a chunk cannot be decoded or a morsel fails.
-fn stream_chunks(chunks: &ScanChunks, ops: &[&LogicalPlan], morsels: Morsels) -> Option<DataFrame> {
+// The `windows` windows of morsels `load` gives (`None`: it cannot), of
+// `rows` rows in all, through `ops`, collected in order: while the morsels of a window run,
+// the next window is loaded and the results of the last one are appended.
+// `None` as soon as a window cannot be loaded, a morsel fails or the
+// results cannot be collected.
+fn drive(
+    windows: usize,
+    load: impl Fn(usize) -> Option<Vec<DataFrame>> + Sync,
+    rows: usize,
+    ops: &[&LogicalPlan],
+) -> Option<DataFrame> {
     let failed = AtomicBool::new(false);
-    let mut outputs = Vec::new();
-    let mut next = chunks.read(0, morsels.rows);
-    for i in 0..chunks.len() {
-        let current = next.take()?;
-        let (done, ahead) = join(
-            || run_morsels(current, ops, &failed),
-            || chunks.read(i + 1, morsels.rows),
+    let mut sink: Option<Collector> = None;
+    let mut done: Vec<DataFrame> = Vec::new();
+    let mut next = load(0);
+    for w in 0..windows {
+        let morsels = next.take()?;
+        let last = std::mem::take(&mut done);
+        let ((ran, appended), ahead) = join(
+            || {
+                join(
+                    || run_morsels(morsels, ops, &failed),
+                    || collect(&mut sink, last, rows),
+                )
+            },
+            || if w + 1 < windows { load(w + 1) } else { None },
         );
-        outputs.extend(done?);
+        if !appended {
+            return None;
+        }
+        done = ran?;
         next = ahead;
     }
-    concat_morsels(outputs)
+    if !collect(&mut sink, done, rows) {
+        return None;
+    }
+    sink?.finish()
+}
+
+// Appends `frames` to `sink`, which the first frame starts, for `rows`
+// rows at most; `false` if they cannot be collected.
+fn collect(sink: &mut Option<Collector>, frames: Vec<DataFrame>, rows: usize) -> bool {
+    let Some(first) = frames.first() else {
+        return true;
+    };
+    sink.get_or_insert_with(|| Collector::new(first, rows))
+        .append(frames)
 }
 
 // The morsels of `len` rows: ranges of `rows` rows, the last one shorter.
@@ -186,7 +219,14 @@ fn run_morsels(
         }
         out
     };
-    map_in_order(inputs, morsel).into_iter().collect()
+    #[cfg(feature = "rayon")]
+    let outputs: Vec<Option<DataFrame>> = {
+        use rayon::prelude::*;
+        inputs.into_par_iter().map(morsel).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let outputs: Vec<Option<DataFrame>> = inputs.into_iter().map(morsel).collect();
+    outputs.into_iter().collect()
 }
 
 // Rows `range` of `df`, sharing its arrays.
@@ -197,59 +237,6 @@ fn slice(df: &DataFrame, range: Range<usize>) -> DataFrame {
         .map(|s| s.with_data(s.data().slice(range.start, range.len())))
         .collect();
     DataFrame::new(columns).expect("slices of one frame's columns")
-}
-
-// The morsels' results stacked in order, column by column. `None` when
-// they do not all have the same columns (names, dtypes and date formats),
-// which a pipeline step never does, or a column cannot be concatenated.
-fn concat_morsels(outputs: Vec<DataFrame>) -> Option<DataFrame> {
-    let template: Vec<Series> = outputs.first()?.head(0).columns().to_vec();
-    let same = |df: &DataFrame| {
-        df.columns().len() == template.len()
-            && df.columns().iter().zip(&template).all(|(s, t)| {
-                s.name() == t.name() && s.dtype() == t.dtype() && s.date_format == t.date_format
-            })
-    };
-    if !outputs.iter().all(same) {
-        return None;
-    }
-    // The parts of each column; the frames go, so each column's parts are
-    // freed as soon as it is concatenated.
-    let mut parts: Vec<Vec<ArrayRef>> = vec![Vec::with_capacity(outputs.len()); template.len()];
-    for df in outputs {
-        for (column, s) in parts.iter_mut().zip(df.columns()) {
-            column.push(Arc::clone(s.data()));
-        }
-    }
-    let mut columns = Vec::with_capacity(template.len());
-    let mut parts = parts.into_iter();
-    let mut templates = template.iter();
-    loop {
-        let group: Vec<Vec<ArrayRef>> = parts.by_ref().take(CONCAT_COLUMNS).collect();
-        if group.is_empty() {
-            break;
-        }
-        let whole = map_in_order(group, |column| {
-            let refs: Vec<&dyn Array> = column.iter().map(AsRef::as_ref).collect();
-            arrow::compute::concat(&refs).ok()
-        });
-        for array in whole {
-            let t = templates.next().expect("one template per column");
-            columns.push(t.derived(t.name(), array?));
-        }
-    }
-    DataFrame::new(columns).ok()
-}
-
-// `f` over `items`, results in item order: in parallel with `rayon`.
-fn map_in_order<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
-    #[cfg(feature = "rayon")]
-    {
-        use rayon::prelude::*;
-        items.into_par_iter().map(f).collect()
-    }
-    #[cfg(not(feature = "rayon"))]
-    items.into_iter().map(f).collect()
 }
 
 // `(a(), b())`: in parallel with `rayon`.
