@@ -1042,3 +1042,280 @@ fn test_default_morsels_stream_large_group_bys() {
         }
     }
 }
+
+// ---- filters over Parquet scans ----
+
+// `n` rows in the order of `k` (0, 1, ...): a filter on `k` keeps or drops
+// long runs of rows, as a filter on the sort key of a file does. `f` has
+// nulls and NaNs, `s` and `b` nulls, `v` floats whose sums round
+// differently in another order, and `a` is 0 but on row `bad`, where `+ 1`
+// overflows.
+fn in_key_order(n: usize, bad: usize) -> DataFrame {
+    let i = 0..n;
+    DataFrame::new(vec![
+        Series::from("k", i.clone().map(|i| i as i64).collect::<Vec<_>>()),
+        Series::new(
+            "d",
+            std::sync::Arc::new(arrow::array::Date32Array::from(
+                i.clone().map(|i| 9000 + (i / 4) as i32).collect::<Vec<_>>(),
+            )),
+        ),
+        Series::from(
+            "s",
+            i.clone()
+                .map(|i| (i % 11 != 0).then(|| ["s0", "s1", "s2", "s3", "s4"][i % 5]))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from(
+            "f",
+            i.clone()
+                .map(|i| match (i % 7, i % 13) {
+                    (0, _) => None,
+                    (_, 0) => Some(f64::NAN),
+                    _ => Some(i as f64 / 10.0),
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("v", i.clone().map(|i| i as f64 / 7.0).collect::<Vec<_>>()),
+        Series::from("g", i.clone().map(|i| (i % 3) as i32).collect::<Vec<_>>()),
+        Series::from(
+            "a",
+            i.clone()
+                .map(|i| if i == bad { i32::MAX } else { 0 })
+                .collect::<Vec<_>>(),
+        ),
+        Series::from(
+            "b",
+            i.map(|i| (i % 4 != 0).then_some(i % 3 == 0))
+                .collect::<Vec<_>>(),
+        ),
+    ])
+    .unwrap()
+}
+
+// Filters that keep or drop long runs of `in_key_order(n, _)` (the first
+// rows, the last ones, a run in the middle, short periodic runs, nothing,
+// everything), filters with nulls and NaNs, and filters of strings,
+// booleans and dates.
+fn run_filters(n: i64) -> Vec<Expr> {
+    vec![
+        col("k").lt(lit(n / 6)),
+        col("k").gt_eq(lit(n - n / 5)),
+        col("k").gt_eq(lit(n / 3)) & col("k").lt(lit(n / 2)),
+        (col("k") % lit(n / 4)).lt(lit(3i64)),
+        col("k").gt(lit(n)),
+        col("k").gt_eq(lit(0i64)),
+        col("k").lt(lit(n / 3)) | col("f").gt(lit(n as f64 / 20.0)),
+        col("f").neq(lit(1.5)),
+        col("s").is_in(["s1", "s3"]) & col("k").lt(lit(n / 2)),
+        col("s").starts_with("s4").not(),
+        col("b"),
+        col("b").is_null() & col("k").gt(lit(n / 2)),
+        col("d").lt(crate::lit_date(1994, 9, 1)),
+    ]
+}
+
+// Morsels whose boundaries, counted from the first row of each chunk of
+// row groups of 8 rows, fall on multiples of the morsel size from the first
+// row of the file, as a frame's do.
+const ALIGNED: [Morsels; 3] = [
+    Morsels {
+        rows: 2,
+        chunk_rows: 1,
+    },
+    Morsels {
+        rows: 4,
+        chunk_rows: 8,
+    },
+    Morsels {
+        rows: 8,
+        chunk_rows: 16,
+    },
+];
+
+#[test]
+fn test_filters_over_parquet_scans_stream_like_eager() {
+    let written = in_key_order(64, 64);
+    for offset_index in [true, false] {
+        let file = parquet_file(&written, 8, offset_index);
+        let path = file.path.to_str().unwrap();
+        let eager = read_parquet(path).unwrap();
+        let scan = || scan_parquet(path).unwrap();
+        for keep in run_filters(64) {
+            check(
+                &scan()
+                    .filter(keep.clone())
+                    .select([col("v"), col("s"), col("d")]),
+                eager
+                    .filter(keep.clone())
+                    .and_then(|f| f.select([col("v"), col("s"), col("d")])),
+            );
+            let w = || [(col("v") * lit(3.0)).alias("w")];
+            check(
+                &scan().filter(keep.clone()).with_columns(w()),
+                eager.filter(keep.clone()).and_then(|f| f.with_columns(w())),
+            );
+            check(
+                &scan().filter(keep.clone()).group_by("g").sum("v"),
+                eager
+                    .filter(keep.clone())
+                    .and_then(|f| f.group_by("g")?.sum("v")),
+            );
+        }
+    }
+}
+
+#[test]
+fn test_filtered_parquet_group_bys_cut_morsels_like_frames() {
+    // Morsels are cut from the rows read, before the filter: a streamed
+    // group-by over the file, with morsels on the same boundaries as the
+    // frame's, sums the same rows in the same morsels, bit for bit.
+    let written = in_key_order(64, 64);
+    let file = parquet_file(&written, 8, true);
+    let path = file.path.to_str().unwrap();
+    let aggs = || {
+        [
+            AggExpr::sum("v"),
+            AggExpr::mean("v"),
+            AggExpr::sum("f"),
+            AggExpr::max("f"),
+            AggExpr::count(),
+        ]
+    };
+    for keep in run_filters(64) {
+        let plan = |lf: LazyFrame| lf.filter(keep.clone()).group_by("g").agg(&aggs());
+        let (scan, frame) = (plan(scan_parquet(path).unwrap()), plan(written.lazy()));
+        for options in [OptimizeOptions::default(), OptimizeOptions::none()] {
+            for morsels in ALIGNED {
+                let runs = on_each_pool(|| {
+                    (
+                        collect_in(&scan.plan, options, morsels),
+                        collect_in(&frame.plan, options, morsels),
+                    )
+                });
+                for (scanned, in_memory) in &runs {
+                    let what = format!("{keep} in {morsels:?}, {options:?}");
+                    assert_same_outcome(scanned, in_memory, &what, false);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_filtered_parquet_scan_errors_are_the_eager_ones() {
+    // `a + 1` overflows on row 45, in the sixth row group, after row groups
+    // that a filter on `k` drops whole.
+    let written = in_key_order(64, 45);
+    let file = parquet_file(&written, 8, true);
+    let path = file.path.to_str().unwrap();
+    let eager = read_parquet(path).unwrap();
+    let scan = || scan_parquet(path).unwrap();
+    let up = || (col("a") + lit(1)).alias("up");
+    // In the filter itself, over rows it keeps or drops.
+    for keep in [
+        col("k").gt_eq(lit(40i64)) & up().gt(lit(0)),
+        col("k").lt(lit(8i64)) | up().gt(lit(0)),
+    ] {
+        let lf = scan().filter(keep.clone()).select([col("v")]);
+        check(
+            &lf,
+            eager
+                .filter(keep.clone())
+                .and_then(|f| f.select([col("v")])),
+        );
+        let err = lf.collect().unwrap_err();
+        assert!(err.to_string().contains("index 45"), "{err}");
+    }
+    // In a step after the filter: the index is the row's among those kept.
+    let lf = scan().filter(col("k").gt_eq(lit(40i64))).select([up()]);
+    check(
+        &lf,
+        eager
+            .filter(col("k").gt_eq(lit(40i64)))
+            .and_then(|f| f.select([up()])),
+    );
+    let err = lf.collect().unwrap_err();
+    assert!(err.to_string().contains("index 5"), "{err}");
+    let lf = scan()
+        .filter(col("k").gt_eq(lit(40i64)))
+        .with_columns([up()])
+        .group_by("g")
+        .sum("up");
+    check(
+        &lf,
+        eager
+            .filter(col("k").gt_eq(lit(40i64)))
+            .and_then(|f| f.with_columns([up()])?.group_by("g")?.sum("up")),
+    );
+}
+
+#[test]
+fn test_filters_over_parquet_scans_of_many_pages_stream_like_eager() {
+    // 20,000 rows in row groups of 4,000 and pages of 500, read in morsels
+    // of 1,000: a filter on `k` keeps or drops whole pages.
+    let n = 20_000;
+    let written = in_key_order(n, n);
+    let morsels = Morsels {
+        rows: 1_000,
+        chunk_rows: 4_000,
+    };
+    for offset_index in [true, false] {
+        let file = TempFile::new("streaming", "parquet");
+        let batch = crate::io::df_to_record_batch(&written).unwrap();
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(4_000))
+            .set_data_page_row_count_limit(500)
+            .set_write_batch_size(500)
+            .set_offset_index_disabled(!offset_index)
+            .build();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(
+            std::fs::File::create(&file.path).unwrap(),
+            batch.schema(),
+            Some(props),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let path = file.path.to_str().unwrap();
+        let eager = read_parquet(path).unwrap();
+        for keep in run_filters(n as i64) {
+            let lf = scan_parquet(path).unwrap().filter(keep.clone()).select([
+                col("k"),
+                col("s"),
+                col("f"),
+            ]);
+            let before = morsels_run();
+            let whole =
+                assert_streams_like_whole_steps(&lf, OptimizeOptions::default(), &[morsels]);
+            assert!(morsels_run() > before, "not streamed:\n{}", lf.explain());
+            let want = eager
+                .filter(keep.clone())
+                .and_then(|f| f.select([col("k"), col("s"), col("f")]));
+            assert_same_outcome(&whole, &want, "whole steps against eager", false);
+            // A group-by sums the same morsels as over the frame.
+            let plan = |lf: LazyFrame| {
+                lf.filter(keep.clone()).group_by("g").agg(&[
+                    AggExpr::sum("v"),
+                    AggExpr::mean("f"),
+                    AggExpr::count(),
+                ])
+            };
+            let scanned = on_each_pool(|| {
+                collect_in(
+                    &plan(scan_parquet(path).unwrap()).plan,
+                    OptimizeOptions::default(),
+                    morsels,
+                )
+            });
+            let in_memory = collect_in(
+                &plan(written.lazy()).plan,
+                OptimizeOptions::default(),
+                morsels,
+            );
+            for got in &scanned {
+                assert_same_outcome(got, &in_memory, &format!("{keep}"), false);
+            }
+        }
+    }
+}
