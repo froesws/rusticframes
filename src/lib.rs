@@ -19,7 +19,9 @@
 //!
 //! [`DataFrame::lazy`] and [`scan_parquet`] start a [`LazyFrame`]: the same
 //! operations recorded as a plan and run by [`LazyFrame::collect`], with the
-//! eager result bit for bit (see the [`lazy`] module).
+//! eager result bit for bit, but for the last digits of float sums and
+//! means of group-bys, which streaming adds in another order (see the
+//! [`lazy`] module).
 //!
 //! ## Features
 //!

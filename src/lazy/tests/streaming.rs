@@ -838,7 +838,6 @@ fn group_bys() -> Vec<(Vec<&'static str>, GroupByOptions)> {
 }
 
 #[test]
-#[ignore = "M4: streaming aggregation not implemented yet"]
 fn test_group_bys_stream_like_eager() {
     // Over the frame itself: a group-by streams without a filter.
     for (keys, options) in group_bys() {
@@ -850,7 +849,6 @@ fn test_group_bys_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming aggregation not implemented yet"]
 fn test_group_bys_after_chains_stream_like_eager() {
     // Computed floats that are not sums of powers of two, so their sums
     // round differently in another order.
@@ -915,7 +913,6 @@ fn sums(values: &[i128], unsigned: bool) -> DataFrame {
 }
 
 #[test]
-#[ignore = "M4: streaming aggregation not implemented yet"]
 fn test_streamed_group_by_errors_are_the_eager_ones() {
     let max = i64::MAX as i128;
     let umax = u64::MAX as i128;
@@ -953,7 +950,6 @@ fn test_streamed_group_by_errors_are_the_eager_ones() {
 }
 
 #[test]
-#[ignore = "M4: streaming aggregation not implemented yet"]
 fn test_group_bys_over_parquet_scans_stream_like_eager() {
     let written = forty_rows();
     for (group_rows, offset_index) in [(7, true), (40, false), (13, false)] {
@@ -980,7 +976,6 @@ fn test_group_bys_over_parquet_scans_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming aggregation not implemented yet"]
 fn test_default_morsels_stream_large_group_bys() {
     // 150,000 rows in three morsels of 65,536 rows at most, in memory or
     // read in row groups of 40,000: few groups (strings), many (a dense

@@ -1,7 +1,8 @@
 //! The query optimizer: rewrites a logical plan into one that computes the
-//! same result, bit for bit and with the same errors, with less work. See
-//! the [`lazy` module documentation](super#optimization) for the rewrites
-//! and the guarantees.
+//! same result, bit for bit and with the same errors (but for the last
+//! digits of a streamed group-by's float sums), with less work. See the
+//! [`lazy` module documentation](super#optimization) for the rewrites and
+//! the guarantees.
 
 pub(super) mod analysis;
 mod filter_merge;
@@ -18,7 +19,8 @@ use std::sync::Arc;
 
 /// Which rewrites [`LazyFrame::collect_with`](super::LazyFrame::collect_with)
 /// may apply, and whether it streams. The default turns every rewrite and
-/// streaming on; none of them changes a result or an error (see the
+/// streaming on; none of them changes an error, nor a result but for the
+/// last digits of float sums and means of a group-by that streams (see the
 /// [module documentation](super#optimization)), so turning one off only
 /// makes a query slower.
 ///
@@ -47,10 +49,11 @@ pub struct OptimizeOptions {
     pub top_k: bool,
     /// Read and carry only the columns the query needs (default `true`).
     pub projection_pushdown: bool,
-    /// Run each chain of filters, `select`s and `with_columns` over slices
-    /// of its input in parallel, without materializing the steps between
-    /// them (default `true`; see [Streaming](super#streaming)). Not a
-    /// rewrite: [`OptimizeOptions::none`] keeps it on.
+    /// Run each chain of filters, `select`s and `with_columns`, and each
+    /// group-by, over slices of its input in parallel, without
+    /// materializing the steps between them (default `true`; see
+    /// [Streaming](super#streaming)). Not a rewrite:
+    /// [`OptimizeOptions::none`] keeps it on.
     pub streaming: bool,
 }
 

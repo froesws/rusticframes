@@ -148,10 +148,14 @@ impl Groups {
 
 /// Dense group ids of a key column; errors for dtypes without grouping
 /// semantics. Nulls, and NaN when `nan_is_null`, are the missing key.
+/// `room` is the number of rows a direct table of integer keys may be
+/// sized for (see `dense_int_ids`): the column's length, or more for keys
+/// that stand for more rows.
 pub(crate) fn dense_ids(
     col: &Series,
     dropna: bool,
     nan_is_null: bool,
+    room: usize,
 ) -> Result<Groups, RusticFramesError> {
     let len = col.len();
     if key_domain(col.dtype()) == KeyDomain::Unsupported {
@@ -161,7 +165,7 @@ pub(crate) fn dense_ids(
             col.dtype()
         )));
     }
-    if let Some(groups) = dense_int_ids(col, dropna)? {
+    if let Some(groups) = dense_int_ids(col, dropna, room)? {
         return Ok(groups);
     }
     match KeyColumn::from_series(col)? {
@@ -176,16 +180,20 @@ pub(crate) fn dense_ids(
 }
 
 /// `dense_ids` of an integer or temporal column whose values span a range
-/// of at most `DENSE_RANGE_FACTOR` times its length: every value indexes a
+/// of at most `DENSE_RANGE_FACTOR` times `room` rows: every value indexes a
 /// table directly, so no key is hashed. `None` for any other column.
 ///
 /// Integer key order is numeric order, so the ids, first rows and counts
 /// are exactly those of `Groups::from_keys` on the same column.
-fn dense_int_ids(col: &Series, dropna: bool) -> Result<Option<Groups>, RusticFramesError> {
+fn dense_int_ids(
+    col: &Series,
+    dropna: bool,
+    room: usize,
+) -> Result<Option<Groups>, RusticFramesError> {
     crate::dtype::with_primitive_type!(
         col.dtype(),
         int | temporal,
-        |T| dense_int_ids_of(col.primitive::<T>()?, dropna),
+        |T| dense_int_ids_of(col.primitive::<T>()?, dropna, room),
         Ok(None)
     )
 }
@@ -208,6 +216,7 @@ where
 fn dense_int_ids_of<T>(
     arr: &arrow::array::PrimitiveArray<T>,
     dropna: bool,
+    room: usize,
 ) -> Result<Option<Groups>, RusticFramesError>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
@@ -224,7 +233,7 @@ where
     let nulls = arr.nulls().filter(|n| n.null_count() > 0);
     let valid = |row: usize| nulls.is_none_or(|n| n.is_valid(row));
     let range = (hi - lo) as u128 + 1;
-    if range > (len.max(1) * DENSE_RANGE_FACTOR) as u128 {
+    if range > (room.max(len).max(1) as u128) * DENSE_RANGE_FACTOR as u128 {
         return Ok(None);
     }
     let slot = |v: T::Native| (Into::<i128>::into(v) - lo) as usize;

@@ -44,6 +44,7 @@ use crate::kernels::agg::Elem;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};
 use arrow::array::PrimitiveArray;
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
+pub(crate) use partial::{merge, partial};
 use std::fmt;
 use std::sync::Arc;
 
@@ -140,6 +141,24 @@ where
     T: ArrowPrimitiveType,
     T::Native: Elem,
 {
+    let (sums, counts) = group_sum_counts(groups, arr, skipna);
+    sums.iter()
+        .zip(&counts)
+        .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
+        .collect()
+}
+
+// The per-group sums and counts `group_means` divides: of the valid values
+// in f64, in row order, NaN skipped with `skipna` as in `group_sums`.
+fn group_sum_counts<T>(
+    groups: &Groups,
+    arr: &PrimitiveArray<T>,
+    skipna: bool,
+) -> (Vec<f64>, Vec<usize>)
+where
+    T: ArrowPrimitiveType,
+    T::Native: Elem,
+{
     let values = arr.values();
     let mut sums = vec![0.0f64; groups.len()];
     let mut counts = vec![0usize; groups.len()];
@@ -150,10 +169,7 @@ where
     if skipna && has_nan(&sums) {
         (sums, counts) = group_sums_skipnan(groups, arr);
     }
-    sums.iter()
-        .zip(&counts)
-        .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
-        .collect()
+    (sums, counts)
 }
 
 // Row of the minimum (or maximum, with `is_max`) valid value of each group,
@@ -397,6 +413,17 @@ impl DataFrame {
         columns: &[&str],
         options: GroupByOptions,
     ) -> Result<GroupedDataFrame, RusticFramesError> {
+        self.grouped(columns, options, self.shape().0)
+    }
+
+    // `group_by_with`, with a direct table of integer keys sized for up to
+    // `room` rows (see `keys::dense_ids`).
+    fn grouped(
+        &self,
+        columns: &[&str],
+        options: GroupByOptions,
+        room: usize,
+    ) -> Result<GroupedDataFrame, RusticFramesError> {
         let Some((first, rest)) = columns.split_first() else {
             return Err(RusticFramesError::OperationNotSupported(
                 "group_by_columns needs at least one column".to_string(),
@@ -409,7 +436,14 @@ impl DataFrame {
                 )));
             }
         }
-        let ids = |name: &str| dense_ids(self.column(name)?, options.dropna, options.nan_is_null);
+        let ids = |name: &str| {
+            dense_ids(
+                self.column(name)?,
+                options.dropna,
+                options.nan_is_null,
+                room,
+            )
+        };
         let mut groups = ids(first)?;
         for name in rest {
             groups = combine_ids(&groups, &ids(name)?)?;
@@ -811,6 +845,18 @@ impl GroupedDataFrame {
     /// assert_eq!(out.column("qty_sum").unwrap(), grouped.sum("qty").unwrap().column("qty_sum").unwrap());
     /// ```
     pub fn agg(&self, aggs: &[AggExpr]) -> Result<DataFrame, RusticFramesError> {
+        let names = self.agg_names(aggs)?;
+        let columns = aggs
+            .iter()
+            .zip(&names)
+            .map(|(agg, name)| self.aggregate(agg, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.with_keys(columns)
+    }
+
+    // The names of the columns `agg` computes for `aggs`, or its error for
+    // no aggregates or a name used twice.
+    fn agg_names(&self, aggs: &[AggExpr]) -> Result<Vec<String>, RusticFramesError> {
         if aggs.is_empty() {
             return Err(RusticFramesError::OperationNotSupported(
                 "agg needs at least one aggregate".to_string(),
@@ -828,12 +874,7 @@ impl GroupedDataFrame {
                 return Err(RusticFramesError::DuplicateColumnName(name.clone()));
             }
         }
-        let columns = aggs
-            .iter()
-            .zip(&names)
-            .map(|(agg, name)| self.aggregate(agg, name))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.with_keys(columns)
+        Ok(names)
     }
 
     // One aggregate with its default name, after the keys: `agg` of just

@@ -5,13 +5,14 @@
 //! [`collect`] and [`schema`] walk the plan with it, `schema` over zero-row
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code. With streaming on, `collect` runs
-//! each chain of filters, `select`s and `with_columns` as a pipeline over
-//! morsels of its input (see [`stream`](super::stream)), which still calls
-//! `apply`, once per morsel and step.
+//! each chain of filters, `select`s and `with_columns`, and each group-by
+//! with the chain under it, as a pipeline over morsels of its input (see
+//! [`stream`](super::stream)), which still calls `apply`, once per morsel
+//! and step, and aggregates each morsel with the eager group-by's code.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
-use super::stream::{self, Morsels};
+use super::stream::{self, End, Morsels};
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -82,23 +83,27 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
         Visit(&'a LogicalPlan),
         // The node's inputs are the last results; replace them by its own.
         Apply(&'a LogicalPlan),
-        // The pipeline steps `ops` (in the order they apply) over the last
-        // result, which they replace.
-        Stream(Vec<&'a LogicalPlan>),
-        // The pipeline steps `ops` over a Parquet scan.
-        Scan(&'a LogicalPlan, Vec<&'a LogicalPlan>),
+        // The pipeline steps `ops` (in the order they apply) and its end
+        // over the last result, which they replace.
+        Stream(Vec<&'a LogicalPlan>, End<'a>),
+        // The pipeline steps `ops` and its end over a Parquet scan.
+        Scan(&'a LogicalPlan, Vec<&'a LogicalPlan>, End<'a>),
     }
     let mut todo = vec![Step::Visit(plan)];
     let mut results: Vec<DataFrame> = Vec::new();
     while let Some(step) = todo.pop() {
         match step {
             Step::Visit(node) if node.inputs().is_empty() => results.push(leaf(node, mode)?),
-            Step::Visit(node) if matches!(mode, Mode::Stream(_)) && stream::streams(node) => {
-                let (ops, source) = pipeline(node);
+            Step::Visit(node) if matches!(mode, Mode::Stream(_)) && ends_pipeline(node) => {
+                let (end, top) = match node {
+                    LogicalPlan::Aggregate { input, .. } => (End::Aggregate(node), &**input),
+                    _ => (End::Collect, node),
+                };
+                let (ops, source) = pipeline(top);
                 if let LogicalPlan::ParquetScan { .. } = source {
-                    todo.push(Step::Scan(source, ops));
+                    todo.push(Step::Scan(source, ops, end));
                 } else {
-                    todo.push(Step::Stream(ops));
+                    todo.push(Step::Stream(ops, end));
                     todo.push(Step::Visit(source));
                 }
             }
@@ -111,18 +116,26 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                 let inputs = results.split_off(results.len() - node.inputs().len());
                 results.push(apply(node, inputs)?);
             }
-            Step::Stream(ops) => {
+            Step::Stream(ops, end) => {
                 let input = results.pop().expect("the pipeline's source ran");
-                results.push(stream::over_frame(input, &ops, morsels(mode))?);
+                results.push(stream::over_frame(input, &ops, end, morsels(mode))?);
             }
-            Step::Scan(scan, ops) => results.push(stream::over_scan(scan, &ops, morsels(mode))?),
+            Step::Scan(scan, ops, end) => {
+                results.push(stream::over_scan(scan, &ops, end, morsels(mode))?)
+            }
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
 }
 
-// The pipeline that ends at `top`, a pipeline step: its steps in the order
-// they apply, and the node below the first one, its source.
+// Whether a pipeline ends at `node`: a pipeline step (the last of a chain
+// collected in order) or a group-by.
+fn ends_pipeline(node: &LogicalPlan) -> bool {
+    stream::streams(node) || matches!(node, LogicalPlan::Aggregate { .. })
+}
+
+// The pipeline steps that end at `top`, in the order they apply (none if
+// `top` is not a step), and the node below the first one, their source.
 fn pipeline(top: &LogicalPlan) -> (Vec<&LogicalPlan>, &LogicalPlan) {
     let mut ops = Vec::new();
     let mut node = top;
@@ -230,8 +243,8 @@ pub(super) fn apply(
     }
 }
 
-// Column names as the eager methods take them.
-fn strs(names: &[Arc<str>]) -> Vec<&str> {
+/// Column names as the eager methods take them.
+pub(super) fn strs(names: &[Arc<str>]) -> Vec<&str> {
     names.iter().map(AsRef::as_ref).collect()
 }
 

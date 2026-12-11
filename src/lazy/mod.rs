@@ -38,7 +38,9 @@
 //! result is the eager chain's result bit for bit: same values, names,
 //! dtypes and date formats, the same pandas defaults and the same options
 //! for Arrow behaviour, and the same independence from SIMD level, `rayon`
-//! and thread count.
+//! and thread count. One exception: a group-by that streams (see
+//! [Streaming](#streaming)) adds its float sums and means in another
+//! order, so their last digits may differ from the eager chain's.
 //!
 //! # Optimization
 //!
@@ -191,7 +193,10 @@
 //! No rewrite changes what a query returns or how it fails, for any
 //! options:
 //!
-//! - the result is the eager chain's, bit for bit, as above;
+//! - the result is the eager chain's, bit for bit, as above (with
+//!   streaming, a rewrite may change the last digits of a group-by's float
+//!   sums and means, which depend on the rows its input has: see
+//!   [Streaming](#streaming));
 //! - the plan is validated as built, before it is optimized, so a mistake
 //!   in it gives the same error as without the optimizer;
 //! - an error that depends on the values (integer overflow, division by
@@ -212,25 +217,43 @@
 //! # Streaming
 //!
 //! [`collect`](LazyFrame::collect) streams by default: each chain of
-//! filters, `select`s and `with_columns` that has a filter, over one source
-//! (a Parquet scan, a frame, or the result of a step that needs its whole
-//! input), runs as a pipeline. The source is cut into slices of 65,536
-//! rows, which go through the whole chain in parallel (with the `rayon`
-//! feature, on the current thread pool) and are then stacked in order; a
-//! Parquet file is decoded a chunk of row groups at a time, the next chunk
-//! while the slices of the last one go through the chain. The steps of a
-//! chain are never materialized over the whole input, and a filtered scan
-//! never holds the rows it drops. A chain without a filter keeps every row:
-//! it runs as without streaming, which shares the columns it does not
-//! change. Steps that need their whole input (group-by, join, sort, top-k,
-//! head, concat) run over the collected rows, as without streaming.
+//! filters, `select`s and `with_columns` over one source (a Parquet scan,
+//! a frame, or the result of a step that needs its whole input) runs as a
+//! pipeline when it has a filter or ends in a group-by (one without steps
+//! included). The source is cut into slices of 65,536 rows, which go
+//! through the whole chain in parallel (with the `rayon` feature, on the
+//! current thread pool); a Parquet file is decoded a chunk of row groups
+//! at a time, the next chunk while the slices of the last one go through
+//! the chain. The steps of a chain are never materialized over the whole
+//! input, and a filtered scan never holds the rows it drops. The slices
+//! are then stacked in order or, when the chain ends in a group-by,
+//! aggregated each on its own, and the partial aggregates merged in the
+//! slices' order. A chain without a filter that does not end in a
+//! group-by keeps every row: it runs as without streaming, which shares
+//! the columns it does not change. Steps that need their whole input
+//! (join, sort, top-k, head, concat) run over the collected rows, as
+//! without streaming.
 //!
-//! Streaming changes neither results nor errors. Each streamed step
-//! computes a row from that row alone and the slices are stacked in their
-//! order, so the result is the same bit for bit with any number of
-//! threads. When a slice fails, the chain runs again over its whole input
-//! without streaming, so the error is the eager chain's (an overflow at the
-//! same row index, the first failing expression of a `select`).
+//! Streaming changes no error, and no result but the last digits of the
+//! float sums and means of group-bys. Each streamed step computes a row
+//! from that row alone and the slices are stacked in their order, so a
+//! chain's rows are the same bit for bit. A streamed group-by gives the
+//! same groups in the same order, with the same keys, names and dtypes,
+//! and the same counts, integer sums, minima and maxima. But it adds the
+//! floats of each slice in row order, then the slices' sums in slice
+//! order, where the eager group-by adds a group's values in row order: a
+//! float sum or mean (and what is computed from it) may differ from the
+//! eager chain's in its last digits. Those digits depend on where the
+//! slices begin, so on the rows the group-by's input has: a rewrite that
+//! changes them (a filter moved below a join, sort or concat under the
+//! group-by) can change them too. They never depend on the number of
+//! threads, on `rayon`, or on the order in which slices finish.
+//!
+//! When a slice fails, or when the sum of an integer column over a slice
+//! leaves `i64` (or `u64`), the chain runs again over its whole input
+//! without streaming, so the error is the eager chain's (an overflow at
+//! the same row index, the first failing expression of a `select`, a
+//! group's sum that does not fit) and a group whose sum fits is summed.
 //!
 //! One exception: a `Utf8` column of a Parquet file holding more than
 //! 2 GiB of text cannot be read whole (its `i32` offsets overflow), so
@@ -903,7 +926,9 @@ impl LazyFrame {
         execute::schema(&self.plan)
     }
 
-    /// Runs the query: the eager chain's result, bit for bit.
+    /// Runs the query: the eager chain's result, bit for bit, but for the
+    /// last digits of float sums and means of a group-by that streams (see
+    /// [Streaming](self#streaming)).
     ///
     /// The plan is optimized first, with every rewrite on (see
     /// [Optimization](self#optimization)); the rewrites change neither the

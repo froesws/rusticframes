@@ -18,13 +18,37 @@
 //! sum of the whole group might fit: callers then aggregate the whole
 //! frame, which gives the right result or error.
 
-use super::{AggExpr, DataFrame, GroupByOptions, RusticFramesError};
+use super::{
+    AggExpr, AggKind, DataFrame, GroupByOptions, GroupedDataFrame, RusticFramesError, Series,
+    group_arg_extremes, group_sum_counts, group_sums, group_sums_exact,
+};
+use crate::dtype::{unsupported, with_primitive_type};
+use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array, PrimitiveArray};
+use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type, UInt64Type};
+use std::sync::Arc;
 
 /// One part's group-by: the key columns of its groups, as `agg` gives
 /// them, and the state of each aggregate per group.
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
 #[derive(Debug, Clone)]
-pub(crate) struct Partial;
+pub(crate) struct Partial {
+    // The rows of the part.
+    rows: usize,
+    keys: Vec<Series>,
+    states: Vec<State>,
+}
+
+// What a part keeps of one aggregate, per group.
+#[derive(Debug, Clone)]
+enum State {
+    // `count`, or the exact sum of an integer column: `Int64` or `UInt64`.
+    Exact(ArrayRef),
+    // The `f64` sum of a float column, `Float32` when `narrow`.
+    FloatSum { sums: ArrayRef, narrow: bool },
+    // The `f64` sum and the `Int64` count of the values `mean` divides.
+    Mean { sums: ArrayRef, counts: ArrayRef },
+    // `min` or `max`, as a column of the aggregated column's dtype.
+    Extreme(Series),
+}
 
 /// The partial aggregate of `df` (a part) grouped by `keys` with
 /// `options`, aggregated by `aggs`, for [`merge`]. Fails as the group-by
@@ -33,7 +57,6 @@ pub(crate) struct Partial;
 /// Integer keys are numbered with a direct table, without hashing, when
 /// their range is small next to the part's rows or to `room` (the rows it
 /// was cut from, say, before a filter); see `keys::dense_ids`.
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
 pub(crate) fn partial(
     df: &DataFrame,
     keys: &[&str],
@@ -41,26 +64,245 @@ pub(crate) fn partial(
     aggs: &[AggExpr],
     room: usize,
 ) -> Result<Partial, RusticFramesError> {
-    let _ = (df, keys, options, aggs, room);
-    todo!("M4: streaming aggregation")
+    df.grouped(keys, options, room)?.partial(aggs)
+}
+
+impl GroupedDataFrame {
+    // `partial` of this group-by.
+    fn partial(&self, aggs: &[AggExpr]) -> Result<Partial, RusticFramesError> {
+        let states = aggs
+            .iter()
+            .map(|agg| self.state(agg))
+            .collect::<Result<_, _>>()?;
+        Ok(Partial {
+            rows: self.dataframe.shape().0,
+            keys: self.key_series()?,
+            states,
+        })
+    }
+
+    // One aggregate's state per group.
+    fn state(&self, agg: &AggExpr) -> Result<State, RusticFramesError> {
+        let column = || {
+            self.dataframe
+                .column(agg.column.as_deref().unwrap_or_default())
+        };
+        Ok(match agg.kind {
+            AggKind::Count => {
+                let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
+                State::Exact(Arc::new(Int64Array::from(counts)))
+            }
+            AggKind::Sum => {
+                let col = column()?;
+                let dtype = col.dtype();
+                let float = |sums: Vec<f64>, narrow| State::FloatSum {
+                    sums: Arc::new(Float64Array::from(sums)),
+                    narrow,
+                };
+                let skipna = agg.options.skipna;
+                match dtype {
+                    DataType::Float32 => float(
+                        group_sums(&self.groups, col.primitive::<Float32Type>()?, skipna),
+                        true,
+                    ),
+                    DataType::Float64 => float(
+                        group_sums(&self.groups, col.primitive::<Float64Type>()?, skipna),
+                        false,
+                    ),
+                    _ if dtype.is_integer() => {
+                        State::Exact(self.agg_sum(col.name(), skipna, "")?.data().clone())
+                    }
+                    _ => return Err(unsupported("sum()", dtype)),
+                }
+            }
+            AggKind::Mean => {
+                let col = column()?;
+                let (sums, counts) = with_primitive_type!(
+                    col.dtype(),
+                    number,
+                    |T| group_sum_counts(&self.groups, col.primitive::<T>()?, agg.options.skipna),
+                    return Err(unsupported("mean()", col.dtype()))
+                );
+                let counts: Vec<i64> = counts.into_iter().map(|c| c as i64).collect();
+                State::Mean {
+                    sums: Arc::new(Float64Array::from(sums)),
+                    counts: Arc::new(Int64Array::from(counts)),
+                }
+            }
+            AggKind::Min | AggKind::Max => {
+                let name = agg.column.as_deref().unwrap_or_default();
+                State::Extreme(self.agg_extreme(name, agg.kind == AggKind::Max, "")?)
+            }
+        })
+    }
 }
 
 /// The group-by by `keys` with `options`, aggregated by `aggs`, of a frame
 /// cut into the parts whose partials are `parts`, in order: what
-/// [`GroupedDataFrame::agg`](super::GroupedDataFrame::agg) gives over the
-/// whole frame, but for the last digits of float sums and means (see the
-/// [module documentation](self)). An error means that the parts cannot be
-/// merged (an integer sum leaves its type, or the partials do not match):
-/// aggregate the whole frame for its result or error.
-#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+/// [`GroupedDataFrame::agg`] gives over the whole frame, but for the last
+/// digits of float sums and means (see the [module documentation](self)).
+/// An error means that the parts cannot be merged (an integer sum leaves
+/// its type, or the partials do not match): aggregate the whole frame for
+/// its result or error.
 pub(crate) fn merge(
     parts: &[Partial],
     keys: &[&str],
     options: GroupByOptions,
     aggs: &[AggExpr],
 ) -> Result<DataFrame, RusticFramesError> {
-    let _ = (parts, keys, options, aggs);
-    todo!("M4: streaming aggregation")
+    let first = parts.first().ok_or_else(mismatch)?;
+    if parts
+        .iter()
+        .any(|p| p.keys.len() != keys.len() || p.states.len() != aggs.len())
+    {
+        return Err(mismatch());
+    }
+    let key_columns = (0..keys.len())
+        .map(|j| {
+            let data = concat(parts.iter().map(|p| p.keys[j].data()))?;
+            Ok(first.keys[j].with_data(data))
+        })
+        .collect::<Result<Vec<Series>, RusticFramesError>>()?;
+    // Integer keys are numbered with a direct table whenever the whole
+    // frame's would be (see `keys::dense_ids`), not only when the partials'
+    // keys are dense enough on their own.
+    let rows = parts.iter().map(|p| p.rows).sum();
+    let grouped = DataFrame::new(key_columns)?.grouped(keys, options, rows)?;
+    let names = grouped.agg_names(aggs)?;
+    let columns = aggs
+        .iter()
+        .zip(&names)
+        .enumerate()
+        .map(|(j, (agg, name))| {
+            let states: Vec<&State> = parts.iter().map(|p| &p.states[j]).collect();
+            State::concat(&states)?.finish(&grouped, agg, name)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    grouped.with_keys(columns)
+}
+
+impl State {
+    // The states of consecutive parts, one after the other.
+    fn concat(states: &[&State]) -> Result<State, RusticFramesError> {
+        // The arrays `pick` takes from each state, concatenated.
+        let field = |pick: fn(&State) -> Option<&ArrayRef>| {
+            let arrays: Vec<&ArrayRef> = states
+                .iter()
+                .map(|s| pick(s).ok_or_else(mismatch))
+                .collect::<Result<_, _>>()?;
+            concat(arrays.into_iter())
+        };
+        Ok(match states.first().ok_or_else(mismatch)? {
+            State::Exact(_) => State::Exact(field(|s| match s {
+                State::Exact(a) => Some(a),
+                _ => None,
+            })?),
+            State::FloatSum { narrow, .. } => State::FloatSum {
+                sums: field(|s| match s {
+                    State::FloatSum { sums, .. } => Some(sums),
+                    _ => None,
+                })?,
+                narrow: *narrow,
+            },
+            State::Mean { .. } => State::Mean {
+                sums: field(|s| match s {
+                    State::Mean { sums, .. } => Some(sums),
+                    _ => None,
+                })?,
+                counts: field(|s| match s {
+                    State::Mean { counts, .. } => Some(counts),
+                    _ => None,
+                })?,
+            },
+            State::Extreme(first) => State::Extreme(first.with_data(field(|s| match s {
+                State::Extreme(series) => Some(series.data()),
+                _ => None,
+            })?)),
+        })
+    }
+
+    // The aggregate `agg`, named `name`, per group of `grouped`, from this
+    // state of its rows.
+    fn finish(
+        self,
+        grouped: &GroupedDataFrame,
+        agg: &AggExpr,
+        name: &str,
+    ) -> Result<Series, RusticFramesError> {
+        let groups = &grouped.groups;
+        let overflow = || {
+            RusticFramesError::ArithmeticOverflow(format!(
+                "a merged {} does not fit in its type",
+                agg.kind.name()
+            ))
+        };
+        let float_sums = |sums: &ArrayRef| group_sums(groups, f64s(sums), false);
+        let counts = |counts: &ArrayRef| {
+            group_sums_exact::<Int64Type, i64>(groups, i64s(counts)).ok_or_else(overflow)
+        };
+        Ok(match self {
+            State::Exact(totals) => match totals.data_type() {
+                DataType::Int64 => Series::from(name, counts(&totals)?),
+                DataType::UInt64 => {
+                    let totals = totals.as_any().downcast_ref().ok_or_else(mismatch)?;
+                    let sums = group_sums_exact::<UInt64Type, u64>(groups, totals);
+                    Series::from(name, sums.ok_or_else(overflow)?)
+                }
+                _ => return Err(mismatch()),
+            },
+            State::FloatSum { sums, narrow } => {
+                let sums = float_sums(&sums);
+                if narrow {
+                    // Rounded to f32 once per group, as `agg` does.
+                    Series::from(name, sums.into_iter().map(|v| v as f32).collect::<Vec<_>>())
+                } else {
+                    Series::from(name, sums)
+                }
+            }
+            State::Mean { sums, counts: n } => {
+                let n = counts(&n)?;
+                let means: Vec<f64> = float_sums(&sums)
+                    .iter()
+                    .zip(&n)
+                    .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
+                    .collect();
+                Series::from(name, means)
+            }
+            State::Extreme(column) => {
+                let is_max = agg.kind == AggKind::Max;
+                let winners = with_primitive_type!(
+                    column.dtype(),
+                    number | temporal,
+                    |T| group_arg_extremes(groups, column.primitive::<T>()?, is_max),
+                    return Err(mismatch())
+                );
+                let idx = crate::utils::opt_indices_to_u32(&winners)?;
+                let values = crate::utils::take_rows(column.data().as_ref(), &idx)?;
+                column.derived(name, values)
+            }
+        })
+    }
+}
+
+// The error of partials that do not belong together.
+fn mismatch() -> RusticFramesError {
+    RusticFramesError::OperationNotSupported("partial aggregates that do not match".to_string())
+}
+
+// The arrays one after the other.
+fn concat<'a>(arrays: impl Iterator<Item = &'a ArrayRef>) -> Result<ArrayRef, RusticFramesError> {
+    let refs: Vec<&dyn Array> = arrays.map(AsRef::as_ref).collect();
+    Ok(arrow::compute::concat(&refs)?)
+}
+
+// A `Float64` state's values.
+fn f64s(a: &ArrayRef) -> &PrimitiveArray<Float64Type> {
+    a.as_primitive()
+}
+
+// An `Int64` state's values.
+fn i64s(a: &ArrayRef) -> &PrimitiveArray<Int64Type> {
+    a.as_primitive()
 }
 
 #[cfg(test)]
@@ -293,7 +535,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming aggregation not implemented yet"]
     fn test_parts_merge_to_the_whole_group_by() {
         // Exact sums: the same frame bit for bit, however the rows are
         // cut, with or without a table for the integer keys.
@@ -318,7 +559,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming aggregation not implemented yet"]
     fn test_parts_change_only_the_last_digits_of_float_sums() {
         // Tenths do not add exactly: each part's sum rounds on its own.
         let n = 1_000;
@@ -356,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming aggregation not implemented yet"]
     fn test_parts_fail_when_an_integer_sum_leaves_its_type() {
         let max = i64::MAX;
         let df = DataFrame::new(vec![
@@ -387,7 +626,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming aggregation not implemented yet"]
     fn test_parts_fail_as_the_group_by_fails() {
         let df = mixed();
         let options = GroupByOptions::new();
