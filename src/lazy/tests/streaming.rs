@@ -717,3 +717,53 @@ fn test_default_morsels_stream_large_inputs() {
         assert_same_outcome(&lf.collect(), &whole, "collect against whole steps");
     }
 }
+
+// Every buffer of `data` and of its children, with its byte length and the
+// bytes it holds allocated.
+fn buffers(data: &arrow::array::ArrayData) -> Vec<(usize, usize)> {
+    let nulls = data.nulls().map(|n| n.buffer());
+    let own = data.buffers().iter().chain(nulls);
+    let mut sizes: Vec<_> = own.map(|b| (b.len(), b.capacity())).collect();
+    sizes.extend(data.child_data().iter().flat_map(buffers));
+    sizes
+}
+
+#[test]
+#[ignore = "M4: bounded collect buffers not implemented yet"]
+fn test_streamed_results_hold_about_what_they_use() {
+    // A million rows filtered to three: the collected columns hold about
+    // the three rows' bytes, not room for every input row.
+    let n = 1_000_000;
+    let df = DataFrame::new(vec![
+        Series::from("id", (0..n as i64).collect::<Vec<_>>()),
+        Series::from(
+            "v",
+            (0..n)
+                .map(|i| (i % 2 == 0).then_some(i as f64))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("flag", (0..n).map(|i| i % 3 == 0).collect::<Vec<_>>()),
+        Series::from(
+            "s",
+            (0..n).map(|i| format!("k{}", i % 13)).collect::<Vec<_>>(),
+        ),
+    ])
+    .unwrap();
+    let keep = col("id")
+        .eq(lit(5i64))
+        .or(col("id").eq(lit(500_000i64)))
+        .or(col("id").eq(lit(999_999i64)));
+    let before = morsels_run();
+    let got = df.lazy().filter(keep).collect().unwrap();
+    assert!(morsels_run() > before, "not streamed");
+    assert_eq!(got.shape().0, 3);
+    for s in got.columns() {
+        for (len, capacity) in buffers(&s.data().to_data()) {
+            assert!(
+                capacity <= 2 * len + 64,
+                "{}: {capacity} bytes held for {len}",
+                s.name()
+            );
+        }
+    }
+}
