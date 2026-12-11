@@ -20,6 +20,18 @@
 //! the eager ones only in their last digits. These depend on the morsel
 //! boundaries, which are fixed by the source, not on threads or timing.
 //!
+//! A chain over a Parquet scan that starts with a filter may apply it while
+//! the chunks are read (see [`ReadFilter`]): once the filter has dropped
+//! most rows of a chunk in runs of at least a morsel, as a filter on the
+//! column a file is sorted by does, the next chunks decode the columns the
+//! filter reads first, run it over each morsel of them, and decode the
+//! other columns only for the rows it keeps, skipping the pages that hold
+//! none. The morsels are still cut from the rows of the file, so each is
+//! the same as when the filter runs as a step: results, float sums
+//! included, do not change. Only a page that holds no kept row is never
+//! decoded, so a corrupt one no longer fails the query, as with a column
+//! the query does not read.
+//!
 //! Errors are not reported from the morsels: an eager error message can
 //! name a row by its index in the whole input, and which error the eager
 //! chain reports depends on the order of its steps over all rows (a
@@ -42,13 +54,18 @@
 //! without it the same code runs on the calling thread.
 
 use super::execute::{apply, strs};
+use super::optimize::analysis::column_refs;
 use super::plan::LogicalPlan;
 use super::sink::Collector;
 use crate::dataframe::groupby::{merge, partial};
-use crate::io::parquet::{read_scan, scan_chunks};
-use crate::{DataFrame, RusticFramesError};
+use crate::io::parquet::{ScanChunks, read_scan, scan_chunks};
+use crate::{DataFrame, Expr, RusticFramesError, Series};
+use arrow::array::{Array, AsArray, BooleanArray};
+use arrow::compute::{SlicesIterator, prep_null_mask_filter};
+use arrow::datatypes::DataType;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Rows per morsel (measured on TPC-H q1 and q6 at SF1: faster than
 /// 262,144 rows or whole row groups of 1,048,576).
@@ -133,7 +150,9 @@ pub(super) fn over_frame(
         let windows: Vec<&[Range<usize>]> = ranges.chunks(window).collect();
         let load = |w: usize| {
             let ranges: &[Range<usize>] = windows.get(w)?;
-            Some(ranges.iter().map(|r| slice(&input, r.clone())).collect())
+            Some(Window::new(
+                ranges.iter().map(|r| slice(&input, r.clone())).collect(),
+            ))
         };
         if let Some(df) = drive(windows.len(), load, input.shape().0, ops, end) {
             return Ok(df);
@@ -169,11 +188,256 @@ pub(super) fn over_scan(
     if chunks.rows() <= morsels.rows || chunks.schema().fields().is_empty() {
         return eager();
     }
-    let load = |i: usize| chunks.read(i, morsels.rows);
+    let filtered = ReadFilter::new(&chunks, ops, morsels.rows);
+    let load = |i: usize| match &filtered {
+        Some(filter) => filter.read(&chunks, i, morsels.rows),
+        None => Some(Window::new(chunks.read(i, morsels.rows)?)),
+    };
     match drive(chunks.len(), load, chunks.rows(), ops, end) {
         Some(df) => Ok(df),
         None => eager(),
     }
+}
+
+/// The morsels of a window of a pipeline's source, the pipeline's first
+/// step (`first`, given each morsel's index in the window) when the window
+/// has its own, and how many of the pipeline's first steps the morsels
+/// have been through, `first` included.
+pub(super) struct Window<'a> {
+    morsels: Vec<Morsel>,
+    first: Option<FirstStep<'a>>,
+    done: usize,
+}
+
+type FirstStep<'a> = Box<dyn Fn(usize, DataFrame) -> Option<DataFrame> + Send + Sync + 'a>;
+
+/// A morsel: rows of the source (`rows` of them), or what is left of them
+/// after the pipeline's first steps.
+struct Morsel {
+    df: DataFrame,
+    rows: usize,
+}
+
+impl Window<'_> {
+    // Morsels straight from the source.
+    fn new<'a>(morsels: Vec<DataFrame>) -> Window<'a> {
+        Window {
+            morsels: morsels
+                .into_iter()
+                .map(|df| Morsel {
+                    rows: df.shape().0,
+                    df,
+                })
+                .collect(),
+            first: None,
+            done: 0,
+        }
+    }
+}
+
+/// A pipeline's first step, a filter, applied while its Parquet scan reads
+/// each chunk, when earlier chunks show it pays. A chunk is read whole and
+/// filtered by its morsels, as without it, unless the filter dropped most
+/// rows of an earlier chunk in long runs: then the columns the predicate
+/// reads are decoded first, the predicate runs over each morsel of them,
+/// and the other columns are decoded only for the rows it keeps, skipping
+/// the pages without any. Either way each morsel is the source's morsel
+/// filtered as the filter step filters it, by the same eager calls, so
+/// morsels, results and errors do not change: a predicate that fails, or a
+/// chunk that cannot be read, makes the pipeline run again eagerly, as any
+/// failing morsel does. The choice depends only on the data, so it is the
+/// same for any thread count.
+struct ReadFilter<'a> {
+    predicate: &'a Expr,
+    // The columns the predicate reads and the others, as positions in the
+    // scan's schema.
+    tested: Vec<usize>,
+    rest: Vec<usize>,
+    // For each chunk, whether its other columns were read only for the
+    // rows kept, and the runs of rows its filter kept and dropped, by
+    // morsel.
+    sparse: Vec<OnceLock<bool>>,
+    runs: Vec<Mutex<Vec<(usize, Runs)>>>,
+    // Rows of a morsel: dropped runs at least this long count as long.
+    gap: usize,
+}
+
+impl<'a> ReadFilter<'a> {
+    // The filter of `ops` (pipeline steps over `chunks`) that the scan can
+    // apply: their first step, a filter of some of the scan's columns, not
+    // of all of them, whose other columns take at least as many bytes in
+    // the file.
+    fn new(chunks: &ScanChunks, ops: &[&'a LogicalPlan], gap: usize) -> Option<ReadFilter<'a>> {
+        let LogicalPlan::Filter { predicate, .. } = ops.first()? else {
+            return None;
+        };
+        let schema = chunks.schema();
+        let mut tested = column_refs(predicate)
+            .iter()
+            .map(|name| schema.index_of(name).ok())
+            .collect::<Option<Vec<_>>>()?;
+        tested.sort_unstable();
+        let rest: Vec<usize> = (0..schema.fields().len())
+            .filter(|c| !tested.contains(c))
+            .collect();
+        // Decoding the predicate's columns first only pays when the others
+        // hold at least as many bytes.
+        if tested.is_empty() || rest.is_empty() || chunks.bytes(&rest) < chunks.bytes(&tested) {
+            return None;
+        }
+        Some(ReadFilter {
+            predicate,
+            tested,
+            rest,
+            sparse: (0..chunks.len()).map(|_| OnceLock::new()).collect(),
+            runs: (0..chunks.len()).map(|_| Mutex::default()).collect(),
+            gap,
+        })
+    }
+
+    // `df` (a morsel of chunk `i`, `m`-th in it, with at least the columns
+    // the predicate reads) filtered as the filter step filters it, and its
+    // mask, whose runs are noted. `None` if the predicate fails.
+    fn filter(&self, i: usize, m: usize, df: &DataFrame) -> Option<(DataFrame, Series)> {
+        let mask = self.predicate.evaluate(df).ok()?;
+        if mask.dtype() != &DataType::Boolean {
+            return None;
+        }
+        let kept = df.filter_by_mask(&mask).ok()?;
+        let runs = Runs::of(&mask, self.gap);
+        self.runs[i].lock().ok()?.push((m, runs));
+        Some((kept, mask))
+    }
+
+    // Whether chunk `j`'s filter dropped most of its rows in long runs.
+    fn drops_runs(&self, j: usize) -> Option<bool> {
+        let mut runs = self.runs[j].lock().ok()?.clone();
+        runs.sort_unstable_by_key(|(m, _)| *m);
+        let long = |gap: usize| if gap >= self.gap { gap } else { 0 };
+        let (mut rows, mut open, mut skipped) = (0, 0, 0);
+        for (_, r) in runs {
+            rows += r.rows;
+            match r.kept {
+                None => open += r.rows,
+                Some((lead, inner, trail)) => {
+                    skipped += long(open + lead) + inner;
+                    open = trail;
+                }
+            }
+        }
+        skipped += long(open);
+        Some(2 * skipped > rows)
+    }
+
+    // Chunk `i` of `chunks` in morsels of `rows` rows, with the filter to
+    // run over each, or filtered. `None` when it cannot be read or the
+    // predicate fails. Called for each chunk in order, each call after the
+    // morsels of the chunk two before have run.
+    fn read(&'a self, chunks: &ScanChunks, i: usize, rows: usize) -> Option<Window<'a>> {
+        // The last chunk whose runs are known: the one before if it was
+        // read sparse, else the one before it.
+        let sparse = match i {
+            0 => false,
+            1 => *self.sparse[0].get()? && self.drops_runs(0)?,
+            _ => match *self.sparse[i - 1].get()? {
+                true => self.drops_runs(i - 1)?,
+                false => self.drops_runs(i - 2)?,
+            },
+        };
+        let _ = self.sparse[i].set(sparse);
+        if !sparse {
+            let mut window = Window::new(chunks.read(i, rows)?);
+            window.first = Some(Box::new(move |m, df| Some(self.filter(i, m, &df)?.0)));
+            window.done = 1;
+            return Some(window);
+        }
+        let tested = chunks.read_columns(i, rows, &self.tested)?;
+        // Each morsel's predicate columns filtered, with its mask and its
+        // rows.
+        let indexed: Vec<(usize, DataFrame)> = tested.into_iter().enumerate().collect();
+        let filtered = each(indexed, |(m, df): (usize, DataFrame)| {
+            let (kept, mask) = self.filter(i, m, &df)?;
+            Some((kept, keep_mask(&mask), df.shape().0))
+        })?;
+        let keep: Vec<BooleanArray> = filtered.iter().map(|(_, k, _)| k.clone()).collect();
+        let rest = chunks.read_selected(i, &self.rest, &keep)?;
+        let mut start = 0;
+        let morsels = filtered
+            .into_iter()
+            .map(|(kept, _, n)| {
+                let len = kept.shape().0;
+                let mut kept = kept.columns().iter();
+                let mut rest = rest.iter();
+                let columns: Vec<Series> = (0..chunks.schema().fields().len())
+                    .map(|c| match self.tested.contains(&c) {
+                        true => kept.next().cloned(),
+                        false => rest.next().map(|s| s.with_data(s.data().slice(start, len))),
+                    })
+                    .collect::<Option<_>>()?;
+                start += len;
+                Some(Morsel {
+                    df: DataFrame::new(columns).ok()?,
+                    rows: n,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Window {
+            morsels,
+            first: None,
+            done: 1,
+        })
+    }
+}
+
+/// The runs of rows a mask of `rows` rows keeps and drops: `None` if it
+/// keeps none, else the rows it drops before the first kept one, the rows
+/// it drops between kept ones in runs of at least `gap` rows, and the rows
+/// it drops after the last kept one.
+#[derive(Clone, Copy)]
+struct Runs {
+    rows: usize,
+    kept: Option<(usize, usize, usize)>,
+}
+
+impl Runs {
+    fn of(mask: &Series, gap: usize) -> Runs {
+        let keep = keep_mask(mask);
+        let rows = keep.len();
+        let mut slices = SlicesIterator::new(&keep);
+        let kept = slices.next().map(|(lead, mut end)| {
+            let mut inner = 0;
+            for (start, stop) in slices {
+                if start - end >= gap {
+                    inner += start - end;
+                }
+                end = stop;
+            }
+            (lead, inner, rows - end)
+        });
+        Runs { rows, kept }
+    }
+}
+
+// `mask` (a boolean series) as a mask without nulls, a null as false.
+fn keep_mask(mask: &Series) -> BooleanArray {
+    let mask = mask.data().as_boolean();
+    match mask.null_count() {
+        0 => mask.clone(),
+        _ => prep_null_mask_filter(mask),
+    }
+}
+
+// `f` over each of `items`, in parallel with `rayon`, results in order;
+// `None` if any gives `None`.
+fn each<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> Option<R> + Sync) -> Option<Vec<R>> {
+    #[cfg(feature = "rayon")]
+    let out: Vec<Option<R>> = {
+        use rayon::prelude::*;
+        items.into_par_iter().map(&f).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let out: Vec<Option<R>> = items.into_iter().map(f).collect();
+    out.into_iter().collect()
 }
 
 // The eager chain: each step over the whole result of the one before,
@@ -199,9 +463,9 @@ fn steps(input: DataFrame, ops: &[&LogicalPlan]) -> Result<DataFrame, RusticFram
 // `rows` rows in all, through `ops` and into `end`. `None` as soon as a
 // window cannot be loaded, a morsel fails or the results cannot be
 // collected or merged.
-fn drive(
+fn drive<'a>(
     windows: usize,
-    load: impl Fn(usize) -> Option<Vec<DataFrame>> + Sync,
+    load: impl Fn(usize) -> Option<Window<'a>> + Sync,
     rows: usize,
     ops: &[&LogicalPlan],
     end: End,
@@ -247,9 +511,9 @@ fn drive(
 // window run, the next window is loaded and the parts of the last one
 // are appended. `None` as soon as a window cannot be loaded, a morsel or
 // its part fails, or `append` returns `false`.
-fn pump<P: Send>(
+fn pump<'a, P: Send>(
     windows: usize,
-    load: impl Fn(usize) -> Option<Vec<DataFrame>> + Sync,
+    load: impl Fn(usize) -> Option<Window<'a>> + Sync,
     ops: &[&LogicalPlan],
     part: impl Fn(DataFrame, usize) -> Option<P> + Sync,
     mut append: impl FnMut(Vec<P>) -> bool + Send,
@@ -258,12 +522,16 @@ fn pump<P: Send>(
     let mut done: Vec<P> = Vec::new();
     let mut next = load(0);
     for w in 0..windows {
-        let morsels = next.take()?;
+        let Window {
+            morsels,
+            first,
+            done: ran_ops,
+        } = next.take()?;
         let last = std::mem::take(&mut done);
         let ((ran, appended), ahead) = join(
             || {
                 join(
-                    || run_morsels(morsels, ops, &part, &failed),
+                    || run_morsels(morsels, first, &ops[ran_ops..], &part, &failed),
                     || append(last),
                 )
             },
@@ -295,23 +563,30 @@ fn morsel_ranges(len: usize, rows: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-// `inputs` (morsels) through `ops`, then `part`, one task each, parts in
+// `inputs` (morsels) through `first`, if any, then `ops`, then `part`
+// (given the rows the morsel had in the source), one task each, parts in
 // order. `None` if any fails (and then `failed` is set, so the tasks not
 // yet started do nothing).
 fn run_morsels<P: Send>(
-    inputs: Vec<DataFrame>,
+    inputs: Vec<Morsel>,
+    first: Option<FirstStep>,
     ops: &[&LogicalPlan],
     part: &(impl Fn(DataFrame, usize) -> Option<P> + Sync),
     failed: &AtomicBool,
 ) -> Option<Vec<P>> {
-    let morsel = |input: DataFrame| -> Option<P> {
+    let morsel = |(m, Morsel { df, rows }): (usize, Morsel)| -> Option<P> {
         if failed.load(Ordering::Relaxed) {
             return None;
         }
         #[cfg(test)]
         MORSELS_RUN.fetch_add(1, Ordering::Relaxed);
-        let rows = input.shape().0;
-        let out = steps(input, ops).ok().and_then(|df| part(df, rows));
+        let input = match &first {
+            Some(first) => first(m, df),
+            None => Some(df),
+        };
+        let out = input
+            .and_then(|df| steps(df, ops).ok())
+            .and_then(|df| part(df, rows));
         if out.is_none() {
             failed.store(true, Ordering::Relaxed);
         }
@@ -320,10 +595,10 @@ fn run_morsels<P: Send>(
     #[cfg(feature = "rayon")]
     let outputs: Vec<Option<P>> = {
         use rayon::prelude::*;
-        inputs.into_par_iter().map(morsel).collect()
+        inputs.into_par_iter().enumerate().map(morsel).collect()
     };
     #[cfg(not(feature = "rayon"))]
-    let outputs: Vec<Option<P>> = inputs.into_iter().map(morsel).collect();
+    let outputs: Vec<Option<P>> = inputs.into_iter().enumerate().map(morsel).collect();
     outputs.into_iter().collect()
 }
 

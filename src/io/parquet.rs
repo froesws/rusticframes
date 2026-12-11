@@ -5,7 +5,7 @@
 use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use crate::{DataFrame, Series};
-use arrow::array::RecordBatch;
+use arrow::array::{Array, BooleanArray, RecordBatch};
 use arrow::datatypes::{Schema, SchemaRef};
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
@@ -428,16 +428,45 @@ impl ScanChunks {
     /// panics or does not decode into those batches: the caller then reads
     /// the file with `read_scan`, for its result or its error.
     pub(crate) fn read(&self, i: usize, batch_rows: usize) -> Option<Vec<DataFrame>> {
+        let all: Vec<usize> = (0..self.indices.len()).collect();
+        self.read_columns(i, batch_rows, &all)
+    }
+
+    /// The compressed bytes the columns at `columns` (positions in
+    /// [`schema`](Self::schema)) take in the file, from its footer.
+    pub(crate) fn bytes(&self, columns: &[usize]) -> u64 {
+        let groups = self.file.metadata.metadata().row_groups();
+        let leaves = |c: usize| {
+            let root = self.indices[c];
+            let schema = self.file.metadata.parquet_schema();
+            (0..schema.num_columns()).filter(move |&l| schema.get_column_root_idx(l) == root)
+        };
+        columns
+            .iter()
+            .flat_map(|&c| leaves(c))
+            .map(|l| {
+                groups
+                    .iter()
+                    .map(|g| u64::try_from(g.column(l).compressed_size()).unwrap_or(0))
+                    .sum::<u64>()
+            })
+            .sum()
+    }
+
+    /// [`read`](Self::read) of only the columns at `columns` (positions in
+    /// [`schema`](Self::schema), in its order).
+    pub(crate) fn read_columns(
+        &self,
+        i: usize,
+        batch_rows: usize,
+        columns: &[usize],
+    ) -> Option<Vec<DataFrame>> {
         use arrow::array::ArrayRef;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
         let chunk = self.chunks.get(i)?;
         let batches = chunk.rows.div_ceil(batch_rows);
         let column = |c: usize| -> Option<Vec<ArrayRef>> {
-            let builder = self.file.builder();
-            let mask = ProjectionMask::roots(builder.parquet_schema(), [c]);
-            let reader = builder
-                .with_row_groups(chunk.groups.clone())
-                .with_projection(mask)
+            let reader = self
+                .chunk_reader(chunk, c)
                 .with_batch_size(batch_rows)
                 .build()
                 .ok()?;
@@ -451,34 +480,103 @@ impl ScanChunks {
                     .all(|(b, a)| a.len() == batch_rows.min(chunk.rows - b * batch_rows));
             sizes_ok.then_some(arrays)
         };
-        let decode = |c: usize| catch_unwind(AssertUnwindSafe(|| column(c))).ok().flatten();
-        // Elsewhere than on Unix and Windows, readers share the file's
-        // cursor (see `FileAt`), so they take turns.
-        #[cfg(feature = "rayon")]
-        let columns: Vec<Option<Vec<ArrayRef>>> = if cfg!(any(unix, windows)) {
-            use rayon::prelude::*;
-            self.indices.par_iter().map(|&c| decode(c)).collect()
-        } else {
-            self.indices.iter().map(|&c| decode(c)).collect()
-        };
-        #[cfg(not(feature = "rayon"))]
-        let columns: Vec<Option<Vec<ArrayRef>>> = self.indices.iter().map(|&c| decode(c)).collect();
-        let mut columns: Vec<std::vec::IntoIter<ArrayRef>> = columns
+        let mut arrays: Vec<std::vec::IntoIter<ArrayRef>> = self
+            .decode(columns, column)?
             .into_iter()
-            .map(|c| c.map(Vec::into_iter))
-            .collect::<Option<_>>()?;
+            .map(Vec::into_iter)
+            .collect();
         (0..batches)
             .map(|_| {
-                let series = self
-                    .schema
-                    .fields()
+                let series = columns
                     .iter()
-                    .zip(columns.iter_mut())
-                    .map(|(field, arrays)| Some(Series::new(field.name(), arrays.next()?)))
+                    .zip(arrays.iter_mut())
+                    .map(|(&c, arrays)| {
+                        Some(Series::new(self.schema.field(c).name(), arrays.next()?))
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 DataFrame::new(series).ok()
             })
             .collect()
+    }
+
+    /// The rows of chunk `i` that `keep` selects (masks without nulls,
+    /// together one value per row of the chunk) of the columns at
+    /// `columns` (positions in [`schema`](Self::schema), in its order),
+    /// each as one array, as [`read_columns`](Self::read_columns) would
+    /// give them after a filter by `keep`. Pages that hold no selected row
+    /// are skipped, not decoded. `None` as for `read`.
+    pub(crate) fn read_selected(
+        &self,
+        i: usize,
+        columns: &[usize],
+        keep: &[BooleanArray],
+    ) -> Option<Vec<Series>> {
+        use arrow::array::ArrayRef;
+        use parquet::arrow::arrow_reader::RowSelection;
+        let chunk = self.chunks.get(i)?;
+        let total: usize = keep.iter().map(Array::len).sum();
+        if total != chunk.rows || keep.iter().any(|k| k.null_count() > 0) {
+            return None;
+        }
+        let kept: usize = keep.iter().map(BooleanArray::true_count).sum();
+        let selection = RowSelection::from_filters(keep);
+        let column = |c: usize| -> Option<ArrayRef> {
+            if kept == 0 {
+                return Some(arrow::array::new_empty_array(
+                    self.schema.field(c).data_type(),
+                ));
+            }
+            let mut reader = self
+                .chunk_reader(chunk, c)
+                .with_row_selection(selection.clone())
+                .with_batch_size(kept)
+                .build()
+                .ok()?;
+            let batch = reader.next()?.ok()?;
+            let ok = batch.num_rows() == kept && reader.next().is_none();
+            ok.then(|| Arc::clone(batch.column(0)))
+        };
+        let arrays = self.decode(columns, column)?;
+        Some(
+            columns
+                .iter()
+                .zip(arrays)
+                .map(|(&c, array)| Series::new(self.schema.field(c).name(), array))
+                .collect(),
+        )
+    }
+
+    // A reader builder of column `c` (a position in `schema`) over the row
+    // groups of `chunk`.
+    fn chunk_reader(&self, chunk: &Chunk, c: usize) -> Builder {
+        let builder = self.file.builder();
+        let mask = ProjectionMask::roots(builder.parquet_schema(), [self.indices[c]]);
+        builder
+            .with_row_groups(chunk.groups.clone())
+            .with_projection(mask)
+    }
+
+    // `column(c)` for each of `columns`, one task each with the `rayon`
+    // feature. `None` if any gives `None` or panics.
+    fn decode<T: Send>(
+        &self,
+        columns: &[usize],
+        column: impl Fn(usize) -> Option<T> + Sync,
+    ) -> Option<Vec<T>> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let decode = |c: usize| catch_unwind(AssertUnwindSafe(|| column(c))).ok().flatten();
+        // Elsewhere than on Unix and Windows, readers share the file's
+        // cursor (see `FileAt`), so they take turns.
+        #[cfg(feature = "rayon")]
+        let decoded: Vec<Option<T>> = if cfg!(any(unix, windows)) {
+            use rayon::prelude::*;
+            columns.par_iter().map(|&c| decode(c)).collect()
+        } else {
+            columns.iter().map(|&c| decode(c)).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let decoded: Vec<Option<T>> = columns.iter().map(|&c| decode(c)).collect();
+        decoded.into_iter().collect()
     }
 }
 
