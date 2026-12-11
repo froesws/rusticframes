@@ -185,25 +185,36 @@ pub fn simd_level() -> SimdLevel {
 ///
 /// `$body` must be an `#[inline(always)]` function (and so must everything it
 /// calls on the hot path) so that each copy is vectorized for its level. The
-/// generated function takes the level as its first argument.
+/// generated function takes the level as its first argument. The return type
+/// may be omitted.
+///
+/// `= $narrow, $wide;` instead of `= $body;` compiles `$narrow` for SSE2 and
+/// SSE4.2 and `$wide` for AVX2 and AVX-512, for kernels whose fastest
+/// portable formulation depends on the vector width. Both must compute the
+/// same result.
 macro_rules! multiversion {
-    ($(#[$attr:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty = $body:path;) => {
+    ($(#[$attr:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? = $body:path;) => {
+        $crate::kernels::multiversion!(
+            $(#[$attr])* $vis fn $name($($arg: $ty),*) $(-> $ret)? = $body, $body;
+        );
+    };
+    ($(#[$attr:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? = $narrow:path, $wide:path;) => {
         $(#[$attr])*
         #[inline]
-        $vis fn $name(level: $crate::kernels::SimdLevel, $($arg: $ty),*) -> $ret {
+        $vis fn $name(level: $crate::kernels::SimdLevel, $($arg: $ty),*) $(-> $ret)? {
             #[cfg(target_arch = "x86_64")]
             {
                 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,avx,fma,bmi1,bmi2,lzcnt,popcnt,sse4.2")]
-                unsafe fn v4($($arg: $ty),*) -> $ret {
-                    $body($($arg),*)
+                unsafe fn v4($($arg: $ty),*) $(-> $ret)? {
+                    $wide($($arg),*)
                 }
                 #[target_feature(enable = "avx2,avx,fma,bmi1,bmi2,lzcnt,popcnt,sse4.2")]
-                unsafe fn v3($($arg: $ty),*) -> $ret {
-                    $body($($arg),*)
+                unsafe fn v3($($arg: $ty),*) $(-> $ret)? {
+                    $wide($($arg),*)
                 }
                 #[target_feature(enable = "sse3,ssse3,sse4.1,sse4.2,popcnt")]
-                unsafe fn v2($($arg: $ty),*) -> $ret {
-                    $body($($arg),*)
+                unsafe fn v2($($arg: $ty),*) $(-> $ret)? {
+                    $narrow($($arg),*)
                 }
                 // SAFETY: `supported()` never returns a level above what the
                 // running CPU implements, so the enabled features exist.
@@ -216,7 +227,7 @@ macro_rules! multiversion {
             }
             #[cfg(not(target_arch = "x86_64"))]
             let _ = level;
-            $body($($arg),*)
+            $narrow($($arg),*)
         }
     };
 }
