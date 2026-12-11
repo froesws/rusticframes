@@ -361,7 +361,6 @@ fn run_end_encoded(dtype: &DataType, values: &Values) -> ArrayRef {
 }
 
 #[test]
-#[ignore = "bug: encoded floats compare in Arrow's total order"]
 fn test_encoded_float_comparisons_follow_pandas() {
     for dtype in [DataType::Float32, DataType::Float64] {
         let n = 1000;

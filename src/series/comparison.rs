@@ -12,29 +12,40 @@ use crate::error::RusticFramesError;
 use crate::kernels::cmp::{CmpElem, CmpOp};
 use crate::kernels::{self, SimdLevel, simd_level};
 use crate::series::Series;
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, Scalar};
+use arrow::array::{Array, AsArray, BooleanArray, Datum};
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
+use arrow::compute::cast;
 use arrow::datatypes::*;
 use arrow::error::ArrowError;
-use std::sync::Arc;
 
 type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
 
 /// Compares `lhs` with `rhs`. Numeric and temporal columns whose values are
 /// `i32`, `i64`, `f32` or `f64`, compared with a scalar or a column of the
 /// same type and length, use the runtime-dispatched kernels
-/// ([`kernels::cmp`](crate::kernels::cmp)); everything else (other types,
-/// and mismatched types or lengths, which are errors) uses an Arrow kernel,
-/// with float columns fixed up so that the result follows IEEE and pandas,
-/// not Arrow's total order: `-0.0` and `0.0` are equal, and every
-/// comparison involving NaN is false except `!=`. Nulls stay null.
+/// ([`kernels::cmp`](crate::kernels::cmp)). Dictionary and run-end encoded
+/// floats are decoded first and use them too, since Arrow would order their
+/// values in total order (`-0.0 < 0.0`, NaN equal to NaN) instead of
+/// following IEEE and pandas. Everything else (other types, and mismatched
+/// types or lengths, which are errors) uses an Arrow kernel. Nulls stay null.
 pub(crate) fn compare(
     lhs: &Series,
     rhs: &dyn Datum,
     op: CmpOp,
 ) -> Result<BooleanArray, RusticFramesError> {
-    if let Some(mask) = kernel_compare(simd_level(), lhs, rhs, op) {
+    let level = simd_level();
+    let (right, is_scalar) = rhs.get();
+    let left: &dyn Array = lhs.data().as_ref();
+    if let Some(mask) = kernel_compare(level, left, right, is_scalar, op) {
         return Ok(mask);
+    }
+    if let Some(value_type) = encoded_float(left.data_type(), right.data_type()) {
+        let left = cast(left, value_type)?;
+        let right = cast(right, value_type)?;
+        // `None` only for different lengths: Arrow reports that below.
+        if let Some(mask) = kernel_compare(level, &left, &right, is_scalar, op) {
+            return Ok(mask);
+        }
     }
     use arrow::compute::kernels::cmp;
     let kernel: Kernel = match op {
@@ -45,36 +56,22 @@ pub(crate) fn compare(
         CmpOp::Gt => cmp::gt,
         CmpOp::Ge => cmp::gt_eq,
     };
-    let not_equal = op == CmpOp::Ne;
-    let (right, is_scalar) = rhs.get();
-    let left: &dyn Array = lhs.data().as_ref();
-    if !is_float(left.data_type()) && !is_float(right.data_type()) {
-        return Ok(kernel(&left, rhs)?);
+    Ok(kernel(&left, rhs)?)
+}
+
+// The float type behind both operands when at least one of them is
+// dictionary or run-end encoded and they hold the same values type.
+fn encoded_float<'a>(left: &'a DataType, right: &'a DataType) -> Option<&'a DataType> {
+    fn values(dtype: &DataType) -> &DataType {
+        match dtype {
+            DataType::Dictionary(_, values) => values,
+            DataType::RunEndEncoded(_, values) => values.data_type(),
+            other => other,
+        }
     }
-    let (left_zero, left_nan) = special_values(left);
-    let (right_zero, right_nan) = special_values(right);
-    // Only a side holding `-0.0` is copied; the other is compared as it is.
-    let left_fixed = left_zero.then(|| without_signed_zero(left));
-    let left_cmp: &dyn Array = left_fixed.as_deref().unwrap_or(left);
-    let mask = match right_zero.then(|| without_signed_zero(right)) {
-        Some(r) if is_scalar => kernel(&left_cmp, &Scalar::new(r))?,
-        Some(r) => kernel(&left_cmp, &r)?,
-        None => kernel(&left_cmp, rhs)?,
-    };
-    let right_nan = if is_scalar {
-        // A NaN scalar makes every row a NaN comparison.
-        nan_mask(right, right_nan).map(|_| BooleanArray::from(vec![true; left.len()]))
-    } else {
-        nan_mask(right, right_nan)
-    };
-    let nan = match (nan_mask(left, left_nan), right_nan) {
-        (Some(a), Some(b)) => Some(arrow::compute::or(&a, &b)?),
-        (a, b) => a.or(b),
-    };
-    Ok(match nan {
-        Some(nan) => apply_nan(not_equal, mask, &nan),
-        None => mask,
-    })
+    let (l, r) = (values(left), values(right));
+    let encoded = l != left || r != right;
+    (encoded && l == r && is_float(l)).then_some(l)
 }
 
 // `lhs op rhs` with the comparison kernels, or `None` when they do not
@@ -83,12 +80,11 @@ pub(crate) fn compare(
 // scalar.
 fn kernel_compare(
     level: SimdLevel,
-    lhs: &Series,
-    rhs: &dyn Datum,
+    left: &dyn Array,
+    right: &dyn Array,
+    is_scalar: bool,
     op: CmpOp,
 ) -> Option<BooleanArray> {
-    let (right, is_scalar) = rhs.get();
-    let left: &dyn Array = lhs.data().as_ref();
     if left.data_type() != right.data_type() || (!is_scalar && left.len() != right.len()) {
         return None;
     }
@@ -143,102 +139,6 @@ where
     };
     let values = BooleanBuffer::new(Buffer::from_vec(words), 0, l.len());
     BooleanArray::new(values, nulls)
-}
-
-// Whether a float array holds any `-0.0`, and any NaN, in one pass over the
-// values (null slots included) that the compiler vectorizes. Both are
-// `false` for other types.
-fn special_values(array: &dyn Array) -> (bool, bool) {
-    fn scan<N: Copy>(
-        values: &[N],
-        is_neg_zero: fn(N) -> bool,
-        is_nan: fn(N) -> bool,
-    ) -> (bool, bool) {
-        values.iter().fold((false, false), |(zero, nan), &v| {
-            (zero | is_neg_zero(v), nan | is_nan(v))
-        })
-    }
-    match array.data_type() {
-        DataType::Float32 => scan(
-            array.as_primitive::<Float32Type>().values(),
-            |v| v.to_bits() == (-0.0f32).to_bits(),
-            f32::is_nan,
-        ),
-        DataType::Float64 => scan(
-            array.as_primitive::<Float64Type>().values(),
-            |v| v.to_bits() == (-0.0f64).to_bits(),
-            f64::is_nan,
-        ),
-        _ => (false, false),
-    }
-}
-
-// Arrow orders -0.0 below +0.0; IEEE (and pandas) treat them as equal.
-// Adding +0.0 maps -0.0 to +0.0 and leaves every other value, NaN
-// included, unchanged: a cheap pass the compiler vectorizes. Only called
-// for float arrays that hold a `-0.0`.
-fn without_signed_zero(array: &dyn Array) -> ArrayRef {
-    fn fold<T: ArrowPrimitiveType>(array: &dyn Array) -> ArrayRef
-    where
-        T::Native: std::ops::Add<Output = T::Native>,
-    {
-        let a = array.as_primitive::<T>();
-        let zero = T::Native::default();
-        Arc::new(PrimitiveArray::<T>::new(
-            a.values().iter().map(|&v| v + zero).collect(),
-            a.nulls().cloned(),
-        ))
-    }
-    match array.data_type() {
-        DataType::Float32 => fold::<Float32Type>(array),
-        DataType::Float64 => fold::<Float64Type>(array),
-        other => unreachable!("without_signed_zero called on {other}"),
-    }
-}
-
-// Which elements of a float array are NaN (null elements are not), or
-// `None` when `any_nan` (from `special_values`) says there is none, or when
-// every NaN sits under a null.
-fn nan_mask(array: &dyn Array, any_nan: bool) -> Option<BooleanArray> {
-    if !any_nan {
-        return None;
-    }
-    match array.data_type() {
-        DataType::Float32 => {
-            let a = array.as_primitive::<Float32Type>();
-            nan_flags(a.values(), a.nulls(), f32::is_nan)
-        }
-        DataType::Float64 => {
-            let a = array.as_primitive::<Float64Type>();
-            nan_flags(a.values(), a.nulls(), f64::is_nan)
-        }
-        _ => None,
-    }
-}
-
-// The NaN mask of `values`, which hold at least one NaN; dropped again if
-// every NaN sits under a null.
-fn nan_flags<N: Copy>(
-    values: &[N],
-    nulls: Option<&NullBuffer>,
-    is_nan: fn(N) -> bool,
-) -> Option<BooleanArray> {
-    let flags = BooleanBuffer::collect_bool(values.len(), |i| {
-        is_nan(values[i]) && nulls.is_none_or(|n| n.is_valid(i))
-    });
-    (flags.count_set_bits() > 0).then(|| BooleanArray::new(flags, None))
-}
-
-// Arrow orders NaN above every number; IEEE says every comparison with NaN
-// is false, except `!=`. Rewrites the values where `nan` is set, keeping
-// the nulls.
-fn apply_nan(not_equal: bool, mask: BooleanArray, nan: &BooleanArray) -> BooleanArray {
-    let keep = !nan.values();
-    let mut values = mask.values() & &keep;
-    if not_equal {
-        values = &values | nan.values();
-    }
-    BooleanArray::new(values, mask.nulls().cloned())
 }
 
 impl Series {
