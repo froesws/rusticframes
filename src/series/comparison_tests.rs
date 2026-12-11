@@ -9,7 +9,10 @@
 
 use crate::Series;
 use crate::test_util::Lcg;
-use arrow::array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array, Scalar};
+use arrow::array::{
+    Array, ArrayRef, BooleanArray, DictionaryArray, Float64Array, Int32Array, Int64Array, RunArray,
+    Scalar,
+};
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, TimeUnit};
 use std::sync::Arc;
@@ -328,4 +331,74 @@ fn test_mismatched_operands_keep_their_errors() {
         err,
         "arrow error: Invalid argument error: Cannot compare arrays of different lengths, got 3 vs 2"
     );
+}
+
+// `values` (taken from `FLOATS`) as a dictionary array of `dtype` values.
+fn dictionary(dtype: &DataType, values: &Values) -> ArrayRef {
+    let Values::Float(v) = values else {
+        unreachable!("float values only")
+    };
+    let keys: Int32Array = v
+        .iter()
+        .map(|x| {
+            x.map(|x| {
+                FLOATS
+                    .iter()
+                    .position(|f| f.to_bits() == x.to_bits())
+                    .unwrap() as i32
+            })
+        })
+        .collect();
+    let distinct = Values::Float(FLOATS.iter().copied().map(Some).collect());
+    Arc::new(DictionaryArray::new(keys, distinct.array(dtype)))
+}
+
+// `values` as a run-end encoded array of `dtype` values, one run per row.
+fn run_end_encoded(dtype: &DataType, values: &Values) -> ArrayRef {
+    let ends: Int32Array = (1..=values.len() as i32).map(Some).collect();
+    let array = RunArray::try_new(&ends, values.array(dtype).as_ref()).unwrap();
+    Arc::new(array)
+}
+
+#[test]
+#[ignore = "bug: encoded floats compare in Arrow's total order"]
+fn test_encoded_float_comparisons_follow_pandas() {
+    for dtype in [DataType::Float32, DataType::Float64] {
+        let n = 1000;
+        let (left, right) = (values(&dtype, n, 7, 5), values(&dtype, n, 8, 6));
+        let plain = [left.array(&dtype), right.array(&dtype)];
+        let dict = [dictionary(&dtype, &left), dictionary(&dtype, &right)];
+        let runs = [
+            run_end_encoded(&dtype, &left),
+            run_end_encoded(&dtype, &right),
+        ];
+        // 0 = plain, 1 = dictionary, 2 = run-end encoded, per side.
+        for (l, r) in [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0), (2, 2), (1, 2)] {
+            let pick = |kind: usize, side: usize| [&plain, &dict, &runs][kind][side].clone();
+            let s = Series::new("x", pick(l, 0));
+            let r_array = pick(r, 1);
+            for op in OPS {
+                let want: Vec<Option<bool>> =
+                    (0..n).map(|i| left.compare(i, op, &right, i)).collect();
+                check(
+                    &op.run(&s, r_array.clone()),
+                    &want,
+                    &format!("{dtype} {op:?} column, encodings {l}/{r}"),
+                );
+                // Scalars: 0.0, -0.0, NaN, -NaN and a null.
+                let nulls_and_specials = (0..n).filter(|&j| {
+                    matches!(&right, Values::Float(v) if v[j].is_none_or(|x| x == 0.0 || x.is_nan()))
+                });
+                for j in nulls_and_specials.take(12) {
+                    let want: Vec<Option<bool>> =
+                        (0..n).map(|i| left.compare(i, op, &right, j)).collect();
+                    check(
+                        &op.run(&s, Scalar::new(r_array.slice(j, 1))),
+                        &want,
+                        &format!("{dtype} {op:?} scalar #{j}, encodings {l}/{r}"),
+                    );
+                }
+            }
+        }
+    }
 }
