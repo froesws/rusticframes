@@ -340,6 +340,56 @@ fn read_apart(file: &ParquetFile, indices: &[usize], schema: &SchemaRef) -> Opti
     RecordBatch::try_new(Arc::clone(schema), columns).ok()
 }
 
+/// A lazy scan's file cut into chunks of consecutive row groups, for the
+/// streaming executor, which decodes one chunk at a time instead of the
+/// whole file (see [`scan_chunks`]).
+#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+pub(crate) struct ScanChunks;
+
+/// The file at `path` for a lazy scan as [`read_scan`] reads it (same
+/// checks and errors first, same columns), cut into chunks: each holds
+/// consecutive row groups, as few as give at least `min_rows` rows (fewer
+/// at the end of the file). Row groups without rows are left out.
+#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+pub(crate) fn scan_chunks(
+    path: &str,
+    expected: &SchemaRef,
+    projection: Option<&[Arc<str>]>,
+    min_rows: usize,
+) -> Result<ScanChunks, RusticFramesError> {
+    let _ = (path, expected, projection, min_rows);
+    todo!("M4: reading Parquet scans in chunks")
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+impl ScanChunks {
+    /// The number of chunks.
+    pub(crate) fn len(&self) -> usize {
+        todo!("M4: reading Parquet scans in chunks")
+    }
+
+    /// The rows of the whole file.
+    pub(crate) fn rows(&self) -> usize {
+        todo!("M4: reading Parquet scans in chunks")
+    }
+
+    /// The schema of every chunk read.
+    pub(crate) fn schema(&self) -> &SchemaRef {
+        todo!("M4: reading Parquet scans in chunks")
+    }
+
+    /// The rows of chunk `i` in batches of `batch_rows` rows (the last one
+    /// shorter), each column decoded by its own reader (with the `rayon`
+    /// feature, one task per column), as [`read_scan`] would give those
+    /// rows. `None` when there is no chunk `i`, or when a column fails,
+    /// panics or does not decode into those batches: the caller then reads
+    /// the file with `read_scan`, for its result or its error.
+    pub(crate) fn read(&self, i: usize, batch_rows: usize) -> Option<Vec<DataFrame>> {
+        let _ = (i, batch_rows);
+        todo!("M4: reading Parquet scans in chunks")
+    }
+}
+
 /// Reads only the given columns of a Parquet file, in the given order.
 ///
 /// Columns that are not requested are neither read nor decoded, which makes
@@ -814,5 +864,100 @@ mod tests {
         assert_bit_identical(&read_parquet_columns(path, &["middle"]).unwrap(), &middle);
         let selected = scan_parquet(path).unwrap().select(["middle"]).collect();
         assert_bit_identical(&selected.unwrap(), &middle);
+    }
+
+    // The frames of `batches` stacked.
+    fn stacked(batches: Vec<DataFrame>) -> DataFrame {
+        DataFrame::concat(&batches).unwrap()
+    }
+
+    #[test]
+    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
+    fn parquet_scan_chunks_hold_whole_row_groups_in_batches() {
+        // Row groups of 40,000, 40,000, 40,000 and 30,000 rows.
+        let written = wide_frame(150_000);
+        let file = file_with(&written, "chunks", small_pages().build());
+        let path = file.path.to_str().unwrap();
+        let schema = parquet_schema(path).unwrap();
+
+        // As few row groups as give 50,000 rows: two of them, then two.
+        let chunks = scan_chunks(path, &schema, None, 50_000).unwrap();
+        assert_eq!((chunks.len(), chunks.rows()), (2, 150_000));
+        assert_eq!(chunks.schema(), &schema);
+        let first = chunks.read(0, 65_536).unwrap();
+        let second = chunks.read(1, 65_536).unwrap();
+        let rows = |batches: &[DataFrame]| batches.iter().map(|b| b.shape().0).collect::<Vec<_>>();
+        assert_eq!(rows(&first), [65_536, 14_464]);
+        assert_eq!(rows(&second), [65_536, 4_464]);
+        assert!(chunks.read(2, 65_536).is_none());
+        let all: Vec<DataFrame> = first.into_iter().chain(second).collect();
+        assert_bit_identical(&stacked(all), &written);
+
+        // One row group each, projected; any batch size.
+        let names: Vec<Arc<str>> = vec!["f64".into(), "low".into(), "micros_utc".into()];
+        let chunks = scan_chunks(path, &schema, Some(&names), 1).unwrap();
+        assert_eq!(chunks.len(), 4);
+        let all: Vec<DataFrame> = (0..4)
+            .flat_map(|i| chunks.read(i, 7_000).unwrap())
+            .collect();
+        assert_eq!(all[0].shape(), (7_000, 3));
+        let expected = written.select(["f64", "low", "micros_utc"]).unwrap();
+        assert_bit_identical(&stacked(all), &expected);
+    }
+
+    #[test]
+    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
+    fn parquet_scan_chunks_fail_like_read_scan() {
+        let written = wide_frame(1_000);
+        let file = file_with(&written, "chunks_errors", small_pages().build());
+        let path = file.path.to_str().unwrap();
+        let schema = parquet_schema(path).unwrap();
+        let errors = |expected: &SchemaRef, projection: Option<&[Arc<str>]>| {
+            let chunks = scan_chunks(path, expected, projection, 1).err().unwrap();
+            let read = read_scan(path, expected, projection).unwrap_err();
+            assert_eq!(format!("{chunks:?}"), format!("{read:?}"));
+        };
+        // The file changed since the plan was built.
+        let other = SchemaRef::new(schema.project(&[0, 1]).unwrap());
+        errors(&other, None);
+        // A missing file.
+        let gone = TempFile::new("chunks_gone", "parquet");
+        let missing = gone.path.to_str().unwrap();
+        let (chunks, read) = (
+            scan_chunks(missing, &schema, None, 1).err().unwrap(),
+            read_scan(missing, &schema, None).unwrap_err(),
+        );
+        assert_eq!(format!("{chunks:?}"), format!("{read:?}"));
+        // An unknown column (which a plan never asks for).
+        errors(&schema, Some(&["nope".into()]));
+    }
+
+    #[test]
+    #[ignore = "M4: reading Parquet scans in chunks not implemented yet"]
+    fn parquet_scan_chunks_do_not_read_a_corrupt_chunk() {
+        let n = 70_000;
+        let written = DataFrame::new(vec![
+            Series::from("early", (0..n).collect::<Vec<i64>>()),
+            Series::from("late", (0..n).map(|i| i * 3).collect::<Vec<i64>>()),
+        ])
+        .unwrap();
+        let file = file_with(&written, "chunks_corrupt", small_pages().build());
+        let path = file.path.to_str().unwrap();
+        let schema = parquet_schema(path).unwrap();
+        // A page header of `late` in the second row group.
+        let (late, _) = page_at(path, 1, 1, 1);
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[late..late + 8].fill(0xFF);
+        std::fs::write(path, bytes).unwrap();
+
+        let chunks = scan_chunks(path, &schema, None, 1).unwrap();
+        assert_eq!(chunks.len(), 2);
+        let first = stacked(chunks.read(0, 10_000).unwrap());
+        assert_bit_identical(&first, &written.head(40_000));
+        assert!(chunks.read(1, 10_000).is_none());
+        // Without the corrupt column, both read.
+        let early: Vec<Arc<str>> = vec!["early".into()];
+        let chunks = scan_chunks(path, &schema, Some(&early), 1).unwrap();
+        assert!(chunks.read(1, 10_000).is_some());
     }
 }
