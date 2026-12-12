@@ -16,9 +16,10 @@
 //! morsels finish. Or, when the chain ends in a group-by, each morsel is
 //! aggregated on its own task (`groupby::partial`), and the partials are
 //! merged in morsel order (`groupby::merge`): the eager group-by's groups,
-//! keys and exact aggregates, and float sums and means that differ from
-//! the eager ones only in their last digits. These depend on the morsel
-//! boundaries, which are fixed by the source, not on threads or timing.
+//! keys and exact aggregates, and float sums and means that are rounded
+//! differently from the eager ones (more than the last digits, when values
+//! cancel or overflow). These depend on the morsel boundaries, which are
+//! fixed by the source, not on threads or timing.
 //!
 //! A chain over a Parquet scan that starts with a filter may apply it while
 //! the chunks are read (see [`ReadFilter`]): once the filter has dropped

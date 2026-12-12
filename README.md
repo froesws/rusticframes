@@ -593,9 +593,11 @@ chain return the same values, names, dtypes, pandas defaults and options,
 with the same independence from SIMD level, `rayon` and thread count.
 One exception: a group-by that streams (the default) aggregates its input
 in slices of 65,536 rows and adds the slices' float sums in order, so its
-float sums and means can differ from the eager ones in their last digits
-(the same on every run and thread count; `OptimizeOptions::streaming(false)`
-gives the eager bits). Groups, keys, counts, integer sums, minima and maxima
+float sums and means are rounded differently from the eager ones, which can
+change more than the last digits when values cancel or overflow (and the
+mean of `Int64` values above 2^53 is accumulated in `f64` per slice). The
+result is the same on every run and thread count;
+`OptimizeOptions::streaming(false)` gives the eager bits. Groups, keys, counts, integer sums, minima and maxima
 are exact.
 
 **Errors are not changed by the optimizer.** An error that depends on the

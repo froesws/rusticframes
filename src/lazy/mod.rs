@@ -40,7 +40,8 @@
 //! for Arrow behaviour, and the same independence from SIMD level, `rayon`
 //! and thread count. One exception: a group-by that streams (see
 //! [Streaming](#streaming)) adds its float sums and means in another
-//! order, so their last digits may differ from the eager chain's.
+//! order, so they are rounded differently from the eager chain's (see
+//! [Streaming](#streaming) for how far that can go).
 //!
 //! # Optimization
 //!
@@ -194,8 +195,8 @@
 //! options:
 //!
 //! - the result is the eager chain's, bit for bit, as above (with
-//!   streaming, a rewrite may change the last digits of a group-by's float
-//!   sums and means, which depend on the rows its input has: see
+//!   streaming, a rewrite may change a group-by's float sums and means,
+//!   whose rounding depends on the rows its input has: see
 //!   [Streaming](#streaming));
 //! - the plan is validated as built, before it is optimized, so a mistake
 //!   in it gives the same error as without the optimizer;
@@ -238,20 +239,26 @@
 //! (join, sort, top-k, head, concat) run over the collected rows, as
 //! without streaming.
 //!
-//! Streaming changes no error, and no result but the last digits of the
-//! float sums and means of group-bys. Each streamed step computes a row
+//! Streaming changes no error, and no result but the float sums and means
+//! of group-bys. Each streamed step computes a row
 //! from that row alone and the slices are stacked in their order, so a
 //! chain's rows are the same bit for bit. A streamed group-by gives the
 //! same groups in the same order, with the same keys, names and dtypes,
 //! and the same counts, integer sums, minima and maxima. But it adds the
 //! floats of each slice in row order, then the slices' sums in slice
 //! order, where the eager group-by adds a group's values in row order: a
-//! float sum or mean (and what is computed from it) may differ from the
-//! eager chain's in its last digits. Those digits depend on where the
-//! slices begin, so on the rows the group-by's input has: a rewrite that
-//! changes them (a filter moved below a join, sort or concat under the
-//! group-by) can change them too. They never depend on the number of
-//! threads, on `rayon`, or on the order in which slices finish.
+//! float sum or mean (and what is computed from it) may be rounded
+//! differently from the eager chain's. Usually that changes only the last
+//! digits, but it can change much more when values cancel or overflow: a
+//! group `[1e16, 1.0, 1.0, -1e16]` cut after its first row sums to `0.0`
+//! eagerly and `2.0` streamed, and `[1e308, 1e308, -1e308]` cut after its
+//! first row gives `inf` eagerly and `1e308` streamed. The mean of an
+//! `Int64` column with values above 2^53 is accumulated in `f64` per
+//! slice, so it can differ too. The result depends on where the slices
+//! begin, so on the rows the group-by's input has: a rewrite that changes
+//! them (a filter moved below a join, sort or concat under the group-by)
+//! can change it too. It never depends on the number of threads, on
+//! `rayon`, or on the order in which slices finish.
 //!
 //! When a slice fails, or when the sum of an integer column over a slice
 //! leaves `i64` (or `u64`), the chain runs again over its whole input
@@ -936,8 +943,8 @@ impl LazyFrame {
     }
 
     /// Runs the query: the eager chain's result, bit for bit, but for the
-    /// last digits of float sums and means of a group-by that streams (see
-    /// [Streaming](self#streaming)).
+    /// float sums and means of a group-by that streams, which are rounded
+    /// differently (see [Streaming](self#streaming)).
     ///
     /// The plan is optimized first, with every rewrite on (see
     /// [Optimization](self#optimization)); the rewrites change neither the

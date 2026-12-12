@@ -8,8 +8,11 @@
 //!
 //! Counts, integer sums, `min` and `max` are exact, so they are the same as
 //! over the whole frame. Float sums and means are not: each part sums its
-//! rows in order, then the partial sums are added in part order, so the
-//! last digits depend on where the parts begin. Each part's state of a
+//! rows in order, then the partial sums are added in part order, so they
+//! are rounded differently, which can change more than the last digits
+//! when values cancel or overflow, and depend on where the parts begin. A
+//! `mean` of `Int64` values above 2^53 is accumulated in `f64` per part, so
+//! it can differ too. Each part's state of a
 //! float aggregate is accumulated in `f64` (a `Float32` sum is rounded only
 //! at the end), and NaN, skipped or not, is handled as over the whole
 //! frame.
