@@ -276,8 +276,12 @@
 //!
 //! And as a column the query does not need is not read (see
 //! [Optimization](#optimization)), a page of a needed column that holds
-//! only rows such a filter drops is not decoded, so a corrupt page there
-//! no longer makes the query fail.
+//! only rows such a filter drops may not be decoded, so a corrupt page
+//! there may not make the query fail. That holds only when the chunk is
+//! read filter-first (the first two chunks never are; a later one is only
+//! after an earlier chunk's filter dropped more than half its rows in
+//! runs of at least one morsel), the page belongs to a column the filter
+//! does not read, and the page header is intact.
 //!
 //! [`OptimizeOptions::streaming`] turns streaming off.
 //!

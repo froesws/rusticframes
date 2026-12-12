@@ -29,9 +29,11 @@
 //! other columns only for the rows it keeps, skipping the pages that hold
 //! none. The morsels are still cut from the rows of the file, so each is
 //! the same as when the filter runs as a step: results, float sums
-//! included, do not change. Only a page that holds no kept row is never
-//! decoded, so a corrupt one no longer fails the query, as with a column
-//! the query does not read.
+//! included, do not change. A page that holds no kept row is then
+//! not decoded, so a corrupt one may not fail the query, as with a column
+//! the query does not read. That holds only for a chunk read filter-first
+//! (never the first two chunks), for a page of a column the filter does
+//! not read, and when the page header is intact.
 //!
 //! Errors are not reported from the morsels: an eager error message can
 //! name a row by its index in the whole input, and which error the eager

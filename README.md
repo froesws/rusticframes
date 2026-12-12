@@ -608,8 +608,12 @@ The one accepted difference: a Parquet column the query does not need is
 not read, so a corrupt chunk in it no longer fails the query (a file whose
 schema changed since `scan_parquet` still gives the same `SchemaMismatch`).
 Likewise, when a streamed filter over a scan drops long runs of rows, the
-pages that hold only dropped rows are not decoded, so a corrupt page there
-no longer fails the query.
+pages that hold only dropped rows may not be decoded, so a corrupt page
+there may not fail the query. That holds only for a chunk read
+filter-first (never the first two chunks; a later one only after an earlier
+chunk's filter dropped more than half its rows in runs of at least one
+morsel), for a page of a column the filter does not read, and when the page
+header is intact.
 
 **Plans are checked before they run.** `collect()` first validates the
 whole plan as built (unknown columns, type errors, duplicate names) on
