@@ -32,7 +32,7 @@ use std::sync::Arc;
 /// println!("{:?}", df.shape());
 /// ```
 pub fn read_parquet(path: &str) -> Result<DataFrame, RusticFramesError> {
-    read_whole(&open(path)?)
+    read(&open(path)?, None)
 }
 
 /// The schema [`read_parquet`] gives the file at `path`, from its footer
@@ -51,15 +51,24 @@ pub(crate) fn read_scan(
     expected: &SchemaRef,
     projection: Option<&[Arc<str>]>,
 ) -> Result<DataFrame, RusticFramesError> {
+    let (file, indices) = open_scan(path, expected, projection)?;
+    read(&file, indices.as_deref())
+}
+
+// The file at `path` opened for a lazy scan, once its footer schema is
+// checked against `expected`, and the indices of the columns of
+// `projection` in it (`None` for every column).
+fn open_scan(
+    path: &str,
+    expected: &SchemaRef,
+    projection: Option<&[Arc<str>]>,
+) -> Result<(ParquetFile, Option<Vec<usize>>), RusticFramesError> {
     let file = open(path)?;
     check_unchanged(path, expected, file.schema())?;
-    match projection {
-        None => read_whole(&file),
-        Some(columns) => {
-            let indices = indices_of(file.schema(), columns)?;
-            read_projected(&file, &indices)
-        }
-    }
+    let indices = projection
+        .map(|columns| indices_of(file.schema(), columns))
+        .transpose()?;
+    Ok((file, indices))
 }
 
 /// The schema of a lazy scan of a file whose schema is `schema`, read
@@ -222,7 +231,7 @@ impl Read for FileAt {
         let read = std::os::unix::fs::FileExt::read_at(self.0.as_ref(), buf, self.1)?;
         #[cfg(windows)]
         let read = std::os::windows::fs::FileExt::seek_read(self.0.as_ref(), buf, self.1)?;
-        // Elsewhere through the shared cursor, so `read_all` and
+        // Elsewhere through the shared cursor, so whole reads and
         // `ScanChunks::read` keep to one reader there.
         #[cfg(not(any(unix, windows)))]
         let read = {
@@ -245,32 +254,20 @@ fn open(path: &str) -> Result<ParquetFile, RusticFramesError> {
     Ok(ParquetFile { file, metadata })
 }
 
-// Every column of the file, as `read_parquet` gives it.
-fn read_whole(file: &ParquetFile) -> Result<DataFrame, RusticFramesError> {
-    read_all(file, None, &file.schema().clone())
-}
-
-// The columns of the file at `indices` (in file order, no repeats), as
-// `read_parquet` gives them. Only those columns are decoded.
-fn read_projected(file: &ParquetFile, indices: &[usize]) -> Result<DataFrame, RusticFramesError> {
-    // `file.schema()` describes the whole file, so the projected schema is
-    // derived here.
-    let schema = SchemaRef::new(file.schema().project(indices)?);
-    read_all(file, Some(indices), &schema)
-}
-
-// Every row of the root columns at `indices` (every column for `None`),
-// whose schema is `schema`. With the `rayon` feature, several columns and at
+// The root columns of the file at `indices` (in file order, no repeats;
+// every column for `None`), as `read_parquet` gives them: only those
+// columns are decoded. With the `rayon` feature, several columns and at
 // least `PAR_MIN_ROWS` rows, the file is read as one scan chunk, each column
 // decoded by its own task straight into one array; any other case, and a
 // chunk that cannot be read that way, goes through `read_together`, which
 // gives the result and the error of a single reader (the first failing
 // column in file order, whatever thread fails first).
-fn read_all(
-    file: &ParquetFile,
-    indices: Option<&[usize]>,
-    schema: &SchemaRef,
-) -> Result<DataFrame, RusticFramesError> {
+fn read(file: &ParquetFile, indices: Option<&[usize]>) -> Result<DataFrame, RusticFramesError> {
+    // `file.schema()` describes the whole file.
+    let schema = match indices {
+        None => file.schema().clone(),
+        Some(indices) => SchemaRef::new(file.schema().project(indices)?),
+    };
     #[cfg(feature = "rayon")]
     if cfg!(any(unix, windows)) && schema.fields().len() > 1 {
         let indices =
@@ -282,7 +279,7 @@ fn read_all(
             return Ok(whole.remove(0));
         }
     }
-    batch_to_dataframe(schema, read_together(file, indices, schema)?)
+    batch_to_dataframe(&schema, read_together(file, indices, &schema)?)
 }
 
 // The columns at `indices` read by one reader, which decodes them one
@@ -326,12 +323,8 @@ pub(crate) fn scan_chunks(
     projection: Option<&[Arc<str>]>,
     min_rows: usize,
 ) -> Result<ScanChunks, RusticFramesError> {
-    let file = open(path)?;
-    check_unchanged(path, expected, file.schema())?;
-    let indices = match projection {
-        None => (0..file.schema().fields().len()).collect(),
-        Some(columns) => indices_of(file.schema(), columns)?,
-    };
+    let (file, indices) = open_scan(path, expected, projection)?;
+    let indices = indices.unwrap_or_else(|| (0..file.schema().fields().len()).collect());
     chunks_of(file, indices, min_rows)
 }
 
@@ -583,7 +576,7 @@ pub fn read_parquet_columns(path: &str, columns: &[&str]) -> Result<DataFrame, R
     }
     // The columns come back in file order, then are put in the asked one.
     indices.sort_unstable();
-    let by_name = read_projected(&file, &indices)?;
+    let by_name = read(&file, Some(&indices))?;
     let series = columns
         .iter()
         .map(|name| by_name.column(name).cloned())
