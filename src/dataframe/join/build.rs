@@ -22,16 +22,104 @@
 //! of the whole left side; callers then join the whole input eagerly for
 //! the eager result or error.
 
-#![cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+use super::{JoinOptions, JoinType, join_columns, join_keys};
+use crate::dataframe::keys::value_range;
+use crate::kernels::agg::Kernels;
+use crate::utils::{KeyColumn, KeyDomain, NA_KEY, NumKey, key_domain, key_int};
+use crate::{DataFrame, RusticFramesError, Series};
+use ahash::AHashMap as HashMap;
+use arrow::array::{Array, ArrowPrimitiveType, BooleanBufferBuilder, PrimitiveArray, UInt32Array};
+use arrow::buffer::{NullBuffer, ScalarBuffer};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use super::{JoinOptions, JoinType};
-use crate::{DataFrame, RusticFramesError};
-use std::marker::PhantomData;
+/// The id of a key that matches nothing, and the composite key of a row
+/// with such a key.
+const NONE: u32 = u32::MAX;
+const NO_KEY: u64 = u64::MAX;
+
+/// Integer and temporal keys are numbered by their offset from the
+/// smallest one, without hashing, when they span at most this many times
+/// as many values as the right side has rows (or [`MIN_TABLE`]); composite
+/// keys index the rows' table directly when they are as few.
+const ROOM: usize = 4;
+
+/// The most values a direct table may span however short the right side
+/// (4 MiB of `u32`): TPC-H joins on keys numbered up to 200,000 per scale
+/// factor, and a table is much faster to probe than a hash map.
+const MIN_TABLE: usize = 1 << 20;
 
 /// A join's right side, its keys numbered and its rows grouped by key (see
 /// the [module documentation](self)).
 pub(crate) struct JoinBuild<'a> {
-    right: PhantomData<&'a DataFrame>,
+    right: &'a DataFrame,
+    left_on: Vec<String>,
+    right_on: Vec<String>,
+    how: JoinType,
+    options: JoinOptions,
+    // How each right key column numbers its keys, in key order.
+    keys: Vec<KeyIds<'a>>,
+    // How the ids of the key columns after the first fold into one key
+    // per row.
+    folds: Vec<Fold>,
+    slots: Slots,
+    // For an outer join, the right rows some part matched, a bit each.
+    matched: Vec<AtomicU64>,
+    // A part's columns without rows, for the unmatched rows.
+    template: OnceLock<DataFrame>,
+    // The rows probed so far.
+    probed: AtomicUsize,
+}
+
+// How a right key column numbers its keys: each key that can match gets an
+// id below `n`, and `null` is the id of the null key (`NONE` when nulls
+// match nothing).
+struct KeyIds<'a> {
+    numbering: Numbering<'a>,
+    null: u32,
+    n: u64,
+}
+
+enum Numbering<'a> {
+    // Integer or temporal values, by their offset from the smallest one,
+    // `lo`, up to `top`: the offset itself is the id when `ids` is `None`
+    // (the null key is `top + 1`), else `ids` numbers the offsets by first
+    // appearance (the null key is the number of right rows).
+    Ints {
+        lo: i128,
+        top: u64,
+        ids: Option<HashMap<u64, u32>>,
+    },
+    // The keys `join_keys` gives (so null and NaN already follow the
+    // options), by first appearance.
+    Num(HashMap<NumKey, u32>),
+    // Strings by first appearance; the null key is numbered with them.
+    Str(HashMap<&'a str, u32>),
+}
+
+// The step that adds a key column's ids (`n` of them) to the composite
+// key of the columns before it: when the composite keys so far times `n`
+// would not fit a `u64`, they are numbered first (by first appearance on
+// the right; a left key that is not there matches nothing).
+struct Fold {
+    renumber: Option<HashMap<u64, u32>>,
+    n: u64,
+    // How many composite keys there are after it.
+    width: u64,
+}
+
+// The right rows of each composite key, in row order. A key is its own
+// slot unless `slot_of` numbers them.
+struct Slots {
+    slot_of: Option<HashMap<u64, u32>>,
+    rows: SlotRows,
+}
+
+enum SlotRows {
+    // Each slot has one row at most: `rows[s]` (`NONE`: none).
+    One(Vec<u32>),
+    // The rows of slot `s` are `rows[offsets[s]..offsets[s + 1]]`.
+    Many { offsets: Vec<u32>, rows: Vec<u32> },
 }
 
 impl<'a> JoinBuild<'a> {
@@ -41,21 +129,109 @@ impl<'a> JoinBuild<'a> {
     /// (as many on each side, columns of `right` with join semantics) or
     /// when `right` has too many rows to be indexed with `u32`.
     pub(crate) fn new(
-        _right: &'a DataFrame,
-        _left_on: &[&str],
-        _right_on: &[&str],
-        _how: JoinType,
-        _options: JoinOptions,
+        right: &'a DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        how: JoinType,
+        options: JoinOptions,
     ) -> Result<JoinBuild<'a>, RusticFramesError> {
-        todo!("M4: build a join's right side")
+        if left_on.is_empty() || left_on.len() != right_on.len() {
+            return Err(RusticFramesError::OperationNotSupported(format!(
+                "join needs the same non-zero number of keys on both sides, got {} and {}",
+                left_on.len(),
+                right_on.len()
+            )));
+        }
+        let rows = right.shape().0;
+        if rows >= NONE as usize {
+            return Err(RusticFramesError::IndexOutOfBounds(rows));
+        }
+        let mut keys = Vec::with_capacity(right_on.len());
+        let mut folded: Option<(Vec<u64>, u64)> = None;
+        let mut folds = Vec::new();
+        for name in right_on {
+            let (numbering, ids) = KeyIds::number(right.column(name)?, options, rows)?;
+            folded = Some(match folded {
+                None => (widen(&ids), numbering.n),
+                Some((keys, n)) => {
+                    let (fold, keys) = Fold::build(keys, n, &ids, numbering.n);
+                    let n = fold.width;
+                    folds.push(fold);
+                    (keys, n)
+                }
+            });
+            keys.push(numbering);
+        }
+        let (row_keys, n) = folded.expect("at least one key");
+        let slots = Slots::build(&row_keys, n);
+        let matched = match how {
+            JoinType::Outer => (0..rows.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            _ => Vec::new(),
+        };
+        Ok(JoinBuild {
+            right,
+            left_on: left_on.iter().map(|s| s.to_string()).collect(),
+            right_on: right_on.iter().map(|s| s.to_string()).collect(),
+            how,
+            options,
+            keys,
+            folds,
+            slots,
+            matched,
+            template: OnceLock::new(),
+            probed: AtomicUsize::new(0),
+        })
     }
 
     /// The join of `left` (a part of the left side) with the right side,
     /// as the eager join gives its rows; for an outer join, without the
     /// right rows that match nothing (see [`JoinBuild::unmatched`]). Fails
     /// as the eager join over these rows fails.
-    pub(crate) fn probe(&self, _left: &DataFrame) -> Result<DataFrame, RusticFramesError> {
-        todo!("M4: probe a join's build with a part of its left side")
+    pub(crate) fn probe(&self, left: &DataFrame) -> Result<DataFrame, RusticFramesError> {
+        #[cfg(test)]
+        PARTS_PROBED.fetch_add(1, Ordering::Relaxed);
+        let _ = self.template.get_or_init(|| left.head(0));
+        let rows = left.shape().0;
+        self.probed.fetch_add(rows, Ordering::Relaxed);
+        let keys = self.left_keys(left)?;
+        let unmatched_kept = self.how != JoinType::Inner;
+        let (mut lefts, mut rights) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
+        // The validity of `rights`, once a left row has no match.
+        let mut valid: Option<BooleanBufferBuilder> = None;
+        for (i, &key) in keys.iter().enumerate() {
+            let matches = self.slots.rows_of(key);
+            if matches.is_empty() {
+                if unmatched_kept {
+                    let valid = valid.get_or_insert_with(|| {
+                        let mut v = BooleanBufferBuilder::new(rows.max(rights.len() + 1));
+                        v.append_n(rights.len(), true);
+                        v
+                    });
+                    valid.append(false);
+                    lefts.push(i as u32);
+                    rights.push(0);
+                }
+                continue;
+            }
+            lefts.extend(std::iter::repeat_n(i as u32, matches.len()));
+            rights.extend_from_slice(matches);
+            if let Some(valid) = &mut valid {
+                valid.append_n(matches.len(), true);
+            }
+            if !self.matched.is_empty() {
+                for &r in matches {
+                    let bit = 1u64 << (r % 64);
+                    let word = &self.matched[r as usize / 64];
+                    if word.load(Ordering::Relaxed) & bit == 0 {
+                        word.fetch_or(bit, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        let nulls = valid.map(|mut v| NullBuffer::new(v.finish()));
+        let lefts = UInt32Array::new(ScalarBuffer::from(lefts), None);
+        let rights = UInt32Array::new(ScalarBuffer::from(rights), nulls);
+        self.columns(left, &lefts, &rights)
     }
 
     /// For an outer join, after every part was probed: the right rows no
@@ -64,7 +240,26 @@ impl<'a> JoinBuild<'a> {
     /// for other joins. Fails as the eager join over these rows fails, or
     /// when no part was probed (the left columns are not known).
     pub(crate) fn unmatched(&self) -> Result<Option<DataFrame>, RusticFramesError> {
-        todo!("M4: an outer join's unmatched right rows")
+        if self.how != JoinType::Outer {
+            return Ok(None);
+        }
+        let Some(template) = self.template.get() else {
+            return Err(RusticFramesError::OperationNotSupported(
+                "an outer join's unmatched rows before any part was probed".to_string(),
+            ));
+        };
+        let rows: Vec<u32> = (0..self.right.shape().0 as u32)
+            .filter(|&r| {
+                self.matched[r as usize / 64].load(Ordering::Relaxed) & (1u64 << (r % 64)) == 0
+            })
+            .collect();
+        let n = rows.len();
+        let lefts = UInt32Array::new(
+            ScalarBuffer::from(vec![0u32; n]),
+            Some(NullBuffer::new_null(n)),
+        );
+        let rights = UInt32Array::new(ScalarBuffer::from(rows), None);
+        self.columns(template, &lefts, &rights).map(Some)
     }
 
     /// Whether the eager join of the rows probed so far with the right side
@@ -72,20 +267,61 @@ impl<'a> JoinBuild<'a> {
     /// a join on several keys must have fewer than `u32::MAX` rows on both
     /// sides together.
     pub(crate) fn fits(&self) -> bool {
-        todo!("M4: whether the probed rows fit the eager join")
+        let probed = self.probed.load(Ordering::Relaxed);
+        let limit = u32::MAX as usize;
+        probed <= limit && (self.keys.len() == 1 || probed + self.right.shape().0 < limit)
     }
 
     /// Whether the composite keys of the right rows were numbered again on
     /// the way, as they would not fit a `u64` (for the tests).
     #[cfg(test)]
     fn renumbers(&self) -> bool {
-        todo!("M4: whether composite keys were numbered again")
+        self.folds.iter().any(|f| f.renumber.is_some())
     }
 
     /// Counts `rows` rows as probed so far (for the tests).
     #[cfg(test)]
-    fn set_probed(&self, _rows: usize) {
-        todo!("M4: count probed rows")
+    fn set_probed(&self, rows: usize) {
+        self.probed.store(rows, Ordering::Relaxed);
+    }
+
+    // The joined frame of `left`'s rows `lefts` (null: none) and the right
+    // rows `rights` (null: none).
+    fn columns(
+        &self,
+        left: &DataFrame,
+        lefts: &UInt32Array,
+        rights: &UInt32Array,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let left_on: Vec<&str> = self.left_on.iter().map(String::as_str).collect();
+        let right_on: Vec<&str> = self.right_on.iter().map(String::as_str).collect();
+        join_columns(
+            left, self.right, &left_on, &right_on, self.how, lefts, rights,
+        )
+    }
+
+    // The composite key of each row of `left`, `NO_KEY` for a row whose
+    // keys cannot match.
+    fn left_keys(&self, left: &DataFrame) -> Result<Vec<u64>, RusticFramesError> {
+        let mut folded: Option<Vec<u64>> = None;
+        for (j, (name, numbering)) in self.left_on.iter().zip(&self.keys).enumerate() {
+            let col = left.column(name)?;
+            let right = self.right.column(&self.right_on[j])?;
+            let domain = key_domain(col.dtype());
+            if domain == KeyDomain::Unsupported || domain != key_domain(right.dtype()) {
+                return Err(RusticFramesError::TypeMismatch(format!(
+                    "incompatible join keys: left {:?} vs right {:?} (cast one side to a common type first)",
+                    col.dtype(),
+                    right.dtype()
+                )));
+            }
+            let ids = numbering.ids_of(col, self.options)?;
+            folded = Some(match folded {
+                None => widen(&ids),
+                Some(keys) => self.folds[j - 1].apply(keys, &ids),
+            });
+        }
+        Ok(folded.expect("at least one key"))
     }
 }
 
@@ -93,8 +329,388 @@ impl<'a> JoinBuild<'a> {
 /// check that a join was streamed (it only grows, so concurrent tests can
 /// only add to it).
 #[cfg(test)]
+static PARTS_PROBED: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
 pub(crate) fn parts_probed() -> usize {
-    todo!("M4: count the parts probed")
+    PARTS_PROBED.load(Ordering::Relaxed)
+}
+
+// Ids as composite keys of one column.
+fn widen(ids: &[u32]) -> Vec<u64> {
+    ids.iter()
+        .map(|&id| if id == NONE { NO_KEY } else { u64::from(id) })
+        .collect()
+}
+
+impl<'a> KeyIds<'a> {
+    // The numbering of the right key column `col` (of `rows` rows) and the
+    // id of each of its rows.
+    fn number(
+        col: &'a Series,
+        options: JoinOptions,
+        rows: usize,
+    ) -> Result<(KeyIds<'a>, Vec<u32>), RusticFramesError> {
+        let ranged = crate::dtype::with_primitive_type!(
+            col.dtype(),
+            int | temporal,
+            |T| int_ids(col.primitive::<T>()?, options, rows),
+            None
+        );
+        if let Some(found) = ranged {
+            return Ok(found);
+        }
+        Ok(match join_keys(col, options)? {
+            KeyColumn::Str(arr) => {
+                let mut map: HashMap<&'a str, u32> = HashMap::with_capacity(rows);
+                let mut null = NONE;
+                let mut n = 0u32;
+                let mut ids = Vec::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    let id = match arr.is_valid(i) {
+                        true => *map.entry(arr.value(i)).or_insert(n),
+                        false if options.nulls_equal && null == NONE => n,
+                        false if options.nulls_equal => null,
+                        false => NONE,
+                    };
+                    if id == n {
+                        n += 1;
+                        if !arr.is_valid(i) {
+                            null = id;
+                        }
+                    }
+                    ids.push(id);
+                }
+                let numbering = KeyIds {
+                    numbering: Numbering::Str(map),
+                    null,
+                    n: u64::from(n),
+                };
+                (numbering, ids)
+            }
+            KeyColumn::Num(keys) => {
+                let mut map: HashMap<NumKey, u32> = HashMap::with_capacity(rows);
+                let ids = keys
+                    .iter()
+                    .map(|key| match key {
+                        Some(key) => {
+                            let next = map.len() as u32;
+                            *map.entry(*key).or_insert(next)
+                        }
+                        None => NONE,
+                    })
+                    .collect();
+                let n = map.len() as u64;
+                let numbering = KeyIds {
+                    numbering: Numbering::Num(map),
+                    null: NONE,
+                    n,
+                };
+                (numbering, ids)
+            }
+        })
+    }
+
+    // The id of each row of the left key column `col` (`NONE` for a key
+    // the right column does not have).
+    fn ids_of(&self, col: &Series, options: JoinOptions) -> Result<Vec<u32>, RusticFramesError> {
+        match &self.numbering {
+            Numbering::Ints { lo, top, ids } => {
+                let (lo, top, ids) = (*lo, *top, ids.as_ref());
+                let typed = crate::dtype::with_primitive_type!(
+                    col.dtype(),
+                    int | temporal,
+                    |T| Some(int_probe(col.primitive::<T>()?, lo, top, ids, self.null)),
+                    None
+                );
+                if let Some(ids) = typed {
+                    return Ok(ids);
+                }
+                let id = |key: &Option<NumKey>| match *key {
+                    None => NONE,
+                    Some(NA_KEY) => self.null,
+                    Some(key) => key_int(key).map_or(NONE, |v| offset_id(v, lo, top, ids)),
+                };
+                match join_keys(col, options)? {
+                    KeyColumn::Num(keys) => Ok(keys.iter().map(id).collect()),
+                    KeyColumn::Str(_) => Err(crate::expected_array("matching key columns")),
+                }
+            }
+            Numbering::Num(map) => match join_keys(col, options)? {
+                KeyColumn::Num(keys) => Ok(keys
+                    .iter()
+                    .map(|key| key.and_then(|k| map.get(&k).copied()).unwrap_or(NONE))
+                    .collect()),
+                KeyColumn::Str(_) => Err(crate::expected_array("matching key columns")),
+            },
+            Numbering::Str(map) => match join_keys(col, options)? {
+                KeyColumn::Str(arr) => Ok((0..arr.len())
+                    .map(|i| match arr.is_valid(i) {
+                        true => map.get(arr.value(i)).copied().unwrap_or(NONE),
+                        false => self.null,
+                    })
+                    .collect()),
+                KeyColumn::Num(_) => Err(crate::expected_array("matching key columns")),
+            },
+        }
+    }
+}
+
+// The numbering of an integer or temporal right key column of `rows` rows,
+// by offset from its smallest value, and each row's id. `None` when it has
+// no valid value.
+fn int_ids<'a, T>(
+    arr: &PrimitiveArray<T>,
+    options: JoinOptions,
+    rows: usize,
+) -> Option<(KeyIds<'a>, Vec<u32>)>
+where
+    T: ArrowPrimitiveType,
+    T::Native: Kernels + Into<i128>,
+{
+    let (lo, hi) = value_range(arr)?;
+    // Integer and temporal values differ by less than 2^64.
+    let top = (hi - lo) as u64;
+    let offset = |v: T::Native| (Into::<i128>::into(v) - lo) as u64;
+    let nulls = arr.nulls().filter(|n| n.null_count() > 0);
+    let valid = |row: usize| nulls.is_none_or(|n| n.is_valid(row));
+    if top < (ROOM * rows).max(MIN_TABLE) as u64 && top < u64::from(NONE) - 1 {
+        let null = if options.nulls_equal {
+            top as u32 + 1
+        } else {
+            NONE
+        };
+        let ids = (arr.values().iter().enumerate())
+            .map(|(row, &v)| if valid(row) { offset(v) as u32 } else { null })
+            .collect();
+        let numbering = KeyIds {
+            numbering: Numbering::Ints { lo, top, ids: None },
+            null,
+            n: top + 2,
+        };
+        return Some((numbering, ids));
+    }
+    let null = if options.nulls_equal {
+        rows as u32
+    } else {
+        NONE
+    };
+    let mut map: HashMap<u64, u32> = HashMap::with_capacity(rows);
+    let ids = (arr.values().iter().enumerate())
+        .map(|(row, &v)| match valid(row) {
+            true => {
+                let next = map.len() as u32;
+                *map.entry(offset(v)).or_insert(next)
+            }
+            false => null,
+        })
+        .collect();
+    let numbering = KeyIds {
+        numbering: Numbering::Ints {
+            lo,
+            top,
+            ids: Some(map),
+        },
+        null,
+        n: rows as u64 + 1,
+    };
+    Some((numbering, ids))
+}
+
+// The ids of an integer or temporal left key column against a right one
+// numbered by offset from `lo` (up to `top`, through `ids` if any), `null`
+// for a null.
+fn int_probe<T>(
+    arr: &PrimitiveArray<T>,
+    lo: i128,
+    top: u64,
+    ids: Option<&HashMap<u64, u32>>,
+    null: u32,
+) -> Vec<u32>
+where
+    T: ArrowPrimitiveType,
+    T::Native: Into<i128>,
+{
+    let id = |v: T::Native| offset_id(Into::<i128>::into(v), lo, top, ids);
+    match arr.nulls().filter(|n| n.null_count() > 0) {
+        None => arr.values().iter().map(|&v| id(v)).collect(),
+        Some(nulls) => arr
+            .values()
+            .iter()
+            .zip(nulls.iter())
+            .map(|(&v, valid)| if valid { id(v) } else { null })
+            .collect(),
+    }
+}
+
+// The id of the integer `v` in a numbering by offset from `lo`, up to
+// `top`.
+#[inline]
+fn offset_id(v: i128, lo: i128, top: u64, ids: Option<&HashMap<u64, u32>>) -> u32 {
+    let off = v - lo;
+    if !(0..=i128::from(top)).contains(&off) {
+        return NONE;
+    }
+    match ids {
+        None => off as u32,
+        Some(ids) => ids.get(&(off as u64)).copied().unwrap_or(NONE),
+    }
+}
+
+impl Fold {
+    // The fold of a key column's ids (`n` of them) into the right rows'
+    // composite keys so far (`width` of them), and the new keys.
+    fn build(keys: Vec<u64>, width: u64, ids: &[u32], n: u64) -> (Fold, Vec<u64>) {
+        let fits = width.checked_mul(n).is_some_and(|w| w < NO_KEY);
+        let (renumber, keys) = if fits {
+            (None, keys)
+        } else {
+            let mut map: HashMap<u64, u32> = HashMap::with_capacity(keys.len());
+            let keys = keys
+                .iter()
+                .map(|&key| match key {
+                    NO_KEY => NO_KEY,
+                    key => {
+                        let next = map.len() as u32;
+                        u64::from(*map.entry(key).or_insert(next))
+                    }
+                })
+                .collect();
+            (Some(map), keys)
+        };
+        // Renumbered keys are fewer than `u32::MAX`, and so are the ids.
+        let before = renumber.as_ref().map_or(width, |m| m.len() as u64);
+        let fold = Fold {
+            renumber,
+            n,
+            width: before * n,
+        };
+        let keys = fold.mix(keys, ids);
+        (fold, keys)
+    }
+
+    // The left rows' composite keys after this fold.
+    fn apply(&self, keys: Vec<u64>, ids: &[u32]) -> Vec<u64> {
+        let keys = match &self.renumber {
+            None => keys,
+            Some(map) => keys
+                .iter()
+                .map(|key| map.get(key).map_or(NO_KEY, |&k| u64::from(k)))
+                .collect(),
+        };
+        self.mix(keys, ids)
+    }
+
+    fn mix(&self, mut keys: Vec<u64>, ids: &[u32]) -> Vec<u64> {
+        for (key, &id) in keys.iter_mut().zip(ids) {
+            *key = match (*key, id) {
+                (NO_KEY, _) | (_, NONE) => NO_KEY,
+                (key, id) => key * self.n + u64::from(id),
+            };
+        }
+        keys
+    }
+}
+
+impl Slots {
+    // The right rows of each of the `width` composite keys `keys` (one per
+    // right row).
+    fn build(keys: &[u64], width: u64) -> Slots {
+        // A range numbering's null key comes after its `span` values.
+        let room = (ROOM * keys.len()).max(MIN_TABLE) as u64 + 1;
+        let direct = width <= room && width < u64::from(NONE);
+        let (slot_of, slots, n) = if direct {
+            let slots: Vec<u32> = keys
+                .iter()
+                .map(|&k| if k == NO_KEY { NONE } else { k as u32 })
+                .collect();
+            (None, slots, width as usize)
+        } else {
+            let mut map: HashMap<u64, u32> = HashMap::with_capacity(keys.len());
+            let slots: Vec<u32> = keys
+                .iter()
+                .map(|&key| match key {
+                    NO_KEY => NONE,
+                    key => {
+                        let next = map.len() as u32;
+                        *map.entry(key).or_insert(next)
+                    }
+                })
+                .collect();
+            let n = map.len();
+            (Some(map), slots, n)
+        };
+        let rows = SlotRows::one(&slots, n).unwrap_or_else(|| SlotRows::many(&slots, n));
+        Slots { slot_of, rows }
+    }
+
+    // The right rows of composite key `key`, in row order.
+    fn rows_of(&self, key: u64) -> &[u32] {
+        if key == NO_KEY {
+            return &[];
+        }
+        let slot = match &self.slot_of {
+            None => key as usize,
+            Some(map) => match map.get(&key) {
+                Some(&s) => s as usize,
+                None => return &[],
+            },
+        };
+        match &self.rows {
+            SlotRows::One(rows) => match rows.get(slot) {
+                Some(row) if *row != NONE => std::slice::from_ref(row),
+                _ => &[],
+            },
+            SlotRows::Many { offsets, rows } => match offsets.get(slot + 1) {
+                Some(&end) => &rows[offsets[slot] as usize..end as usize],
+                None => &[],
+            },
+        }
+    }
+}
+
+impl SlotRows {
+    // The row of each of the `n` slots of the rows' `slots`, when no two
+    // rows share one.
+    fn one(slots: &[u32], n: usize) -> Option<SlotRows> {
+        let mut rows = vec![NONE; n];
+        for (row, &s) in slots.iter().enumerate() {
+            if s != NONE {
+                let at = &mut rows[s as usize];
+                if *at != NONE {
+                    return None;
+                }
+                *at = row as u32;
+            }
+        }
+        Some(SlotRows::One(rows))
+    }
+
+    // The rows of each of the `n` slots of the rows' `slots`, by a stable
+    // counting sort.
+    fn many(slots: &[u32], n: usize) -> SlotRows {
+        let mut offsets = vec![0u32; n + 1];
+        for &s in slots {
+            if s != NONE {
+                offsets[s as usize + 1] += 1;
+            }
+        }
+        for s in 1..=n {
+            offsets[s] += offsets[s - 1];
+        }
+        let mut rows = vec![0u32; offsets[n] as usize];
+        for (row, &s) in slots.iter().enumerate() {
+            if s != NONE {
+                let at = &mut offsets[s as usize];
+                rows[*at as usize] = row as u32;
+                *at += 1;
+            }
+        }
+        // Each slot's cursor ended where the next slot starts.
+        offsets.copy_within(0..n, 1);
+        offsets[0] = 0;
+        SlotRows::Many { offsets, rows }
+    }
 }
 
 #[cfg(test)]
@@ -351,7 +967,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_single_keys_of_every_kind_join_in_parts_like_eager() {
         let kinds = [
             "i32", "i64", "u8", "wide", "u64", "u64max", "i64max", "f64", "str", "date", "bool",
@@ -363,7 +978,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_keys_of_other_dtypes_join_in_parts_like_eager() {
         // Integer widths, floats against integers both ways (a fraction or
         // NaN matches no integer), integers against far apart ones.
@@ -384,7 +998,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_several_keys_join_in_parts_like_eager() {
         check_kinds(&[("i32", "i64"), ("str", "str")]);
         check_kinds(&[("f64", "f64"), ("date", "date"), ("bool", "bool")]);
@@ -392,7 +1005,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_keys_whose_ids_overflow_join_in_parts_like_eager() {
         // Four integer keys spanning 300,000 values each: their composite
         // ids pass 2^64, so they are numbered again on the way.
@@ -430,7 +1042,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_duplicate_keys_join_in_parts_like_eager() {
         // Many right rows per key, then none at all.
         let left = DataFrame::new(vec![
@@ -451,7 +1062,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_outer_join_parts_fail_where_eager_fails() {
         // A UInt64 key above i64::MAX against Int64 keys: the outer join's
         // key column is Int64, which cannot hold it, matched or not.
@@ -472,7 +1082,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: streaming join not implemented yet"]
     fn test_the_parts_of_a_long_join_fit() {
         let right = DataFrame::new(vec![Series::from("k", vec![1i32, 2])]).unwrap();
         let left = DataFrame::new(vec![Series::from("k", vec![2i32; 100])]).unwrap();

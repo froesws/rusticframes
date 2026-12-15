@@ -180,6 +180,15 @@ fn int_key(v: i128) -> NumKey {
     ((v + (1i128 << 63) + 1) as u128) << FRAC_BITS
 }
 
+/// The integer whose key is `key`, if it is one: `int_key`'s inverse,
+/// `None` for the keys of other floats, NaN and [`NA_KEY`].
+#[inline]
+pub(crate) fn key_int(key: NumKey) -> Option<i128> {
+    let middle = (1u128 << FRAC_BITS)..UPPER_BASE;
+    (middle.contains(&key) && key.trailing_zeros() >= FRAC_BITS)
+        .then(|| (key >> FRAC_BITS) as i128 - (1i128 << 63) - 1)
+}
+
 #[inline]
 fn f64_key(v: f64) -> NumKey {
     const LO: f64 = -9_223_372_036_854_775_808.0; // -2^63

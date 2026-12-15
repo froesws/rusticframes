@@ -5,14 +5,16 @@
 //! [`collect`] and [`schema`] walk the plan with it, `schema` over zero-row
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code. With streaming on, `collect` runs
-//! each chain of filters, `select`s and `with_columns`, and each group-by
-//! with the chain under it, as a pipeline over morsels of its input (see
-//! [`stream`](super::stream)), which still calls `apply`, once per morsel
-//! and step, and aggregates each morsel with the eager group-by's code.
+//! each chain of filters, `select`s, `with_columns` and joins (over their
+//! left input), and each group-by with the chain under it, as a pipeline
+//! over morsels of its input (see [`stream`](super::stream)), which still
+//! calls `apply`, once per morsel and step, aggregates each morsel with
+//! the eager group-by's code, and joins each with a table built once on
+//! the join's right input.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
-use super::stream::{self, End, Morsels};
+use super::stream::{self, End, Morsels, Source};
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -53,12 +55,29 @@ pub(super) fn collect_in(
 ) -> Result<DataFrame, RusticFramesError> {
     debug_assert!(morsels.rows > 0 && morsels.chunk_rows > 0, "empty morsels");
     run(plan, Mode::Schema)?;
-    let mode = if options.streaming {
-        Mode::Stream(morsels)
-    } else {
-        Mode::Data
-    };
-    run(&optimize(plan, options), mode)
+    let plan = optimize(plan, options);
+    if !options.streaming {
+        return run(&plan, Mode::Data);
+    }
+    match run(&plan, Mode::Stream(morsels)) {
+        // A streamed join runs its right input before the steps under it on
+        // the left, so an error may not be the one the eager chain meets
+        // first: run the plan again without streaming for that one.
+        Err(_) if has_join(&plan) => run(&plan, Mode::Data),
+        outcome => outcome,
+    }
+}
+
+// Whether `plan` has a join, walked without recursion.
+fn has_join(plan: &LogicalPlan) -> bool {
+    let mut todo = vec![plan];
+    while let Some(node) = todo.pop() {
+        if matches!(node, LogicalPlan::Join { .. }) {
+            return true;
+        }
+        todo.extend(node.inputs().into_iter().map(|i| &**i));
+    }
+    false
 }
 
 /// The names and dtypes of `plan`'s result, every field nullable.
@@ -83,11 +102,11 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
         Visit(&'a LogicalPlan),
         // The node's inputs are the last results; replace them by its own.
         Apply(&'a LogicalPlan),
-        // The pipeline steps `ops` (in the order they apply) and its end
-        // over the last result, which they replace.
-        Stream(Vec<&'a LogicalPlan>, End<'a>),
-        // The pipeline steps `ops` and its end over a Parquet scan.
-        Scan(&'a LogicalPlan, Vec<&'a LogicalPlan>, End<'a>),
+        // The pipeline steps and joins `ops` (in the order they apply) and
+        // its end over a Parquet scan, or over the last result but the
+        // results of the joins' right inputs, after it: they all replace
+        // them.
+        Pipeline(Option<&'a LogicalPlan>, Vec<&'a LogicalPlan>, End<'a>),
     }
     let mut todo = vec![Step::Visit(plan)];
     let mut results: Vec<DataFrame> = Vec::new();
@@ -100,10 +119,18 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                     _ => (End::Collect, node),
                 };
                 let (ops, source) = pipeline(top);
-                if let LogicalPlan::ParquetScan { .. } = source {
-                    todo.push(Step::Scan(source, ops, end));
-                } else {
-                    todo.push(Step::Stream(ops, end));
+                let scan = matches!(source, LogicalPlan::ParquetScan { .. }).then_some(source);
+                let rights: Vec<&LogicalPlan> = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        LogicalPlan::Join { right, .. } => Some(&**right),
+                        _ => None,
+                    })
+                    .collect();
+                todo.push(Step::Pipeline(scan, ops, end));
+                // The source first, then the right inputs in order.
+                todo.extend(rights.into_iter().rev().map(Step::Visit));
+                if scan.is_none() {
                     todo.push(Step::Visit(source));
                 }
             }
@@ -116,30 +143,42 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                 let inputs = results.split_off(results.len() - node.inputs().len());
                 results.push(apply(node, inputs)?);
             }
-            Step::Stream(ops, end) => {
-                let input = results.pop().expect("the pipeline's source ran");
-                results.push(stream::over_frame(input, &ops, end, morsels(mode))?);
-            }
-            Step::Scan(scan, ops, end) => {
-                results.push(stream::over_scan(scan, &ops, end, morsels(mode))?)
+            Step::Pipeline(scan, ops, end) => {
+                let joins = ops
+                    .iter()
+                    .filter(|op| matches!(op, LogicalPlan::Join { .. }))
+                    .count();
+                let rights = results.split_off(results.len() - joins);
+                let source = match scan {
+                    Some(scan) => Source::Scan(scan),
+                    None => Source::Frame(results.pop().expect("the pipeline's source ran")),
+                };
+                results.push(stream::over(source, &ops, rights, end, morsels(mode))?);
             }
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
 }
 
-// Whether a pipeline ends at `node`: a pipeline step (the last of a chain
-// collected in order) or a group-by.
+// Whether a pipeline ends at `node`: a pipeline step or a join (the last
+// of a chain collected in order) or a group-by.
 fn ends_pipeline(node: &LogicalPlan) -> bool {
-    stream::streams(node) || matches!(node, LogicalPlan::Aggregate { .. })
+    in_pipeline(node) || matches!(node, LogicalPlan::Aggregate { .. })
 }
 
-// The pipeline steps that end at `top`, in the order they apply (none if
-// `top` is not a step), and the node below the first one, their source.
+// Whether `node` is a step of a pipeline over its first input: a pipeline
+// step, or a join, which streams its left input.
+fn in_pipeline(node: &LogicalPlan) -> bool {
+    stream::streams(node) || matches!(node, LogicalPlan::Join { .. })
+}
+
+// The pipeline steps and joins that end at `top`, in the order they apply
+// (none if `top` is neither), and the node below the first one, their
+// source.
 fn pipeline(top: &LogicalPlan) -> (Vec<&LogicalPlan>, &LogicalPlan) {
     let mut ops = Vec::new();
     let mut node = top;
-    while stream::streams(node) {
+    while in_pipeline(node) {
         ops.push(node);
         node = node.inputs()[0];
     }

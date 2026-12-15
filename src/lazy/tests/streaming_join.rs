@@ -34,7 +34,6 @@ fn keep_all() -> crate::Expr {
 }
 
 #[test]
-#[ignore = "M4: streaming join not implemented yet"]
 fn test_joins_stream_like_eager() {
     // Forty rows on the left, eight on the right: every join builds on its
     // right input, as the eager join does.
@@ -112,7 +111,6 @@ fn test_joins_that_build_on_the_left_run_eagerly() {
 }
 
 #[test]
-#[ignore = "M4: streaming join not implemented yet"]
 fn test_chains_through_joins_stream_like_eager() {
     // Steps before, between and after joins, outer joins whose unmatched
     // right rows go through the steps after them, and a group-by over the
@@ -243,7 +241,6 @@ fn test_streamed_join_errors_are_the_eager_chains() {
 }
 
 #[test]
-#[ignore = "M4: streaming join not implemented yet"]
 fn test_joins_over_parquet_scans_stream_like_eager() {
     let written = forty_rows();
     for (group_rows, offset_index) in [(7, true), (13, false)] {
@@ -293,7 +290,6 @@ fn test_joins_over_parquet_scans_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streaming join not implemented yet"]
 fn test_default_morsels_stream_large_joins() {
     // 150,000 rows joined with 1,000 on keys that repeat on both sides,
     // in memory and read in row groups of 40,000.

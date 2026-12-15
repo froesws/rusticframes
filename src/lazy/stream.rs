@@ -1,14 +1,18 @@
-//! The streaming executor: a chain of filters, `select`s and
-//! `with_columns` over one source, and a group-by after it, run as a
-//! pipeline over morsels.
+//! The streaming executor: a chain of filters, `select`s, `with_columns`
+//! and joins over one source, and a group-by after it, run as a pipeline
+//! over morsels.
 //!
 //! A pipeline's source is a Parquet scan, decoded a chunk of row groups at
 //! a time, or a frame in memory (a `DataFrame` source or the result of a
-//! step that needs its whole input, such as a join). The source is cut
+//! step that needs its whole input, such as a sort). The source is cut
 //! into morsels of [`MORSEL_ROWS`] rows, counted from the first row (of the
 //! frame, or of each Parquet chunk); each morsel goes through the whole
 //! chain on one task, by the same eager calls (`execute::apply`). Every
-//! step of the chain computes each row from that row alone.
+//! step of the chain computes each row from that row alone, but a join,
+//! which joins each morsel with its right input's rows (see [`over`]):
+//! its build ([`JoinBuild`]) is made once, and gives each morsel's rows in
+//! the eager join's order; an outer join's unmatched right rows come
+//! after every morsel's, as in the eager join.
 //!
 //! A pipeline ends in one of two ways ([`End`]). Its morsels' rows are
 //! stacked in morsel order by a [`Collector`]: the result is the eager
@@ -43,10 +47,13 @@
 //! again eagerly over the whole input, which gives the eager error, the
 //! only one ever reported. The same goes for a Parquet chunk that cannot be
 //! decoded, and for a group-by whose partials cannot be merged (a morsel's
-//! or a group's integer sum that does not fit its type).
+//! or a group's integer sum that does not fit its type). A join's right
+//! input runs before the pipeline, so before the steps under the join's
+//! left input: a plan with a join that fails is run again without
+//! streaming (`execute::collect_in`).
 //!
 //! A chain that ends in a group-by always streams. Other chains stream
-//! only with a filter: without one every row goes through, and the eager
+//! only with a filter or a join: without one every row goes through, and the eager
 //! steps share the columns they do not change (a `select` of columns, the
 //! columns `with_columns` keeps) where collecting morsels would copy them.
 //!
@@ -61,11 +68,14 @@ use super::optimize::analysis::column_refs;
 use super::plan::LogicalPlan;
 use super::sink::Collector;
 use crate::dataframe::groupby::{merge, partial};
+use crate::dataframe::join::build::JoinBuild;
+use crate::dataframe::join::{JoinType, SWAP_RATIO};
 use crate::io::parquet::{ScanChunks, read_scan, scan_chunks};
 use crate::{DataFrame, Expr, RusticFramesError, Series};
 use arrow::array::{Array, AsArray, BooleanArray};
 use arrow::compute::{SlicesIterator, prep_null_mask_filter};
 use arrow::datatypes::DataType;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -116,6 +126,21 @@ pub(super) fn streams(node: &LogicalPlan) -> bool {
     )
 }
 
+/// A step of a pipeline as it runs.
+#[derive(Clone, Copy)]
+pub(super) enum Op<'a> {
+    /// A filter, `select` or `with_columns`, by its eager call.
+    Step(&'a LogicalPlan),
+    /// A join (`node`) of the morsels with `right`, its right input's
+    /// result, once `build` holds that built (`None` inside: it could not
+    /// be built).
+    Probe {
+        node: &'a LogicalPlan,
+        right: &'a DataFrame,
+        build: &'a OnceLock<Option<JoinBuild<'a>>>,
+    },
+}
+
 /// What a pipeline ends in.
 #[derive(Clone, Copy)]
 pub(super) enum End<'a> {
@@ -126,27 +151,97 @@ pub(super) enum End<'a> {
 }
 
 impl End<'_> {
-    // Whether a pipeline of `ops` ending here streams. Without a filter
-    // a chain keeps every row, and collecting its morsels would copy the
-    // columns that the eager steps share; a group-by never keeps its rows.
-    fn streams(self, ops: &[&LogicalPlan]) -> bool {
+    // Whether a pipeline of `ops` ending here streams. Without a filter or
+    // a join a chain keeps every row, and collecting its morsels would copy
+    // the columns that the eager steps share; a group-by never keeps its
+    // rows.
+    fn streams(self, ops: &[Op]) -> bool {
         match self {
             End::Collect => ops
                 .iter()
-                .any(|op| matches!(op, LogicalPlan::Filter { .. })),
+                .any(|op| matches!(op, Op::Step(LogicalPlan::Filter { .. }) | Op::Probe { .. })),
             End::Aggregate(_) => true,
+        }
+    }
+}
+
+/// Where a pipeline's morsels come from.
+pub(super) enum Source<'a> {
+    /// A frame: a `DataFrame` source, or the result of a step that needs
+    /// its whole input.
+    Frame(DataFrame),
+    /// A Parquet scan.
+    Scan(&'a LogicalPlan),
+}
+
+/// What a pipeline's morsels gave.
+enum Outcome {
+    /// The pipeline's result or error.
+    Done(Result<DataFrame, RusticFramesError>),
+    /// The rows that reached the join of op `at`, which the eager join
+    /// builds on (see [`over`]): the pipeline stops there.
+    Held { at: usize, left: DataFrame },
+}
+
+/// `ops` (filters, `select`s, `with_columns` and joins, in the order they
+/// apply; `rights` holds the results of the joins' right inputs, in the
+/// same order) over `source`, then `end`: the eager chain's result or
+/// error.
+///
+/// A join streams once it is known to build on its right side, as the
+/// eager join does unless its right side has more than [`SWAP_RATIO`]
+/// times as many rows as its left one: the morsels' rows that reach the
+/// join are held back until they are that many (the join is then built,
+/// and they go on), or until the source ends: the held rows are then the
+/// join's left input, which it joins eagerly, and the rest of the chain
+/// streams over its result.
+pub(super) fn over(
+    source: Source,
+    ops: &[&LogicalPlan],
+    rights: Vec<DataFrame>,
+    end: End,
+    morsels: Morsels,
+) -> Result<DataFrame, RusticFramesError> {
+    let mut rights = rights.into_iter();
+    let rights: Vec<Option<DataFrame>> = ops
+        .iter()
+        .map(|op| match op {
+            LogicalPlan::Join { .. } => rights.next(),
+            _ => None,
+        })
+        .collect();
+    let mut source = source;
+    let mut start = 0;
+    loop {
+        let builds: Vec<OnceLock<Option<JoinBuild>>> =
+            ops[start..].iter().map(|_| OnceLock::new()).collect();
+        let steps: Vec<Op> = ops[start..]
+            .iter()
+            .zip(&rights[start..])
+            .zip(&builds)
+            .map(|((&node, right), build)| match right {
+                Some(right) => Op::Probe { node, right, build },
+                None => Op::Step(node),
+            })
+            .collect();
+        let held = match source {
+            Source::Frame(df) => over_frame(df, &steps, end, morsels),
+            Source::Scan(scan) => over_scan(scan, &steps, end, morsels),
+        };
+        match held {
+            Outcome::Done(result) => return result,
+            Outcome::Held { at, left } => {
+                let right = rights[start + at].clone().expect("a join has a right side");
+                source = Source::Frame(apply(ops[start + at], vec![left, right])?);
+                start += at + 1;
+            }
         }
     }
 }
 
 /// `ops` (pipeline steps, in the order they apply) over `input`, then
 /// `end`: the eager chain's result or error.
-pub(super) fn over_frame(
-    input: DataFrame,
-    ops: &[&LogicalPlan],
-    end: End,
-    morsels: Morsels,
-) -> Result<DataFrame, RusticFramesError> {
+fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outcome {
     let ranges = morsel_ranges(input.shape().0, morsels.rows);
     if ranges.len() > 1 && end.streams(ops) {
         let window = (morsels.chunk_rows / morsels.rows).max(1);
@@ -157,21 +252,16 @@ pub(super) fn over_frame(
                 ranges.iter().map(|r| slice(&input, r.clone())).collect(),
             ))
         };
-        if let Some(df) = drive(windows.len(), load, input.shape().0, ops, end) {
-            return Ok(df);
+        if let Some(outcome) = drive(windows.len(), load, input.shape().0, ops, end) {
+            return outcome;
         }
     }
-    eagerly(input, ops, end)
+    Outcome::Done(eagerly(input, ops, end))
 }
 
 /// `ops` (pipeline steps, in the order they apply) over the Parquet scan
 /// `scan`, then `end`: the eager chain's result or error over `read_scan`.
-pub(super) fn over_scan(
-    scan: &LogicalPlan,
-    ops: &[&LogicalPlan],
-    end: End,
-    morsels: Morsels,
-) -> Result<DataFrame, RusticFramesError> {
+fn over_scan(scan: &LogicalPlan, ops: &[Op], end: End, morsels: Morsels) -> Outcome {
     let LogicalPlan::ParquetScan {
         path,
         schema,
@@ -181,13 +271,17 @@ pub(super) fn over_scan(
         unreachable!("over_scan reads a Parquet scan")
     };
     let projection = projection.as_deref();
-    let eager = || eagerly(read_scan(path, schema, projection)?, ops, end);
+    let eager =
+        || Outcome::Done(read_scan(path, schema, projection).and_then(|df| eagerly(df, ops, end)));
     if !end.streams(ops) {
         return eager();
     }
     // The checks `read_scan` makes first (the file opens, its schema has
     // not changed), with its errors.
-    let chunks = scan_chunks(path, schema, projection, morsels.chunk_rows)?;
+    let chunks = match scan_chunks(path, schema, projection, morsels.chunk_rows) {
+        Ok(chunks) => chunks,
+        Err(e) => return Outcome::Done(Err(e)),
+    };
     if chunks.rows() <= morsels.rows || chunks.schema().fields().is_empty() {
         return eager();
     }
@@ -196,10 +290,7 @@ pub(super) fn over_scan(
         Some(filter) => filter.read(&chunks, i, morsels.rows),
         None => Some(Window::new(chunks.read(i, morsels.rows)?)),
     };
-    match drive(chunks.len(), load, chunks.rows(), ops, end) {
-        Some(df) => Ok(df),
-        None => eager(),
-    }
+    drive(chunks.len(), load, chunks.rows(), ops, end).unwrap_or_else(eager)
 }
 
 /// The morsels of a window of a pipeline's source, the pipeline's first
@@ -270,8 +361,8 @@ impl<'a> ReadFilter<'a> {
     // apply: their first step, a filter of some of the scan's columns, not
     // of all of them, whose other columns take at least as many bytes in
     // the file.
-    fn new(chunks: &ScanChunks, ops: &[&'a LogicalPlan], gap: usize) -> Option<ReadFilter<'a>> {
-        let LogicalPlan::Filter { predicate, .. } = ops.first()? else {
+    fn new(chunks: &ScanChunks, ops: &[Op<'a>], gap: usize) -> Option<ReadFilter<'a>> {
+        let Op::Step(LogicalPlan::Filter { predicate, .. }) = ops.first()? else {
             return None;
         };
         let schema = chunks.schema();
@@ -445,21 +536,91 @@ fn each<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> Option<R> + Sync) -> O
 
 // The eager chain: each step over the whole result of the one before,
 // then `end`.
-fn eagerly(
-    input: DataFrame,
-    ops: &[&LogicalPlan],
-    end: End,
-) -> Result<DataFrame, RusticFramesError> {
-    let rows = steps(input, ops)?;
+fn eagerly(input: DataFrame, ops: &[Op], end: End) -> Result<DataFrame, RusticFramesError> {
+    let rows = ops.iter().try_fold(input, |df, op| match *op {
+        Op::Step(node) => apply(node, vec![df]),
+        Op::Probe { node, right, .. } => apply(node, vec![df, right.clone()]),
+    })?;
     match end {
         End::Collect => Ok(rows),
         End::Aggregate(node) => apply(node, vec![rows]),
     }
 }
 
-// Each of `ops` over the whole result of the one before.
-fn steps(input: DataFrame, ops: &[&LogicalPlan]) -> Result<DataFrame, RusticFramesError> {
-    ops.iter().try_fold(input, |df, op| apply(op, vec![df]))
+// Each of `ops` over the result of the one before, a morsel at a time (a
+// join must be built).
+fn steps(input: DataFrame, ops: &[Op]) -> Result<DataFrame, RusticFramesError> {
+    ops.iter().try_fold(input, |df, op| match op {
+        Op::Step(node) => apply(node, vec![df]),
+        Op::Probe { build, .. } => match build.get() {
+            Some(Some(build)) => build.probe(&df),
+            _ => unreachable!("a morsel reaches a join once it is built"),
+        },
+    })
+}
+
+// The first join of `ops` from op `from` on that is not built, building
+// those that can be at once: an outer join, or a join whose right side has
+// fewer than `SWAP_RATIO` rows, builds on its right side whatever its left
+// side.
+fn unbuilt(ops: &[Op], from: usize) -> Option<usize> {
+    (from..ops.len()).find(|&i| !builds(ops, i, 0))
+}
+
+// Whether the join of op `at` builds on its right side, given that `rows`
+// rows reach it (or more), and is then built; `true` for any other op.
+fn builds(ops: &[Op], at: usize, rows: usize) -> bool {
+    let Op::Probe { node, right, build } = ops[at] else {
+        return true;
+    };
+    let LogicalPlan::Join {
+        left_on,
+        right_on,
+        how,
+        options,
+        ..
+    } = node
+    else {
+        unreachable!("a probe is a join")
+    };
+    if let Some(built) = build.get() {
+        return built.is_some();
+    }
+    if *how != JoinType::Outer && right.shape().0 / SWAP_RATIO > rows {
+        return false;
+    }
+    build
+        .get_or_init(|| JoinBuild::new(right, &strs(left_on), &strs(right_on), *how, *options).ok())
+        .is_some()
+}
+
+// Once every morsel went through `ops[..upto]`: the rows of each outer
+// join among them that no morsel matched, through the ops after it up to
+// `upto`, with their number, in the joins' order (as the eager chain puts
+// them after the joined rows). `None` if an op fails, or if the eager
+// chain would fail on the number of rows a join was given.
+fn tails(ops: &[Op], upto: usize) -> Option<Vec<(DataFrame, usize)>> {
+    let mut parts = Vec::new();
+    for (i, op) in ops[..upto].iter().enumerate() {
+        let Op::Probe { build, .. } = op else {
+            continue;
+        };
+        let build = build.get()?.as_ref()?;
+        let Some(rows) = build.unmatched().ok()? else {
+            continue;
+        };
+        let n = rows.shape().0;
+        if n > 0 {
+            parts.push((steps(rows, &ops[i + 1..upto]).ok()?, n));
+        }
+    }
+    let fit = ops[..upto].iter().all(|op| match op {
+        Op::Probe { build, .. } => build
+            .get()
+            .is_some_and(|b| b.as_ref().is_some_and(JoinBuild::fits)),
+        Op::Step(_) => true,
+    });
+    fit.then_some(parts)
 }
 
 // The `windows` windows of morsels `load` gives (`None`: it cannot), of
@@ -470,20 +631,23 @@ fn drive<'a>(
     windows: usize,
     load: impl Fn(usize) -> Option<Window<'a>> + Sync,
     rows: usize,
-    ops: &[&LogicalPlan],
+    ops: &[Op],
     end: End,
-) -> Option<DataFrame> {
-    match end {
+) -> Option<Outcome> {
+    let pumped = match end {
         End::Collect => {
             let mut sink: Option<Collector> = None;
-            pump(
+            let pumped = pump(
                 windows,
                 load,
                 ops,
                 |df, _| Some(df),
                 |frames| collect(&mut sink, frames, rows),
             )?;
-            sink?.finish()
+            match pumped {
+                Pumped::Done => return Some(Outcome::Done(Ok(sink?.finish()?))),
+                held => held,
+            }
         }
         End::Aggregate(node) => {
             let LogicalPlan::Aggregate {
@@ -500,53 +664,135 @@ fn drive<'a>(
                 partial(&df, &keys, *options, aggs, TABLE_ROOM * rows).ok()
             };
             let mut parts = Vec::new();
-            pump(windows, load, ops, partial, |done| {
+            let pumped = pump(windows, load, ops, partial, |done| {
                 parts.extend(done);
                 true
             })?;
-            merge(&parts, &keys, *options, aggs).ok()
+            match pumped {
+                Pumped::Done => {
+                    return Some(Outcome::Done(
+                        Ok(merge(&parts, &keys, *options, aggs).ok()?),
+                    ));
+                }
+                held => held,
+            }
         }
+    };
+    let Pumped::Held { at, frames } = pumped else {
+        unreachable!("handled above")
+    };
+    let rows = frames.iter().map(|df| df.shape().0).sum();
+    let mut left: Option<Collector> = None;
+    if !collect(&mut left, frames, rows) {
+        return None;
     }
+    Some(Outcome::Held {
+        at,
+        left: left?.finish()?,
+    })
+}
+
+// How `pump` ended.
+enum Pumped {
+    // Every morsel went through every op.
+    Done,
+    // The morsels' rows that reached the join of op `at`, in order: it
+    // builds on its left side.
+    Held { at: usize, frames: Vec<DataFrame> },
+}
+
+// What the morsels of a window gave: their parts, or their rows that
+// reached a join not yet built.
+enum Ran<P> {
+    Parts(Vec<P>),
+    Held(Vec<Morsel>),
 }
 
 // Runs the morsels of each window `load` gives through `ops`, then `part`,
-// and gives `append` their parts in morsel order: while the morsels of a
-// window run, the next window is loaded and the parts of the last one
-// are appended. `None` as soon as a window cannot be loaded, a morsel or
-// its part fails, or `append` returns `false`.
+// and gives `append` their parts in morsel order, then the parts of the
+// outer joins' unmatched rows: while the morsels of a window run, the next
+// window is loaded and the parts of the last one are appended. A join that
+// does not build on its right side yet holds back the rows that reach it,
+// until they are enough to (they then go on, before the next window), or
+// until the source ends (`Pumped::Held`). `None` as soon as a window
+// cannot be loaded, a morsel or its part fails, or `append` returns
+// `false`.
 fn pump<'a, P: Send>(
     windows: usize,
     load: impl Fn(usize) -> Option<Window<'a>> + Sync,
-    ops: &[&LogicalPlan],
+    ops: &[Op],
     part: impl Fn(DataFrame, usize) -> Option<P> + Sync,
     mut append: impl FnMut(Vec<P>) -> bool + Send,
-) -> Option<()> {
+) -> Option<Pumped> {
     let failed = AtomicBool::new(false);
     let mut done: Vec<P> = Vec::new();
-    let mut next = load(0);
-    for w in 0..windows {
+    // The windows to run next, in order, and how many `load` gave.
+    let mut ready: VecDeque<Window> = VecDeque::from([load(0)?]);
+    let mut loaded = 1;
+    // The first join not built, and the rows held before it.
+    let mut held_at = unbuilt(ops, 0);
+    let mut held: Vec<Morsel> = Vec::new();
+    let hold = |df: DataFrame, rows: usize| Some(Morsel { df, rows });
+    while let Some(window) = ready.pop_front() {
         let Window {
             morsels,
             first,
             done: ran_ops,
-        } = next.take()?;
+        } = window;
         let last = std::mem::take(&mut done);
+        let more = ready.is_empty() && loaded < windows;
         let ((ran, appended), ahead) = join(
             || {
                 join(
-                    || run_morsels(morsels, first, &ops[ran_ops..], &part, &failed),
+                    || match held_at {
+                        None => run_morsels(morsels, first, &ops[ran_ops..], &part, &failed)
+                            .map(Ran::Parts),
+                        Some(at) => run_morsels(morsels, first, &ops[ran_ops..at], &hold, &failed)
+                            .map(Ran::Held),
+                    },
                     || append(last),
                 )
             },
-            || if w + 1 < windows { load(w + 1) } else { None },
+            || if more { load(loaded) } else { None },
         );
         if !appended {
             return None;
         }
-        done = ran?;
-        next = ahead;
+        if more {
+            ready.push_back(ahead?);
+            loaded += 1;
+        }
+        match ran? {
+            Ran::Parts(parts) => done = parts,
+            Ran::Held(morsels) => {
+                held.extend(morsels);
+                let at = held_at.expect("rows are held before a join");
+                let rows = held.iter().map(|m| m.df.shape().0).sum();
+                if builds(ops, at, rows) {
+                    ready.push_front(Window {
+                        morsels: std::mem::take(&mut held),
+                        first: None,
+                        done: at,
+                    });
+                    held_at = unbuilt(ops, at + 1);
+                }
+            }
+        }
     }
-    append(done).then_some(())
+    match held_at {
+        None => {
+            let tails = tails(ops, ops.len())?;
+            for (df, rows) in tails {
+                done.push(part(df, rows)?);
+            }
+            append(done).then_some(Pumped::Done)
+        }
+        Some(at) => {
+            let mut frames: Vec<DataFrame> = held.into_iter().map(|m| m.df).collect();
+            frames.extend(tails(ops, at)?.into_iter().map(|(df, _)| df));
+            (append(done)).then_some(Pumped::Held { at, frames })
+        }
+    }
 }
 
 // Appends `frames` to `sink`, which the first frame starts, for `rows`
@@ -573,7 +819,7 @@ fn morsel_ranges(len: usize, rows: usize) -> Vec<Range<usize>> {
 fn run_morsels<P: Send>(
     inputs: Vec<Morsel>,
     first: Option<FirstStep>,
-    ops: &[&LogicalPlan],
+    ops: &[Op],
     part: &(impl Fn(DataFrame, usize) -> Option<P> + Sync),
     failed: &AtomicBool,
 ) -> Option<Vec<P>> {

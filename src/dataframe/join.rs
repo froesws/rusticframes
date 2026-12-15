@@ -465,7 +465,7 @@ fn build_index_lists(
 
 // A join builds its map on the left side when the right side has more than
 // `SWAP_RATIO` times as many rows.
-const SWAP_RATIO: usize = 2;
+pub(crate) const SWAP_RATIO: usize = 2;
 
 // `build_index_lists` for a map built on the left side and the right keys
 // probed against it (inner and left joins only). Probing yields the pairs
@@ -746,29 +746,51 @@ fn join_impl(
         }
     };
 
-    let left_names = left.column_names();
     let (out_left_indices, out_right_indices) = if swap {
         swapped_index_lists(&probe_keys, left_len, &map, join_type)?
     } else {
         build_index_lists(&probe_keys, right_len, &map, join_type)?
     };
 
-    let mut new_columns: Vec<Series> =
-        Vec::with_capacity(left.columns().len() + right.columns().len());
-
     // Left indices >= left_len are sentinels for right-only rows (outer join):
     // they become null slots in the index array, producing nulls in left columns.
     let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_len)?;
     let right_idx_array = opt_indices_to_u32(&out_right_indices)?;
+    join_columns(
+        left,
+        right,
+        left_on,
+        right_on,
+        join_type,
+        &left_idx_array,
+        &right_idx_array,
+    )
+}
 
-    new_columns.extend(left.take(&left_idx_array)?.columns);
+// Steps 4 to 6 of `join_impl`: the joined frame whose i-th row joins left
+// row `left_idx[i]` (none when null: a right-only row of an outer join)
+// with right row `right_idx[i]` (none when null). The keys must have been
+// checked as `join_impl` checks them.
+fn join_columns(
+    left: &DataFrame,
+    right: &DataFrame,
+    left_on: &[&str],
+    right_on: &[&str],
+    join_type: JoinType,
+    left_idx_array: &arrow::array::UInt32Array,
+    right_idx_array: &arrow::array::UInt32Array,
+) -> Result<DataFrame, RusticFramesError> {
+    let left_names = left.column_names();
+    let mut new_columns: Vec<Series> =
+        Vec::with_capacity(left.columns().len() + right.columns().len());
+
+    new_columns.extend(left.take(left_idx_array)?.columns);
 
     if join_type == JoinType::Outer {
-        let left_present: arrow::array::BooleanArray = out_left_indices
-            .iter()
-            .map(|&i| Some(i < left_len))
+        let left_present: arrow::array::BooleanArray = (0..left_idx_array.len())
+            .map(|i| Some(left_idx_array.is_valid(i)))
             .collect();
-        for (&left_name, &(_, right_key)) in left_on.iter().zip(&key_pairs) {
+        for (&left_name, &right_name) in left_on.iter().zip(right_on) {
             let key_pos = left
                 .columns()
                 .iter()
@@ -778,8 +800,8 @@ fn join_impl(
                 &mut new_columns,
                 key_pos,
                 left_name,
-                right_key,
-                &right_idx_array,
+                right.column(right_name)?,
+                right_idx_array,
                 &left_present,
             )?;
         }
@@ -789,7 +811,7 @@ fn join_impl(
         right,
         right_on,
         &left_names,
-        &right_idx_array,
+        right_idx_array,
         &mut new_columns,
     )?;
 

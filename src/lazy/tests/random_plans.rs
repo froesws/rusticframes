@@ -1089,7 +1089,6 @@ fn test_random_plans_stream_like_whole_steps() {
 }
 
 #[test]
-#[ignore = "M4: streaming join not implemented yet"]
 fn test_random_plans_stream_their_joins() {
     // The plans of `test_random_plans_stream_like_whole_steps`: many of
     // their joins stream (probe their build with parts of their left
