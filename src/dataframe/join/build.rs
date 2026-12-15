@@ -40,7 +40,8 @@ const NO_KEY: u64 = u64::MAX;
 
 /// Integer and temporal keys are numbered by their offset from the
 /// smallest one, without hashing, when they span at most this many times
-/// as many values as the right side has rows (or [`MIN_TABLE`]); composite
+/// as many values as the right side has rows (or the build's room, see
+/// [`JoinBuild::with_room`]); composite
 /// keys index the rows' table directly when they are as few.
 const ROOM: usize = 4;
 
@@ -48,6 +49,14 @@ const ROOM: usize = 4;
 /// (4 MiB of `u32`): TPC-H joins on keys numbered up to 200,000 per scale
 /// factor, and a table is much faster to probe than a hash map.
 const MIN_TABLE: usize = 1 << 20;
+
+/// The room of the build of a join whose other side has `rows` rows in
+/// all (see [`JoinBuild::with_room`]): [`ROOM`] times as many values, up to
+/// [`MIN_TABLE`], so a short join does not fill a table far longer than
+/// both its sides.
+pub(crate) fn room(rows: usize) -> usize {
+    ROOM.saturating_mul(rows).min(MIN_TABLE)
+}
 
 /// A join's right side, its keys numbered and its rows grouped by key (see
 /// the [module documentation](self)).
@@ -124,6 +133,7 @@ enum SlotRows {
 
 /// Row pairs of a join: left row `lefts[i]` with right row `rights[i]`,
 /// none where `valid` (when there) is unset.
+#[derive(Default)]
 pub(crate) struct RowPairs {
     pub(crate) lefts: Vec<u32>,
     pub(crate) rights: Vec<u32>,
@@ -133,10 +143,60 @@ pub(crate) struct RowPairs {
 impl RowPairs {
     /// The left and right row indices, null where a row has none.
     pub(crate) fn into_arrays(self) -> (UInt32Array, UInt32Array) {
-        let nulls = self.valid.map(NullBuffer::new);
-        let lefts = UInt32Array::new(ScalarBuffer::from(self.lefts), None);
-        let rights = UInt32Array::new(ScalarBuffer::from(self.rights), nulls);
+        self.with_unmatched(Vec::new())
+    }
+
+    /// [`RowPairs::into_arrays`] followed by the right rows `unmatched`,
+    /// each with no left row (an outer join's unmatched rows).
+    pub(crate) fn with_unmatched(mut self, unmatched: Vec<u32>) -> (UInt32Array, UInt32Array) {
+        let (n, extra) = (self.lefts.len(), unmatched.len());
+        let valid = |matched: Option<&BooleanBuffer>, unmatched: bool| {
+            let mut v = BooleanBufferBuilder::new(n + extra);
+            match matched {
+                Some(b) => v.append_buffer(b),
+                None => v.append_n(n, true),
+            }
+            v.append_n(extra, unmatched);
+            NullBuffer::new(v.finish())
+        };
+        let left_nulls = (extra > 0).then(|| valid(None, false));
+        let right_nulls = match self.valid {
+            Some(b) if extra > 0 => Some(valid(Some(&b), true)),
+            b => b.map(NullBuffer::new),
+        };
+        self.lefts.resize(n + extra, 0);
+        self.rights.extend(unmatched);
+        let lefts = UInt32Array::new(ScalarBuffer::from(self.lefts), left_nulls);
+        let rights = UInt32Array::new(ScalarBuffer::from(self.rights), right_nulls);
         (lefts, rights)
+    }
+
+    /// The pairs of consecutive parts of a left side, each with the row
+    /// its part starts at, stacked in order.
+    pub(crate) fn stack(parts: Vec<(usize, RowPairs)>) -> RowPairs {
+        if let [(0, _)] = parts[..] {
+            return parts.into_iter().next().expect("one part").1;
+        }
+        let total = parts.iter().map(|(_, p)| p.lefts.len()).sum();
+        let (mut lefts, mut rights) = (Vec::with_capacity(total), Vec::with_capacity(total));
+        let mut valid = (parts.iter().any(|(_, p)| p.valid.is_some()))
+            .then(|| BooleanBufferBuilder::new(total));
+        for (start, part) in parts {
+            let start = start as u32;
+            lefts.extend(part.lefts.iter().map(|&l| l + start));
+            rights.extend_from_slice(&part.rights);
+            if let Some(valid) = &mut valid {
+                match &part.valid {
+                    Some(b) => valid.append_buffer(b),
+                    None => valid.append_n(part.lefts.len(), true),
+                }
+            }
+        }
+        RowPairs {
+            lefts,
+            rights,
+            valid: valid.map(|mut v| v.finish()),
+        }
     }
 }
 
@@ -153,6 +213,20 @@ impl<'a> JoinBuild<'a> {
         how: JoinType,
         options: JoinOptions,
     ) -> Result<JoinBuild<'a>, RusticFramesError> {
+        Self::with_room(right, left_on, right_on, how, options, MIN_TABLE)
+    }
+
+    /// [`JoinBuild::new`] whose keys index a direct table when they span
+    /// up to `room` values however short the right side ([`MIN_TABLE`] for
+    /// `new`, whose left side is not known yet; see [`room`]).
+    pub(crate) fn with_room(
+        right: &'a DataFrame,
+        left_on: &[&str],
+        right_on: &[&str],
+        how: JoinType,
+        options: JoinOptions,
+        room: usize,
+    ) -> Result<JoinBuild<'a>, RusticFramesError> {
         if left_on.is_empty() || left_on.len() != right_on.len() {
             return Err(RusticFramesError::OperationNotSupported(format!(
                 "join needs the same non-zero number of keys on both sides, got {} and {}",
@@ -168,7 +242,7 @@ impl<'a> JoinBuild<'a> {
         let mut folded: Option<(Vec<u64>, u64)> = None;
         let mut folds = Vec::new();
         for name in right_on {
-            let (numbering, ids) = KeyIds::number(right.column(name)?, options, rows)?;
+            let (numbering, ids) = KeyIds::number(right.column(name)?, options, rows, room)?;
             folded = Some(match folded {
                 None => (widen(&ids), numbering.n),
                 Some((keys, n)) => {
@@ -181,7 +255,7 @@ impl<'a> JoinBuild<'a> {
             keys.push(numbering);
         }
         let (row_keys, n) = folded.expect("at least one key");
-        let slots = Slots::build(&row_keys, n);
+        let slots = Slots::build(&row_keys, n, room);
         let matched = match how {
             JoinType::Outer => (0..rows.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             _ => Vec::new(),
@@ -277,18 +351,18 @@ impl<'a> JoinBuild<'a> {
                 "an outer join's unmatched rows before any part was probed".to_string(),
             ));
         };
-        let rows: Vec<u32> = (0..self.right.shape().0 as u32)
+        let (lefts, rights) = RowPairs::default().with_unmatched(self.unmatched_rows());
+        self.columns(template, &lefts, &rights).map(Some)
+    }
+
+    /// For an outer join, the right rows that no pair matched so far, in
+    /// right-row order.
+    pub(crate) fn unmatched_rows(&self) -> Vec<u32> {
+        (0..self.right.shape().0 as u32)
             .filter(|&r| {
                 self.matched[r as usize / 64].load(Ordering::Relaxed) & (1u64 << (r % 64)) == 0
             })
-            .collect();
-        let n = rows.len();
-        let lefts = UInt32Array::new(
-            ScalarBuffer::from(vec![0u32; n]),
-            Some(NullBuffer::new_null(n)),
-        );
-        let rights = UInt32Array::new(ScalarBuffer::from(rows), None);
-        self.columns(template, &lefts, &rights).map(Some)
+            .collect()
     }
 
     /// Whether the eager join of the rows probed so far with the right side
@@ -373,17 +447,18 @@ fn widen(ids: &[u32]) -> Vec<u64> {
 }
 
 impl<'a> KeyIds<'a> {
-    // The numbering of the right key column `col` (of `rows` rows) and the
-    // id of each of its rows.
+    // The numbering of the right key column `col` (of `rows` rows, in a
+    // build with room `room`) and the id of each of its rows.
     fn number(
         col: &'a Series,
         options: JoinOptions,
         rows: usize,
+        room: usize,
     ) -> Result<(KeyIds<'a>, Vec<u32>), RusticFramesError> {
         let ranged = crate::dtype::with_primitive_type!(
             col.dtype(),
             int | temporal,
-            |T| int_ids(col.primitive::<T>()?, options, rows),
+            |T| int_ids(col.primitive::<T>()?, options, rows, room),
             None
         );
         if let Some(found) = ranged {
@@ -485,13 +560,14 @@ impl<'a> KeyIds<'a> {
     }
 }
 
-// The numbering of an integer or temporal right key column of `rows` rows,
-// by offset from its smallest value, and each row's id. `None` when it has
-// no valid value.
+// The numbering of an integer or temporal right key column of `rows` rows
+// (in a build with room `room`), by offset from its smallest value, and
+// each row's id. `None` when it has no valid value.
 fn int_ids<'a, T>(
     arr: &PrimitiveArray<T>,
     options: JoinOptions,
     rows: usize,
+    room: usize,
 ) -> Option<(KeyIds<'a>, Vec<u32>)>
 where
     T: ArrowPrimitiveType,
@@ -503,7 +579,7 @@ where
     let offset = |v: T::Native| (Into::<i128>::into(v) - lo) as u64;
     let nulls = arr.nulls().filter(|n| n.null_count() > 0);
     let valid = |row: usize| nulls.is_none_or(|n| n.is_valid(row));
-    if top < (ROOM * rows).max(MIN_TABLE) as u64 && top < u64::from(NONE) - 1 {
+    if top < (ROOM * rows).max(room) as u64 && top < u64::from(NONE) - 1 {
         let null = if options.nulls_equal {
             top as u32 + 1
         } else {
@@ -643,10 +719,10 @@ impl Fold {
 
 impl Slots {
     // The right rows of each of the `width` composite keys `keys` (one per
-    // right row).
-    fn build(keys: &[u64], width: u64) -> Slots {
+    // right row), in a build with room `room`.
+    fn build(keys: &[u64], width: u64, room: usize) -> Slots {
         // A range numbering's null key comes after its `span` values.
-        let room = (ROOM * keys.len()).max(MIN_TABLE) as u64 + 1;
+        let room = (ROOM * keys.len()).max(room) as u64 + 1;
         let direct = width <= room && width < u64::from(NONE);
         let (slot_of, slots, n) = if direct {
             let slots: Vec<u32> = keys

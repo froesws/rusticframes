@@ -49,13 +49,14 @@
 pub(crate) mod build;
 
 use crate::utils::{
-    KeyColumn, KeyDomain, NA_KEY, NumKey, indices_to_u32_with_sentinel, key_domain, nan_key,
-    opt_indices_to_u32, take_rows,
+    KeyColumn, KeyDomain, NA_KEY, NumKey, indices_to_u32, key_domain, nan_key, opt_indices_to_u32,
+    take_rows,
 };
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
+use build::{JoinBuild, RowPairs};
 
 /// Options for [`DataFrame::join_inner_with`], [`DataFrame::join_left_with`]
 /// and [`DataFrame::join_outer_with`].
@@ -408,9 +409,7 @@ impl ProbeKeys<'_> {
 }
 
 // Scans the left keys against the right JoinMap and produces the
-// aligned index lists, in left-row order. For Outer joins, unseen right
-// rows are appended with a sentinel left index (the left length, producing
-// nulls in left columns).
+// aligned index lists, in left-row order (no outer joins).
 //
 // With the `rayon` feature enabled and a left side of at least
 // `PAR_MIN_LEN` rows, blocks of `kernels::BLOCK` left rows are probed in
@@ -418,16 +417,16 @@ impl ProbeKeys<'_> {
 // order, so the result does not depend on the number of threads.
 fn build_index_lists(
     left_keys: &ProbeKeys,
-    right_len: usize,
     right_map: &JoinMap,
     join_type: JoinType,
 ) -> Result<JoinIndexLists, RusticFramesError> {
+    debug_assert!(join_type != JoinType::Outer);
     let left_len = left_keys.len();
     #[cfg(feature = "rayon")]
     let parallel = left_len >= crate::utils::PAR_MIN_LEN;
     #[cfg(not(feature = "rayon"))]
     let parallel = false;
-    let (mut out_left_indices, mut out_right_indices): JoinIndexLists = if parallel {
+    let (out_left_indices, out_right_indices): JoinIndexLists = if parallel {
         // Block lists grow from empty and the result is sized from them:
         // reserving a block's or the left side's length up front maps
         // memory a selective join never uses.
@@ -451,15 +450,6 @@ fn build_index_lists(
         (out_l, out_r)
     };
 
-    if join_type == JoinType::Outer {
-        append_unseen_right_rows(
-            right_len,
-            left_len,
-            &mut out_left_indices,
-            &mut out_right_indices,
-        );
-    }
-
     Ok((out_left_indices, out_right_indices))
 }
 
@@ -480,7 +470,7 @@ fn swapped_index_lists(
     join_type: JoinType,
 ) -> Result<JoinIndexLists, RusticFramesError> {
     debug_assert!(join_type != JoinType::Outer);
-    let (rights, lefts) = build_index_lists(right_keys, left_len, left_map, JoinType::Inner)?;
+    let (rights, lefts) = build_index_lists(right_keys, left_map, JoinType::Inner)?;
     let left_of = |l: &Option<usize>| l.expect("inner pairs are matched");
     let mut counts = vec![0usize; left_len];
     for l in &lefts {
@@ -511,28 +501,6 @@ fn swapped_index_lists(
         }
     }
     Ok((out_left, out_right))
-}
-
-// For outer joins: appends the right rows that no left row matched, using
-// the left-length sentinel so left columns become null for them.
-fn append_unseen_right_rows(
-    right_len: usize,
-    left_len: usize,
-    out_left_indices: &mut Vec<usize>,
-    out_right_indices: &mut Vec<Option<usize>>,
-) {
-    let mut seen_right: Vec<bool> = vec![false; right_len];
-    for &o in out_right_indices.iter() {
-        if let Some(idx) = o {
-            seen_right[idx] = true;
-        }
-    }
-    for (j, is_seen) in seen_right.iter().enumerate() {
-        if !is_seen {
-            out_left_indices.push(left_len);
-            out_right_indices.push(Some(j));
-        }
-    }
 }
 
 // Common output type for an outer-join key column whose two sides have
@@ -653,25 +621,22 @@ fn append_right_columns(
     Ok(())
 }
 
-// Core join engine: pairs matching rows from two DataFrames according to the join type,
-// builds aligned index lists, and constructs new columns from the resulting row indices.
+// Core join engine: pairs matching rows from two DataFrames according to the
+// join type and builds the joined columns from the pairs.
 //
-// Algorithm overview:
-// 1. Build a JoinMap from the right-side key column (numeric or string), or,
-//    for Inner/Left joins whose right side is more than `SWAP_RATIO` times
-//    longer, from the left-side one.
-// 2. Scan the left DataFrame. For each matching right row, emit (left_idx, Some(right_idx)).
-//    For Inner: skip unmatched left rows. For Left/Outer: emit (left_idx, None).
-//    With the map on the left side, scan the right keys instead and sort the
-//    pairs back into this order (`swapped_index_lists`).
-// 3. For Outer: track which right rows were seen. Append unseen right rows with
-//    sentinel left index `left.shape().0` (producing null in left columns).
-// 4. Build left columns using the left-index list (sentinels become null).
-// 5. For Outer: overlay right-key values onto the key column for right-only rows.
-// 6. Append right columns (excluding the key column, renaming collisions with `_right`).
+// 1. Check the keys (`join_impl`'s checks come first, in their order).
+// 2. Build the right side (`JoinBuild`) and probe it with the left side in
+//    blocks: each left row with its matching right rows, in right-row
+//    order, or, for Left/Outer, with none. For Outer, then the right rows
+//    nothing matched, with no left row. For Inner/Left joins whose right
+//    side is more than `SWAP_RATIO` times longer, build a map on the left
+//    side instead, probe it with the right keys and sort the pairs back
+//    into this order (`swapped_index_lists`).
+// 3. Take the columns (`join_columns`): left columns (null without a left
+//    row), outer key overlay, right columns renamed on collision.
 //
-// Complexity: O(L + R) for hash-map build/lookup. O(L * M) worst case if every left
-// row matches M right rows (one-to-many join). Memory: proportional to output row count.
+// Complexity: O(L + R) to build and probe, plus O(output). Memory:
+// proportional to the output row count.
 fn join_impl(
     left: &DataFrame,
     right: &DataFrame,
@@ -713,49 +678,51 @@ fn join_impl(
         key_pairs.push((left_col, right_col));
     }
 
-    // One key pair joins on the columns directly; several are first folded
-    // into one composite id per row. The map is built on the right side, or,
-    // for inner and left joins with a much longer right side, on the left
-    // side (the matching relation is symmetric; `swapped_index_lists`
-    // restores the output order).
     let (left_len, right_len) = (left.shape().0, right.shape().0);
+    if key_pairs.len() > 1 && left_len + right_len >= u32::MAX as usize {
+        return Err(RusticFramesError::OperationNotSupported(format!(
+            "multi-column joins support fewer than {} rows in total, got {}",
+            u32::MAX,
+            left_len + right_len
+        )));
+    }
+    // Row indices are `u32`, and a right-only row of an outer join has no
+    // left row.
+    if left_len > u32::MAX as usize {
+        return Err(RusticFramesError::IndexOutOfBounds(left_len));
+    }
+
+    // The right side is built (`JoinBuild`) and the left side probes it,
+    // or, for inner and left joins with a much longer right side, a map is
+    // built on the left side (the matching relation is symmetric;
+    // `swapped_index_lists` restores the output order). With several key
+    // pairs, the swapped map is built on one composite id per row.
     let swap = join_type != JoinType::Outer && right_len / SWAP_RATIO > left_len;
-    let (probe_keys, map) = match key_pairs[..] {
-        [(left_col, right_col)] => {
-            let (probe_col, build_col) = if swap {
-                (right_col, left_col)
-            } else {
-                (left_col, right_col)
-            };
-            (
-                ProbeKeys::Column(probe_col, options),
-                JoinMap::build(build_col, options)?,
-            )
-        }
-        _ => {
-            let (left_ids, right_ids) = composite_ids(&key_pairs, options)?;
-            let (probe_ids, build_ids) = if swap {
-                (right_ids, left_ids)
-            } else {
-                (left_ids, right_ids)
-            };
-            (
-                ProbeKeys::Keys(KeyColumn::Num(probe_ids)),
-                JoinMap::from_num_keys(&build_ids),
-            )
-        }
-    };
-
-    let (out_left_indices, out_right_indices) = if swap {
-        swapped_index_lists(&probe_keys, left_len, &map, join_type)?
+    let (left_idx_array, right_idx_array) = if swap {
+        let (probe_keys, map) = match key_pairs[..] {
+            [(left_col, right_col)] => (
+                ProbeKeys::Column(right_col, options),
+                JoinMap::build(left_col, options)?,
+            ),
+            _ => {
+                let (left_ids, right_ids) = composite_ids(&key_pairs, options)?;
+                (
+                    ProbeKeys::Keys(KeyColumn::Num(right_ids)),
+                    JoinMap::from_num_keys(&left_ids),
+                )
+            }
+        };
+        let (lefts, rights) = swapped_index_lists(&probe_keys, left_len, &map, join_type)?;
+        (indices_to_u32(&lefts)?, opt_indices_to_u32(&rights)?)
     } else {
-        build_index_lists(&probe_keys, right_len, &map, join_type)?
+        let room = build::room(left_len);
+        let build = JoinBuild::with_room(right, left_on, right_on, join_type, options, room)?;
+        let pairs = probe_blocks(&build, left)?;
+        match join_type {
+            JoinType::Outer => pairs.with_unmatched(build.unmatched_rows()),
+            _ => pairs.into_arrays(),
+        }
     };
-
-    // Left indices >= left_len are sentinels for right-only rows (outer join):
-    // they become null slots in the index array, producing nulls in left columns.
-    let left_idx_array = indices_to_u32_with_sentinel(&out_left_indices, left_len)?;
-    let right_idx_array = opt_indices_to_u32(&out_right_indices)?;
     join_columns(
         left,
         right,
@@ -765,6 +732,31 @@ fn join_impl(
         &left_idx_array,
         &right_idx_array,
     )
+}
+
+// The row pairs of the left side `left` against `build`, probed in blocks
+// of `kernels::BLOCK` rows (`kernels::map_blocks`: in parallel with the
+// `rayon` feature past `PAR_MIN_LEN` rows) and stacked in block order, so
+// they do not depend on the number of threads.
+fn probe_blocks(build: &JoinBuild, left: &DataFrame) -> Result<RowPairs, RusticFramesError> {
+    let len = left.shape().0;
+    let parts = crate::kernels::map_blocks(len, |rows| {
+        if rows.len() == len {
+            return Ok((0, build.pairs(left)?));
+        }
+        let columns = left
+            .columns()
+            .iter()
+            .map(|s| s.with_data(s.data().slice(rows.start, rows.len())))
+            .collect();
+        let part = DataFrame::new(columns)?;
+        Ok((rows.start, build.pairs(&part)?))
+    });
+    Ok(RowPairs::stack(
+        parts
+            .into_iter()
+            .collect::<Result<_, RusticFramesError>>()?,
+    ))
 }
 
 // Steps 4 to 6 of `join_impl`: the joined frame whose i-th row joins left

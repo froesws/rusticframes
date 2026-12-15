@@ -47,25 +47,6 @@ pub(crate) fn opt_indices_to_u32(
     Ok(arrow::array::UInt32Array::from(out))
 }
 
-/// Builds an index array from plain indices where any index `>= sentinel`
-/// becomes a null slot (used by outer joins for right-only rows).
-pub(crate) fn indices_to_u32_with_sentinel(
-    indices: &[usize],
-    sentinel: usize,
-) -> Result<arrow::array::UInt32Array, crate::error::RusticFramesError> {
-    let mut out = Vec::with_capacity(indices.len());
-    for &i in indices {
-        if i < sentinel {
-            out.push(Some(u32::try_from(i).map_err(|_| {
-                crate::error::RusticFramesError::IndexOutOfBounds(i)
-            })?));
-        } else {
-            out.push(None);
-        }
-    }
-    Ok(arrow::array::UInt32Array::from(out))
-}
-
 /// A bit-packed mask of `f(i)` for `i` in `0..len`. With the `rayon`
 /// feature and at least `PAR_MIN_LEN` rows, fixed blocks of 64-bit words are
 /// filled in parallel; every bit depends on its row only, so the result is
