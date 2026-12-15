@@ -44,7 +44,7 @@ pub(crate) struct Partial {
 
 // What a part keeps of one aggregate, per group.
 #[derive(Debug, Clone)]
-enum State {
+pub(super) enum State {
     // `count`, or the exact sum of an integer column: `Int64` or `UInt64`.
     Exact(ArrayRef),
     // The `f64` sum of a float column, `Float32` when `narrow`.
@@ -87,7 +87,7 @@ impl GroupedDataFrame {
     }
 
     // One aggregate's state per group.
-    fn state(&self, agg: &AggExpr) -> Result<State, RusticFramesError> {
+    pub(super) fn state(&self, agg: &AggExpr) -> Result<State, RusticFramesError> {
         let column = || {
             self.dataframe
                 .column(agg.column.as_deref().unwrap_or_default())
@@ -114,10 +114,17 @@ impl GroupedDataFrame {
                         group_sums(&self.groups, col.primitive::<Float64Type>()?, skipna),
                         false,
                     ),
-                    _ if dtype.is_integer() => {
-                        State::Exact(self.agg_sum(col.name(), skipna, "")?.data().clone())
-                    }
-                    _ => return Err(unsupported("sum()", dtype)),
+                    _ => with_primitive_type!(
+                        dtype,
+                        signed,
+                        |T| State::Exact(self.exact_sums::<T, Int64Type>(col, "i64")?),
+                        with_primitive_type!(
+                            dtype,
+                            unsigned,
+                            |T| State::Exact(self.exact_sums::<T, UInt64Type>(col, "u64")?),
+                            return Err(unsupported("sum()", dtype))
+                        )
+                    ),
                 }
             }
             AggKind::Mean => {
@@ -288,8 +295,9 @@ impl State {
 
     // The aggregate's column, named `name`, from the state of one part,
     // whose groups are the column's rows: float sums are rounded to the
-    // column's type and means divided here.
-    fn column(self, name: &str) -> Series {
+    // column's type and means divided here only, so a whole frame and a
+    // merge of parts finish alike.
+    pub(super) fn column(self, name: &str) -> Series {
         match self {
             State::Exact(totals) => Series::new(name, totals),
             State::FloatSum { sums, narrow } => {

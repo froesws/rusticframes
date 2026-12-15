@@ -20,10 +20,10 @@ use arrow::datatypes::DataType;
 /// otherwise evaluates `fallback`. The families are tried in order.
 ///
 /// ```ignore
-/// let mean = with_primitive_type!(
+/// let (sums, counts) = with_primitive_type!(
 ///     dtype,
 ///     number,
-///     |T| group_means(groups, col.primitive::<T>()?, skipna),
+///     |T| group_sum_counts(groups, col.primitive::<T>()?, skipna),
 ///     return Err(unsupported("mean()", dtype))
 /// );
 /// ```

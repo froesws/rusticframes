@@ -42,7 +42,7 @@ mod partial;
 use crate::dtype::{unsupported, with_primitive_type};
 use crate::kernels::agg::Elem;
 use crate::{AggOptions, DataFrame, RusticFramesError, Series};
-use arrow::array::PrimitiveArray;
+use arrow::array::{ArrayRef, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
 pub(crate) use partial::{merge, partial};
 use std::fmt;
@@ -133,22 +133,7 @@ where
     sums.into_iter().map(|s| W::try_from(s).ok()).collect()
 }
 
-// Per-group means of the valid values; NaN for a group without any. With
-// `skipna`, NaN values are skipped like nulls (not counted either), checked
-// as in `group_sums`; otherwise they propagate.
-fn group_means<T>(groups: &Groups, arr: &PrimitiveArray<T>, skipna: bool) -> Vec<f64>
-where
-    T: ArrowPrimitiveType,
-    T::Native: Elem,
-{
-    let (sums, counts) = group_sum_counts(groups, arr, skipna);
-    sums.iter()
-        .zip(&counts)
-        .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
-        .collect()
-}
-
-// The per-group sums and counts `group_means` divides: of the valid values
+// The per-group sums and counts of the valid values that `mean` divides,
 // in f64, in row order, NaN skipped with `skipna` as in `group_sums`.
 fn group_sum_counts<T>(
     groups: &Groups,
@@ -684,17 +669,7 @@ impl GroupedDataFrame {
 
     // The column of one aggregate, named `name`.
     fn aggregate(&self, agg: &AggExpr, name: &str) -> Result<Series, RusticFramesError> {
-        let column = agg.column.as_deref().unwrap_or_default();
-        match agg.kind {
-            AggKind::Count => {
-                let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
-                Ok(Series::from(name, counts))
-            }
-            AggKind::Sum => self.agg_sum(column, agg.options.skipna, name),
-            AggKind::Mean => self.agg_mean(column, agg.options.skipna, name),
-            AggKind::Min => self.agg_extreme(column, false, name),
-            AggKind::Max => self.agg_extreme(column, true, name),
-        }
+        Ok(self.state(agg)?.column(name))
     }
 
     // Typed min/max: picks the winning row of each group by exact native
@@ -722,61 +697,18 @@ impl GroupedDataFrame {
         Ok(agg_col.derived(name, values))
     }
 
-    // Per-group sums that keep the column's family: exact `Int64` for signed
-    // integers and exact `UInt64` for unsigned ones (an error when a group
-    // total does not fit), `Float32` for `Float32` and `Float64` for
-    // `Float64`. Groups without a valid value sum to zero.
-    fn agg_sum(
-        &self,
-        column_name: &str,
-        skipna: bool,
-        name: &str,
-    ) -> Result<Series, RusticFramesError> {
-        let agg_col = self.dataframe.column(column_name)?;
-        let dtype = agg_col.dtype();
-        let out = with_primitive_type!(
-            dtype,
-            signed,
-            |T| self.exact_sums::<T, i64>(agg_col, "i64", name)?,
-            with_primitive_type!(
-                dtype,
-                unsigned,
-                |T| self.exact_sums::<T, u64>(agg_col, "u64", name)?,
-                match dtype {
-                    DataType::Float32 => {
-                        let sums =
-                            group_sums(&self.groups, agg_col.primitive::<Float32Type>()?, skipna);
-                        // Accumulated in f64, rounded to f32 once per group.
-                        let sums: Vec<f32> = sums.into_iter().map(|v| v as f32).collect();
-                        Series::from(name, sums)
-                    }
-                    DataType::Float64 => Series::from(
-                        name,
-                        group_sums(&self.groups, agg_col.primitive::<Float64Type>()?, skipna),
-                    ),
-                    _ => return Err(unsupported("sum()", dtype)),
-                }
-            )
-        );
-        Ok(out)
-    }
-
-    // Exact per-group sums of the integer column `agg_col` of type `T`, in
-    // the result type `W` (named `wide` in the overflow error).
-    fn exact_sums<T, W>(
-        &self,
-        agg_col: &Series,
-        wide: &str,
-        name: &str,
-    ) -> Result<Series, RusticFramesError>
+    // Exact per-group sums of the integer column `agg_col` of type `T`, as
+    // an array of `W` (`Int64` or `UInt64`, named `wide` in the overflow
+    // error).
+    fn exact_sums<T, W>(&self, agg_col: &Series, wide: &str) -> Result<ArrayRef, RusticFramesError>
     where
         T: ArrowPrimitiveType,
-        T::Native: Into<i128> + Into<W> + Copy,
-        W: Copy + Default + std::ops::Add<Output = W> + TryFrom<i128> + 'static,
-        Vec<W>: crate::IntoSeries,
+        T::Native: Into<i128> + Into<W::Native> + Copy,
+        W: ArrowPrimitiveType,
+        W::Native: Default + std::ops::Add<Output = W::Native> + TryFrom<i128>,
     {
-        let sums =
-            group_sums_exact::<T, W>(&self.groups, agg_col.primitive::<T>()?).ok_or_else(|| {
+        let sums = group_sums_exact::<T, W::Native>(&self.groups, agg_col.primitive::<T>()?)
+            .ok_or_else(|| {
                 RusticFramesError::ArithmeticOverflow(format!(
                     "sum of column '{}' ({:?}) does not fit in {} for some group",
                     agg_col.name(),
@@ -784,24 +716,7 @@ impl GroupedDataFrame {
                     wide
                 ))
             })?;
-        Ok(Series::from(name, sums))
-    }
-
-    // Per-group means as a `Float64` column.
-    fn agg_mean(
-        &self,
-        column_name: &str,
-        skipna: bool,
-        name: &str,
-    ) -> Result<Series, RusticFramesError> {
-        let agg_col = self.dataframe.column(column_name)?;
-        let means = with_primitive_type!(
-            agg_col.dtype(),
-            number,
-            |T| group_means(&self.groups, agg_col.primitive::<T>()?, skipna),
-            return Err(unsupported("mean()", agg_col.dtype()))
-        );
-        Ok(Series::from(name, means))
+        Ok(Arc::new(PrimitiveArray::<W>::new(sums.into(), None)))
     }
 
     /// Several aggregates at once: the key columns, then one column per
