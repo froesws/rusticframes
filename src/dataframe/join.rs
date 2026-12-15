@@ -46,6 +46,8 @@
 //! let joined = left.join_inner(&right, "id", "id").unwrap();
 //! assert_eq!(joined.shape(), (2, 3)); // id, name, score
 //! ```
+pub(crate) mod build;
+
 use crate::utils::{
     KeyColumn, KeyDomain, NA_KEY, NumKey, indices_to_u32_with_sentinel, key_domain, nan_key,
     opt_indices_to_u32, take_rows,

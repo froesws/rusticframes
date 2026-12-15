@@ -4,16 +4,16 @@ use super::{assert_same, check, fixture};
 use crate::lazy::LazyFrame;
 use crate::{DataFrame, Expr, JoinOptions, RusticFramesError, Series, col, lit};
 
-type EagerJoin = fn(
+pub(super) type EagerJoin = fn(
     &DataFrame,
     &DataFrame,
     &[&str],
     &[&str],
     JoinOptions,
 ) -> Result<DataFrame, RusticFramesError>;
-type LazyJoin = fn(&LazyFrame, &LazyFrame, &[&str], &[&str], JoinOptions) -> LazyFrame;
+pub(super) type LazyJoin = fn(&LazyFrame, &LazyFrame, &[&str], &[&str], JoinOptions) -> LazyFrame;
 
-const JOINS: [(&str, LazyJoin, EagerJoin); 3] = [
+pub(super) const JOINS: [(&str, LazyJoin, EagerJoin); 3] = [
     (
         "inner",
         LazyFrame::join_inner_with,
@@ -29,7 +29,7 @@ const JOINS: [(&str, LazyJoin, EagerJoin); 3] = [
 
 // The right side's columns: keys shared by name with the left side (so
 // they and `f64` get the `_right` suffix) and keys under other names.
-fn right_exprs() -> Vec<Expr> {
+pub(super) fn right_exprs() -> Vec<Expr> {
     vec![
         col("i32"),
         col("s"),
@@ -42,7 +42,7 @@ fn right_exprs() -> Vec<Expr> {
 
 // Single and multi-column keys: integers, strings, floats with null, NaN
 // and -0.0, dates, booleans, all with duplicates.
-const KEYS: [(&[&str], &[&str]); 7] = [
+pub(super) const KEYS: [(&[&str], &[&str]); 7] = [
     (&["i32"], &["i32"]),
     (&["s"], &["s"]),
     (&["f64"], &["f64"]),
@@ -52,7 +52,7 @@ const KEYS: [(&[&str], &[&str]); 7] = [
     (&["b", "f64", "d"], &["rb", "f64", "rd"]),
 ];
 
-fn every_join_options() -> Vec<JoinOptions> {
+pub(super) fn every_join_options() -> Vec<JoinOptions> {
     let mut out = Vec::new();
     for nulls_equal in [true, false] {
         for nan_is_null in [true, false] {

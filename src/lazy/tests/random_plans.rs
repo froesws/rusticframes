@@ -29,8 +29,10 @@
 
 use super::streaming::{TINY, assert_streams_like_whole_steps};
 use super::{assert_optimized_like_as_built, assert_schema_matches};
+use crate::dataframe::join::build::parts_probed;
 use crate::dtype::{is_float, is_integer, is_number};
 use crate::io::test_util::TempFile;
+use crate::lazy::execute::collect_in;
 use crate::lazy::stream::morsels_run;
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
@@ -1083,5 +1085,35 @@ fn test_random_plans_stream_like_whole_steps() {
     assert!(
         streamed >= PLANS / 3,
         "only {streamed} of {PLANS} plans streamed"
+    );
+}
+
+#[test]
+#[ignore = "M4: streaming join not implemented yet"]
+fn test_random_plans_stream_their_joins() {
+    // The plans of `test_random_plans_stream_like_whole_steps`: many of
+    // their joins stream (probe their build with parts of their left
+    // input), as checked there against whole steps; the others build on
+    // their left input, or are not in a pipeline that streams.
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let (mut joins, mut probed) = (0, 0);
+    for _ in 0..PLANS {
+        let Case {
+            lf, file: _file, ..
+        } = random_case(&mut rng);
+        if !lf.explain().to_string().contains("JOIN") {
+            continue;
+        }
+        joins += 1;
+        let before = parts_probed();
+        for &morsels in &TINY {
+            let _ = collect_in(&lf.plan, OptimizeOptions::none(), morsels);
+        }
+        probed += usize::from(parts_probed() > before);
+    }
+    // 159 of 272 at the time of writing.
+    assert!(
+        2 * probed >= joins,
+        "only {probed} of {joins} plans with a join probed parts"
     );
 }

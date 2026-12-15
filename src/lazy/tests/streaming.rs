@@ -71,7 +71,7 @@ pub(super) fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
 /// as close as `assert_close` wants when `close`), or the same error by
 /// `Debug`.
 #[track_caller]
-fn assert_same_outcome(
+pub(super) fn assert_same_outcome(
     got: &Result<DataFrame, RusticFramesError>,
     want: &Result<DataFrame, RusticFramesError>,
     what: &str,
@@ -126,7 +126,7 @@ fn aggregates(plan: &LogicalPlan) -> bool {
 /// [`assert_streams_like_whole_steps`] in [`TINY`] morsels, with every
 /// rewrite and with none, and with the eager chain's result as well.
 #[track_caller]
-fn compare(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
+pub(super) fn compare(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
     for options in [OptimizeOptions::default(), OptimizeOptions::none()] {
         let whole = assert_streams_like_whole_steps(lf, options, &TINY);
         assert_same_outcome(&whole, &eager, "whole steps against eager", false);
@@ -135,7 +135,7 @@ fn compare(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
 
 /// [`compare`], and that streaming cut some input into several morsels.
 #[track_caller]
-fn check(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
+pub(super) fn check(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
     let before = morsels_run();
     compare(lf, eager);
     assert!(
@@ -341,7 +341,7 @@ fn test_pipelines_over_whole_input_steps_stream_like_eager() {
 // `a` overflows `+ 1` on row 5 only; `big` overflows `* 2` on row 0 only,
 // which is in an earlier morsel; `c` is 1 everywhere but row 0, where it is
 // large.
-fn overflowing() -> DataFrame {
+pub(super) fn overflowing() -> DataFrame {
     let mut a = vec![0i32; 8];
     a[5] = i32::MAX;
     let mut big = vec![1i32; 8];
@@ -554,14 +554,14 @@ fn test_every_dtype_streams_like_eager() {
 // ---- Parquet ----
 
 // The fixture five times over (40 rows).
-fn forty_rows() -> DataFrame {
+pub(super) fn forty_rows() -> DataFrame {
     let df = fixture();
     DataFrame::concat(&[df.clone(), df.clone(), df.clone(), df.clone(), df]).unwrap()
 }
 
 // `df` written to a Parquet file in row groups of `group_rows` rows, with
 // an offset index or without (as pandas writes).
-fn parquet_file(df: &DataFrame, group_rows: usize, offset_index: bool) -> TempFile {
+pub(super) fn parquet_file(df: &DataFrame, group_rows: usize, offset_index: bool) -> TempFile {
     let file = TempFile::new("streaming", "parquet");
     let batch = crate::io::df_to_record_batch(df).unwrap();
     let props = WriterProperties::builder()
