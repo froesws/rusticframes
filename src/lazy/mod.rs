@@ -256,7 +256,7 @@
 //! the join's whole left input, which it joins as without streaming, and
 //! the steps after it stream over the result.
 //!
-//! Streaming changes no error, and no result but the float sums and means
+//! Streaming changes no error (but for the two exceptions below), and no result but the float sums and means
 //! of group-bys. Each streamed step computes a row from that row alone
 //! (and a join's table) and the slices are stacked in their order, so a
 //! chain's rows are the same bit for bit. A streamed group-by gives the
@@ -296,6 +296,16 @@
 //! each chunk and the rows the chain keeps fit (under 2 GiB of text).
 //! When they do not, the chain runs again without streaming and fails
 //! with that same error.
+//!
+//! A second one: a streamed join can succeed where the eager join fails
+//! with Arrow's `OffsetOverflowError`. The eager join takes every `Utf8`
+//! or `Binary` column over its whole output, and Arrow's take fails past
+//! 2 GiB of text; the streamed join takes the rows of each slice
+//! separately. This happens when the join feeds a group-by (nothing
+//! collects its rows) or when a filter after the join keeps under 2 GiB.
+//! With no filter, in a chain that ends in collect, the collect buffer
+//! fails and the chain runs again without streaming, so the error is the
+//! eager one.
 //!
 //! And as a column the query does not need is not read (see
 //! [Optimization](#optimization)), a page of a needed column that holds

@@ -617,6 +617,16 @@ chunk's filter dropped more than half its rows in runs of at least one
 morsel), for a page of a column the filter does not read, and when the page
 header is intact.
 
+Streaming also avoids two Arrow errors the eager chain gives. A `Utf8`
+column of a Parquet file holding more than 2 GiB of text overflows its `i32`
+offsets when read whole, but streamed it is decoded a chunk at a time. And
+the eager join takes every `Utf8` or `Binary` column over its whole output,
+which fails with `OffsetOverflowError` past 2 GiB of text, while a streamed
+join takes the rows of each slice separately: it succeeds when the join
+feeds a group-by or a filter after it keeps under 2 GiB (with no filter, in
+a chain that ends in `collect()`, the collect buffer fails and the chain
+runs again without streaming, so the error is the eager one).
+
 **Plans are checked before they run.** `collect()` first validates the
 whole plan as built (unknown columns, type errors, duplicate names) on
 zero-row copies of its sources, before optimizing it, so a typo in the
