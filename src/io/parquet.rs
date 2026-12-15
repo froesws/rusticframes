@@ -1147,4 +1147,483 @@ mod tests {
         let chunks = scan_chunks(path, &schema, Some(&early), 1).unwrap();
         assert!(chunks.read(1, 10_000).is_some());
     }
+
+    // ---- Whole reads (`read_parquet`, `read_parquet_columns`) around empty
+    // row groups, nested columns and the size from which columns are decoded
+    // in parallel. ----
+
+    // A flat file written row group by row group, `groups[i]` rows in group
+    // `i` (zero for an empty row group), with the columns `a` (required
+    // i64), `b` (optional i64), `s` (optional string) and `d` (required f64)
+    // in that file order, small pages, and the frame it holds.
+    fn file_of_row_groups(stem: &str, groups: &[usize]) -> (TempFile, DataFrame) {
+        use parquet::data_type::{ByteArray, DoubleType, Int64Type};
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+        let n: usize = groups.iter().sum();
+        let a: Vec<i64> = (0..n as i64).map(|g| g * 3 - 5).collect();
+        let b: Vec<Option<i64>> = nullable(n, 5, |g| g as i64 * 7);
+        let s: Vec<Option<String>> = nullable(n, 4, |g| format!("s{}", g % 97));
+        let d: Vec<f64> = (0..n).map(|g| g as f64 / 4.0).collect();
+        let schema = Arc::new(
+            parse_message_type(
+                "message m { required int64 a; optional int64 b; \
+                 optional binary s (STRING); required double d; }",
+            )
+            .unwrap(),
+        );
+        let props = Arc::new(
+            WriterProperties::builder()
+                .set_data_page_row_count_limit(2_000)
+                .set_write_batch_size(500)
+                .build(),
+        );
+        let file = TempFile::new(stem, "parquet");
+        let mut writer =
+            SerializedFileWriter::new(File::create(&file.path).unwrap(), schema, props).unwrap();
+        let mut start = 0;
+        for &rows in groups {
+            let range = start..start + rows;
+            start += rows;
+            let mut group = writer.next_row_group().unwrap();
+            let mut column = group.next_column().unwrap().unwrap();
+            column
+                .typed::<Int64Type>()
+                .write_batch(&a[range.clone()], None, None)
+                .unwrap();
+            column.close().unwrap();
+            let mut column = group.next_column().unwrap().unwrap();
+            let levels: Vec<i16> = b[range.clone()]
+                .iter()
+                .map(|v| v.is_some() as i16)
+                .collect();
+            let values: Vec<i64> = b[range.clone()].iter().flatten().copied().collect();
+            column
+                .typed::<Int64Type>()
+                .write_batch(&values, Some(&levels), None)
+                .unwrap();
+            column.close().unwrap();
+            let mut column = group.next_column().unwrap().unwrap();
+            let levels: Vec<i16> = s[range.clone()]
+                .iter()
+                .map(|v| v.is_some() as i16)
+                .collect();
+            let values: Vec<ByteArray> = s[range.clone()]
+                .iter()
+                .flatten()
+                .map(|v| ByteArray::from(v.as_str()))
+                .collect();
+            column
+                .typed::<parquet::data_type::ByteArrayType>()
+                .write_batch(&values, Some(&levels), None)
+                .unwrap();
+            column.close().unwrap();
+            let mut column = group.next_column().unwrap().unwrap();
+            column
+                .typed::<DoubleType>()
+                .write_batch(&d[range], None, None)
+                .unwrap();
+            column.close().unwrap();
+            group.close().unwrap();
+        }
+        writer.close().unwrap();
+        let frame = DataFrame::new(vec![
+            Series::from("a", a),
+            Series::from("b", b),
+            Series::new("s", Arc::new(StringArray::from(s))),
+            Series::from("d", d),
+        ])
+        .unwrap();
+        (file, frame)
+    }
+
+    // The rows of each row group of the file at `path`.
+    fn row_group_rows(path: &str) -> Vec<i64> {
+        let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        reader
+            .metadata()
+            .row_groups()
+            .iter()
+            .map(|group| group.num_rows())
+            .collect()
+    }
+
+    // The whole file and every projection of it in several orders (the file
+    // order is `a`, `b`, `s`, `d`), against the frame it was written from.
+    #[track_caller]
+    fn assert_whole_reads(path: &str, written: &DataFrame) {
+        assert_bit_identical(&read_parquet(path).unwrap(), written);
+        let all: Vec<&str> = written.column_names();
+        let reversed: Vec<&str> = all.iter().rev().copied().collect();
+        for names in [
+            all,
+            reversed,
+            vec!["s", "a"],
+            vec!["d", "b", "a"],
+            vec!["b", "s", "d"],
+            vec!["s"],
+            vec!["d"],
+        ] {
+            let expected = written.select(names.iter().copied()).unwrap();
+            let got = read_parquet_columns(path, &names).unwrap();
+            assert_eq!(got.column_names(), names);
+            assert_bit_identical(&got, &expected);
+        }
+    }
+
+    #[test]
+    fn parquet_whole_reads_skip_over_empty_row_groups() {
+        // 20,000 rows, past the size from which columns decode in parallel.
+        for (stem, groups) in [
+            ("empty_middle", vec![9_000, 0, 11_000]),
+            ("empty_end", vec![20_000, 0]),
+            ("empty_ends", vec![0, 8_000, 0, 0, 12_000, 0, 0]),
+            ("empty_front", vec![0, 20_000]),
+            ("empty_pairs", vec![5_000, 0, 5_000, 0, 5_000, 0, 5_000, 0]),
+            ("tiny_groups", vec![1, 0, 19_998, 0, 1]),
+        ] {
+            let (file, written) = file_of_row_groups(stem, &groups);
+            let path = file.path.to_str().unwrap();
+            let expected: Vec<i64> = groups.iter().map(|&n| n as i64).collect();
+            assert_eq!(row_group_rows(path), expected, "{stem}");
+            assert_eq!(written.shape(), (20_000, 4));
+            assert_whole_reads(path, &written);
+        }
+    }
+
+    #[test]
+    fn parquet_whole_reads_are_the_same_on_both_sides_of_the_parallel_threshold() {
+        for n in [16_382, 16_383, 16_384, 16_385] {
+            for (stem, groups) in [
+                ("limit_one", vec![n]),
+                ("limit_two", vec![n / 2, n - n / 2]),
+                ("limit_empty_end", vec![n, 0]),
+                ("limit_empty_middle", vec![n - 1, 0, 1]),
+                ("limit_empty_front", vec![0, n]),
+            ] {
+                let (file, written) = file_of_row_groups(stem, &groups);
+                let path = file.path.to_str().unwrap();
+                assert_eq!(written.shape().0, n, "{stem}");
+                assert_whole_reads(path, &written);
+            }
+        }
+    }
+
+    #[test]
+    fn parquet_whole_reads_of_empty_files_and_small_groups() {
+        // Only empty row groups: no rows, but the columns and their types.
+        let (file, written) = file_of_row_groups("only_empty_groups", &[0, 0, 0]);
+        let path = file.path.to_str().unwrap();
+        assert_eq!(row_group_rows(path), [0, 0, 0]);
+        assert_eq!(written.shape(), (0, 4));
+        assert_whole_reads(path, &written);
+        // Few rows in several groups.
+        let (file, written) = file_of_row_groups("small_groups", &[3, 0, 2, 1, 0]);
+        assert_whole_reads(file.path.to_str().unwrap(), &written);
+    }
+
+    #[test]
+    fn parquet_whole_reads_of_one_column_and_of_many() {
+        let n = 20_000;
+        let one = DataFrame::new(vec![Series::from(
+            "only",
+            nullable(n, 6, |i| i as i64 * 11),
+        )])
+        .unwrap();
+        let props = small_pages()
+            .set_max_row_group_row_count(Some(6_000))
+            .build();
+        let file = file_with(&one, "one_column", props);
+        let path = file.path.to_str().unwrap();
+        assert_eq!(row_group_rows(path), [6_000, 6_000, 6_000, 2_000]);
+        assert_bit_identical(&read_parquet(path).unwrap(), &one);
+        assert_bit_identical(&read_parquet_columns(path, &["only"]).unwrap(), &one);
+
+        // The same values among many columns, in the file and projected out.
+        let many = DataFrame::new(vec![
+            Series::from("x1", (0..n as i64).collect::<Vec<_>>()),
+            one.column("only").unwrap().clone(),
+            Series::from("x2", (0..n).map(|i| i as f32 * 0.5).collect::<Vec<_>>()),
+            Series::new(
+                "x3",
+                Arc::new(StringArray::from(nullable(n, 3, |i| format!("v{}", i % 5)))),
+            ),
+        ])
+        .unwrap();
+        let props = small_pages()
+            .set_max_row_group_row_count(Some(6_000))
+            .build();
+        let file = file_with(&many, "many_columns", props);
+        let path = file.path.to_str().unwrap();
+        assert_bit_identical(&read_parquet(path).unwrap(), &many);
+        assert_bit_identical(&read_parquet_columns(path, &["only"]).unwrap(), &one);
+        let names = ["x3", "only", "x1"];
+        let expected = many.select(names).unwrap();
+        assert_bit_identical(&read_parquet_columns(path, &names).unwrap(), &expected);
+    }
+
+    #[test]
+    fn parquet_columns_in_requested_order_other_than_the_file_order() {
+        let (file, written) = file_of_row_groups("requested_order", &[7_000, 0, 7_000, 6_000, 0]);
+        let path = file.path.to_str().unwrap();
+        for names in [
+            vec!["d", "s", "b", "a"],
+            vec!["s", "d"],
+            vec!["b", "a"],
+            vec!["d", "a", "s"],
+        ] {
+            let got = read_parquet_columns(path, &names).unwrap();
+            assert_eq!(got.column_names(), names);
+            assert_eq!(got.shape(), (20_000, names.len()));
+            assert_bit_identical(&got, &written.select(names.iter().copied()).unwrap());
+        }
+        // Names that fail before any data is read.
+        let err = read_parquet_columns(path, &["d", "nope"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::ColumnNotFound(ref n) if n == "nope"));
+        let err = read_parquet_columns(path, &["d", "a", "d"]).unwrap_err();
+        assert!(matches!(err, RusticFramesError::DuplicateColumnName(ref n) if n == "d"));
+    }
+
+    // Root columns of every nested kind next to flat ones, so that a root's
+    // leaves shift the leaf index of every column after it: `st` is a
+    // struct with three leaves (one of them a list), `li` a list of nullable
+    // integers, `dict` a dictionary of strings.
+    fn nested_batch(n: usize) -> arrow::array::RecordBatch {
+        use arrow::array::builder::{Int64Builder, ListBuilder, StringDictionaryBuilder};
+        use arrow::array::{ArrayRef, Int64Array, RecordBatch, StructArray};
+        use arrow::buffer::NullBuffer;
+        use arrow::datatypes::{DataType, Field, Int32Type};
+        let list_of = |n: usize, modulus: usize, item_null: usize| -> ArrayRef {
+            let mut builder = ListBuilder::new(Int64Builder::new());
+            for i in 0..n {
+                if i % 9 == 4 {
+                    builder.append_null();
+                    continue;
+                }
+                for j in 0..i % modulus {
+                    if (i + j) % item_null == 0 {
+                        builder.values().append_null();
+                    } else {
+                        builder.values().append_value((i * 10 + j) as i64);
+                    }
+                }
+                builder.append(true);
+            }
+            Arc::new(builder.finish())
+        };
+        let x = Int32Array::from(nullable(n, 6, |i| i as i32 - 100));
+        let y = StringArray::from(nullable(n, 7, |i| format!("y{}", i % 13)));
+        let z = list_of(n, 3, 4);
+        let fields = vec![
+            Field::new("x", DataType::Int32, true),
+            Field::new("y", DataType::Utf8, true),
+            Field::new("z", z.data_type().clone(), true),
+        ];
+        let valid = NullBuffer::from((0..n).map(|i| i % 11 != 10).collect::<Vec<_>>());
+        let st = StructArray::new(
+            fields.into(),
+            vec![Arc::new(x), Arc::new(y), z],
+            Some(valid),
+        );
+        let mut dict = StringDictionaryBuilder::<Int32Type>::new();
+        for i in 0..n {
+            if i % 8 == 3 {
+                dict.append_null();
+            } else {
+                dict.append_value(format!("word{}", i % 6));
+            }
+        }
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            (
+                "before",
+                Arc::new(Int64Array::from_iter_values(0..n as i64)),
+            ),
+            ("st", Arc::new(st)),
+            ("li", list_of(n, 4, 5)),
+            ("dict", Arc::new(dict.finish())),
+            (
+                "after",
+                Arc::new(StringArray::from(nullable(n, 3, |i| format!("a{i}")))),
+            ),
+        ];
+        RecordBatch::try_from_iter_with_nullable(
+            columns.into_iter().map(|(name, array)| (name, array, true)),
+        )
+        .unwrap()
+    }
+
+    fn write_batch(
+        stem: &str,
+        batch: &arrow::array::RecordBatch,
+        rows_per_group: usize,
+    ) -> TempFile {
+        let file = TempFile::new(stem, "parquet");
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(rows_per_group))
+            .set_data_page_row_count_limit(1_500)
+            .set_write_batch_size(500)
+            .build();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(
+            File::create(&file.path).unwrap(),
+            batch.schema(),
+            Some(props),
+        )
+        .unwrap();
+        writer.write(batch).unwrap();
+        writer.close().unwrap();
+        file
+    }
+
+    // `df`'s column `name` is `expected`, type and values.
+    #[track_caller]
+    fn assert_column(df: &DataFrame, name: &str, expected: &arrow::array::ArrayRef) {
+        let got = df.column(name).unwrap();
+        assert_eq!(got.dtype(), expected.data_type(), "dtype of {name}");
+        assert_eq!(got.len(), expected.len(), "length of {name}");
+        assert_eq!(got.data().to_data(), expected.to_data(), "values of {name}");
+    }
+
+    #[test]
+    fn parquet_whole_reads_of_nested_and_dictionary_columns() {
+        for n in [1_000, 16_383, 16_384, 20_000] {
+            let batch = nested_batch(n);
+            let file = write_batch("nested", &batch, 7_000);
+            let path = file.path.to_str().unwrap();
+            let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+            // The leaves of the roots: before, st (x, y, z.item), li, dict, after.
+            assert_eq!(
+                reader
+                    .metadata()
+                    .file_metadata()
+                    .schema_descr()
+                    .num_columns(),
+                7
+            );
+            assert_eq!(
+                reader
+                    .metadata()
+                    .file_metadata()
+                    .schema_descr()
+                    .root_schema()
+                    .get_fields()
+                    .len(),
+                5
+            );
+
+            let schema = batch.schema();
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            let whole = read_parquet(path).unwrap();
+            assert_eq!(whole.column_names(), names);
+            assert_eq!(whole.shape(), (n, 5));
+            for name in &names {
+                assert_column(&whole, name, batch.column_by_name(name).unwrap());
+            }
+            assert_eq!(
+                whole.column("dict").unwrap().dtype(),
+                &arrow::datatypes::DataType::Dictionary(
+                    Box::new(arrow::datatypes::DataType::Int32),
+                    Box::new(arrow::datatypes::DataType::Utf8)
+                )
+            );
+
+            // One root at a time, and several in an order other than the file's.
+            for name in &names {
+                let one = read_parquet_columns(path, &[name]).unwrap();
+                assert_eq!(one.column_names(), [*name]);
+                assert_column(&one, name, batch.column_by_name(name).unwrap());
+            }
+            for asked in [
+                vec!["after", "st", "before"],
+                vec!["li", "dict"],
+                vec!["dict", "st"],
+                vec!["after", "dict", "li", "st", "before"],
+                vec!["st", "after"],
+            ] {
+                let got = read_parquet_columns(path, &asked).unwrap();
+                assert_eq!(got.column_names(), asked);
+                for name in &asked {
+                    assert_column(&got, name, batch.column_by_name(name).unwrap());
+                }
+            }
+        }
+    }
+
+    // `k` flat columns of `n` i64s, the first `a` of them plain and the rest
+    // gzip, so that a corrupt page header and a corrupt gzip checksum give
+    // different errors.
+    fn corruptible(n: usize, group_rows: usize) -> (TempFile, DataFrame) {
+        let columns: Vec<Series> = (0..5)
+            .map(|c| {
+                let values = (0..n as i64).map(|i| i * (c + 1)).collect::<Vec<_>>();
+                Series::from(format!("c{c}").as_str(), values)
+            })
+            .collect();
+        let written = DataFrame::new(columns).unwrap();
+        let mut props = small_pages().set_max_row_group_row_count(Some(group_rows));
+        for c in [3, 4] {
+            props = props.set_column_compression(
+                format!("c{c}").as_str().into(),
+                Compression::GZIP(Default::default()),
+            );
+        }
+        let file = file_with(&written, "corrupt_whole", props.build());
+        (file, written)
+    }
+
+    #[test]
+    fn parquet_whole_reads_fail_with_the_first_corrupt_column_in_file_order() {
+        const HEADER: &str =
+            "arrow error: Parquet argument error: Parquet error: Unexpected struct field type 15";
+        const CHECKSUM: &str = "arrow error: Parquet argument error: External: corrupt gzip stream does not have a matching checksum";
+        // Both sides of the size from which the columns decode in parallel.
+        for (n, group_rows) in [(16_383, 16_383), (16_384, 16_384), (20_000, 6_000)] {
+            let (file, written) = corruptible(n, group_rows);
+            let path = file.path.to_str().unwrap();
+            let sound = std::fs::read(path).unwrap();
+            let last_group = row_group_rows(path).len() - 1;
+            // A page header of `c1` in the last row group, a page of `c3`
+            // (gzip) and the end of a page of `c4` (gzip) in the first one.
+            let (c1, _) = page_at(path, last_group, 1, 1);
+            let (c3, c3_len) = page_at(path, 0, 3, 1);
+            let (c4, c4_len) = page_at(path, 0, 4, 1);
+            let header = |at: usize| at..at + 8;
+            let checksum = |at: usize, len: usize| at + len - 8..at + len;
+            let corrupt = |ranges: &[std::ops::Range<usize>]| {
+                let mut bytes = sound.clone();
+                for range in ranges {
+                    bytes[range.clone()].fill(0xFF);
+                }
+                std::fs::write(path, bytes).unwrap();
+            };
+            #[track_caller]
+            fn fails(result: Result<DataFrame, RusticFramesError>, message: &str) {
+                let err = result.unwrap_err();
+                assert!(matches!(err, RusticFramesError::Arrow(_)), "{err:?}");
+                assert_eq!(err.to_string(), message);
+            }
+
+            // The last column alone.
+            corrupt(&[checksum(c4, c4_len)]);
+            fails(read_parquet(path), CHECKSUM);
+            fails(read_parquet_columns(path, &["c4"]), CHECKSUM);
+            fails(read_parquet_columns(path, &["c4", "c0"]), CHECKSUM);
+            // The columns before it are fine.
+            let names = ["c3", "c2", "c0"];
+            let got = read_parquet_columns(path, &names).unwrap();
+            assert_bit_identical(&got, &written.select(names).unwrap());
+
+            // Two columns: the first in file order wins, whatever the order
+            // asked, and although its bad page is in a later row group.
+            corrupt(&[checksum(c4, c4_len), checksum(c3, c3_len)]);
+            fails(read_parquet(path), CHECKSUM);
+            corrupt(&[checksum(c4, c4_len), header(c1)]);
+            fails(read_parquet(path), HEADER);
+            fails(read_parquet_columns(path, &["c4", "c1"]), HEADER);
+            fails(read_parquet_columns(path, &["c1", "c4", "c0"]), HEADER);
+            fails(read_parquet_columns(path, &["c4", "c3", "c0"]), CHECKSUM);
+            corrupt(&[header(c1), checksum(c3, c3_len), checksum(c4, c4_len)]);
+            fails(read_parquet(path), HEADER);
+            fails(read_parquet_columns(path, &["c4", "c3"]), CHECKSUM);
+        }
+    }
 }
