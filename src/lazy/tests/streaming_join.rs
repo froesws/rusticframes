@@ -405,3 +405,61 @@ fn test_streamed_joins_in_tiny_morsels_on_every_pool() {
         }
     }
 }
+
+#[test]
+fn test_failing_join_inputs_give_the_eager_chains_error() {
+    // The left input fails (under a sort, or in a corrupt Parquet scan),
+    // and so does the right one: the left one's error, which the eager
+    // chain meets first; or only the right one fails.
+    let df = overflowing();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 2, 3]),
+        Series::from("r", vec![i32::MAX, 1, 2]),
+    ])
+    .unwrap();
+    let up = |c: &str| (col(c) + lit(1)).alias("up");
+    let bad_right = || {
+        right
+            .lazy()
+            .filter(col("k").gt(lit(0)))
+            .with_columns([up("r")])
+    };
+    let lefts = [
+        df.lazy()
+            .sort_by("c", true)
+            .filter(col("c").gt(lit(0)))
+            .with_columns([up("a")]),
+        df.lazy().sort_by("c", true).filter(col("c").gt(lit(0))),
+    ];
+    for left in lefts {
+        for (_, lazy, _) in JOINS {
+            let lf = lazy(&left, &bad_right(), &["c"], &["k"], JoinOptions::default())
+                .filter(col("k").is_null().not());
+            let whole = lf.collect_with(OptimizeOptions::none().streaming(false));
+            assert!(whole.is_err());
+            compare(&lf, whole);
+        }
+    }
+    let file = parquet_file(&forty_rows(), 7, true);
+    let path = file.path.to_str().unwrap();
+    // A page of the first row group cannot be decoded.
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[4..12].fill(0xFF);
+    std::fs::write(path, bytes).unwrap();
+    let rights = [
+        bad_right().select([col("k").alias("i32"), col("up")]),
+        right.lazy().select([col("k").alias("i32")]),
+    ];
+    for right in rights {
+        for (_, lazy, _) in JOINS {
+            let left = scan_parquet(path).unwrap().filter(col("i32").gt(lit(-3)));
+            let lf = lazy(&left, &right, &["i32"], &["i32"], JoinOptions::default());
+            let whole = lf.collect_with(OptimizeOptions::none().streaming(false));
+            assert!(
+                matches!(whole, Err(RusticFramesError::Arrow(_))),
+                "{whole:?}"
+            );
+            compare(&lf, whole);
+        }
+    }
+}
