@@ -142,7 +142,8 @@ type Builder = ParquetRecordBatchReaderBuilder<SharedFile>;
 const PAR_MIN_ROWS: usize = 16_384;
 
 // An open Parquet file and its footer, read once: readers are built from
-// it instead of each reading the footer again.
+// it instead of each reading the footer again. Clones share both.
+#[derive(Clone)]
 struct ParquetFile {
     file: SharedFile,
     metadata: ArrowReaderMetadata,
@@ -246,9 +247,7 @@ fn open(path: &str) -> Result<ParquetFile, RusticFramesError> {
 
 // Every column of the file, as `read_parquet` gives it.
 fn read_whole(file: &ParquetFile) -> Result<DataFrame, RusticFramesError> {
-    let schema = file.schema().clone();
-    let batch = read_all(file, None, &schema)?;
-    batch_to_dataframe(&schema, batch)
+    read_all(file, None, &file.schema().clone())
 }
 
 // The columns of the file at `indices` (in file order, no repeats), as
@@ -257,42 +256,33 @@ fn read_projected(file: &ParquetFile, indices: &[usize]) -> Result<DataFrame, Ru
     // `file.schema()` describes the whole file, so the projected schema is
     // derived here.
     let schema = SchemaRef::new(file.schema().project(indices)?);
-    let batch = read_all(file, Some(indices), &schema)?;
-    batch_to_dataframe(&schema, batch)
+    read_all(file, Some(indices), &schema)
 }
 
-// Every row of the root columns at `indices` (every column for `None`) as
-// a single batch with `schema`. With the `rayon` feature, several columns
-// and at least `PAR_MIN_ROWS` rows, the columns are decoded in parallel;
-// any other case, and any column that fails or does not decode into one
-// batch like the others, goes through `read_together`, which gives the
-// result and the error of a single reader.
+// Every row of the root columns at `indices` (every column for `None`),
+// whose schema is `schema`. With the `rayon` feature, several columns and at
+// least `PAR_MIN_ROWS` rows, the file is read as one scan chunk, each column
+// decoded by its own task straight into one array; any other case, and a
+// chunk that cannot be read that way, goes through `read_together`, which
+// gives the result and the error of a single reader (the first failing
+// column in file order, whatever thread fails first).
 fn read_all(
     file: &ParquetFile,
     indices: Option<&[usize]>,
     schema: &SchemaRef,
-) -> Result<RecordBatch, RusticFramesError> {
+) -> Result<DataFrame, RusticFramesError> {
     #[cfg(feature = "rayon")]
-    {
-        let rows = file.metadata.metadata().file_metadata().num_rows();
-        if cfg!(any(unix, windows))
-            && schema.fields().len() > 1
-            && usize::try_from(rows).is_ok_and(|rows| rows >= PAR_MIN_ROWS)
+    if cfg!(any(unix, windows)) && schema.fields().len() > 1 {
+        let indices =
+            indices.map_or_else(|| (0..schema.fields().len()).collect(), <[usize]>::to_vec);
+        if let Ok(chunks) = chunks_of(file.clone(), indices, usize::MAX)
+            && chunks.rows() >= PAR_MIN_ROWS
+            && let Some(mut whole) = chunks.read(0, chunks.rows())
         {
-            let all: Vec<usize>;
-            let indices = match indices {
-                Some(indices) => indices,
-                None => {
-                    all = (0..schema.fields().len()).collect();
-                    &all
-                }
-            };
-            if let Some(batch) = read_apart(file, indices, schema) {
-                return Ok(batch);
-            }
+            return Ok(whole.remove(0));
         }
     }
-    read_together(file, indices, schema)
+    batch_to_dataframe(schema, read_together(file, indices, schema)?)
 }
 
 // The columns at `indices` read by one reader, which decodes them one
@@ -307,42 +297,10 @@ fn read_together(
     single_batch(schema, batches)
 }
 
-// The columns at `indices` decoded in parallel, one reader and one task
-// per column, each straight into one array (no concatenation). `None`
-// when any column fails, panics or does not give exactly one batch with
-// as many rows as the others: `read_together` then reads them again, so
-// that errors (the first failing column in file order, whatever thread
-// fails first), panics and unusual files behave exactly as with one
-// reader.
-#[cfg(feature = "rayon")]
-fn read_apart(file: &ParquetFile, indices: &[usize], schema: &SchemaRef) -> Option<RecordBatch> {
-    use arrow::array::ArrayRef;
-    use rayon::prelude::*;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    let column = |i: usize| -> Option<ArrayRef> {
-        let mut batches = file.reader(Some(&[i])).ok()?;
-        let batch = batches.next()?.ok()?;
-        // The single reader would also ask for the next batch.
-        batches
-            .next()
-            .is_none()
-            .then(|| Arc::clone(batch.column(0)))
-    };
-    let columns: Vec<Option<ArrayRef>> = indices
-        .par_iter()
-        .map(|&i| catch_unwind(AssertUnwindSafe(|| column(i))).ok().flatten())
-        .collect();
-    let columns: Vec<ArrayRef> = columns.into_iter().collect::<Option<_>>()?;
-    let rows = columns.first()?.len();
-    if columns.iter().any(|c| c.len() != rows) {
-        return None;
-    }
-    RecordBatch::try_new(Arc::clone(schema), columns).ok()
-}
-
 /// A lazy scan's file cut into chunks of consecutive row groups, for the
 /// streaming executor, which decodes one chunk at a time instead of the
-/// whole file (see [`scan_chunks`]).
+/// whole file (see [`scan_chunks`]). Whole reads take the file as one
+/// chunk.
 pub(crate) struct ScanChunks {
     file: ParquetFile,
     // The root columns read, in file order.
@@ -374,6 +332,16 @@ pub(crate) fn scan_chunks(
         None => (0..file.schema().fields().len()).collect(),
         Some(columns) => indices_of(file.schema(), columns)?,
     };
+    chunks_of(file, indices, min_rows)
+}
+
+// The root columns at `indices` (in file order, no repeats) of `file`, cut
+// into chunks as `scan_chunks` cuts them.
+fn chunks_of(
+    file: ParquetFile,
+    indices: Vec<usize>,
+    min_rows: usize,
+) -> Result<ScanChunks, RusticFramesError> {
     let schema = SchemaRef::new(file.schema().project(&indices)?);
     let mut chunks: Vec<Chunk> = Vec::new();
     for (group, metadata) in file.metadata.metadata().row_groups().iter().enumerate() {
