@@ -12,9 +12,9 @@
 //! values, taken and cast by the eager join's code. Keys match as in the
 //! eager join: by exact value, null and NaN as [`JoinOptions`] says.
 //!
-//! The eager join builds on the shorter side when the right one is much
-//! longer, and puts its pairs back in this order; this always builds on
-//! the right.
+//! The eager join probes a build of its right side in blocks, or, when
+//! the right side is much longer, builds its left side, probes it with the
+//! right side and puts the pairs back in this order.
 //!
 //! A part fails as the eager join would over that part's rows (an outer
 //! join's key that does not fit the keys' common type), and
@@ -141,6 +141,45 @@ pub(crate) struct RowPairs {
 }
 
 impl RowPairs {
+    /// Each of the `rows` rows `0..rows` with the rows `matches` gives for
+    /// it, in that order, or, when `keep_unmatched`, with none when it
+    /// gives none.
+    pub(crate) fn collect<'m>(
+        rows: usize,
+        keep_unmatched: bool,
+        mut matches: impl FnMut(usize) -> &'m [u32],
+    ) -> RowPairs {
+        let (mut lefts, mut rights) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
+        // The validity of `rights`, once a row has no match.
+        let mut valid: Option<BooleanBufferBuilder> = None;
+        for i in 0..rows {
+            let matches = matches(i);
+            if matches.is_empty() {
+                if keep_unmatched {
+                    let valid = valid.get_or_insert_with(|| {
+                        let mut v = BooleanBufferBuilder::new(rows.max(rights.len() + 1));
+                        v.append_n(rights.len(), true);
+                        v
+                    });
+                    valid.append(false);
+                    lefts.push(i as u32);
+                    rights.push(0);
+                }
+                continue;
+            }
+            lefts.extend(std::iter::repeat_n(i as u32, matches.len()));
+            rights.extend_from_slice(matches);
+            if let Some(valid) = &mut valid {
+                valid.append_n(matches.len(), true);
+            }
+        }
+        RowPairs {
+            lefts,
+            rights,
+            valid: valid.map(|mut v| v.finish()),
+        }
+    }
+
     /// The left and right row indices, null where a row has none.
     pub(crate) fn into_arrays(self) -> (UInt32Array, UInt32Array) {
         self.with_unmatched(Vec::new())
@@ -293,32 +332,9 @@ impl<'a> JoinBuild<'a> {
     /// or, unless the join is inner, with none when it matches nothing.
     /// For an outer join, marks the right rows matched.
     pub(crate) fn pairs(&self, left: &DataFrame) -> Result<RowPairs, RusticFramesError> {
-        let rows = left.shape().0;
         let keys = self.left_keys(left)?;
-        let unmatched_kept = self.how != JoinType::Inner;
-        let (mut lefts, mut rights) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
-        // The validity of `rights`, once a left row has no match.
-        let mut valid: Option<BooleanBufferBuilder> = None;
-        for (i, &key) in keys.iter().enumerate() {
-            let matches = self.slots.rows_of(key);
-            if matches.is_empty() {
-                if unmatched_kept {
-                    let valid = valid.get_or_insert_with(|| {
-                        let mut v = BooleanBufferBuilder::new(rows.max(rights.len() + 1));
-                        v.append_n(rights.len(), true);
-                        v
-                    });
-                    valid.append(false);
-                    lefts.push(i as u32);
-                    rights.push(0);
-                }
-                continue;
-            }
-            lefts.extend(std::iter::repeat_n(i as u32, matches.len()));
-            rights.extend_from_slice(matches);
-            if let Some(valid) = &mut valid {
-                valid.append_n(matches.len(), true);
-            }
+        let pairs = RowPairs::collect(keys.len(), self.how != JoinType::Inner, |i| {
+            let matches = self.slots.rows_of(keys[i]);
             if !self.matched.is_empty() {
                 for &r in matches {
                     let bit = 1u64 << (r % 64);
@@ -328,13 +344,9 @@ impl<'a> JoinBuild<'a> {
                     }
                 }
             }
-        }
-        let valid = valid.map(|mut v| v.finish());
-        Ok(RowPairs {
-            lefts,
-            rights,
-            valid,
-        })
+            matches
+        });
+        Ok(pairs)
     }
 
     /// For an outer join, after every part was probed: the right rows no

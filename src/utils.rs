@@ -331,13 +331,6 @@ impl<'a> KeyColumn<'a> {
             Ok(KeyColumn::Num(numeric_keys(col)?))
         }
     }
-
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            KeyColumn::Str(arr) => arrow::array::Array::len(*arr),
-            KeyColumn::Num(keys) => keys.len(),
-        }
-    }
 }
 
 #[cfg(test)]

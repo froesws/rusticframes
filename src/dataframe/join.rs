@@ -48,12 +48,8 @@
 //! ```
 pub(crate) mod build;
 
-use crate::utils::{
-    KeyColumn, KeyDomain, NA_KEY, NumKey, indices_to_u32, key_domain, nan_key, opt_indices_to_u32,
-    take_rows,
-};
+use crate::utils::{KeyColumn, KeyDomain, NA_KEY, key_domain, nan_key, take_rows};
 use crate::{DataFrame, RusticFramesError, Series};
-use ahash::AHashMap as HashMap;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
 use build::{JoinBuild, RowPairs};
@@ -146,39 +142,14 @@ impl JoinType {
     }
 }
 
-// Aligned join output: left row index per output row, and the matching
-// right row index (`None` for unmatched Left/Outer output rows).
-type JoinIndexLists = (Vec<usize>, Vec<Option<usize>>);
-
-// Typed join map for key-lookup performance. Numeric keys are exact
-// total-order `NumKey`s (see `numeric_keys`); string keys are borrowed from
-// the right column, so no `String` is allocated. Each distinct key maps to a
-// slot, and the rows of every slot are stored contiguously in row order
-// (`RowSlots`), so building and dropping the map allocate a few flat vectors
-// rather than one vector per distinct key.
-enum JoinMap<'a> {
-    Int(RowSlots<NumKey>),
-    // The distinct strings, and the rows whose key is null (they match
-    // each other).
-    Str(RowSlots<&'a str>, Vec<usize>),
-}
-
-// The rows of each distinct key: slot `s` holds the rows
-// `rows[offsets[s]..offsets[s + 1]]`, ascending.
-struct RowSlots<K> {
-    slot_of: HashMap<K, u32>,
-    offsets: Vec<usize>,
-    rows: Vec<usize>,
-}
-
 // Stable counting sort of `(bucket, value)` entries: returns `offsets` and
 // `values` such that `values[offsets[b]..offsets[b + 1]]` are the values of
 // bucket `b` in the order `entries` yields them. `counts[b]` must be the
 // number of entries of bucket `b`; its buffer becomes the write cursors.
 fn bucket(
     mut counts: Vec<usize>,
-    entries: impl Iterator<Item = (usize, usize)>,
-) -> (Vec<usize>, Vec<usize>) {
+    entries: impl Iterator<Item = (usize, u32)>,
+) -> (Vec<usize>, Vec<u32>) {
     let mut offsets = Vec::with_capacity(counts.len() + 1);
     offsets.push(0);
     let mut total = 0;
@@ -189,7 +160,7 @@ fn bucket(
         offsets.push(total);
     }
     let mut cursor = counts;
-    let mut values = vec![0usize; total];
+    let mut values = vec![0u32; total];
     for (b, value) in entries {
         let c = &mut cursor[b];
         values[*c] = value;
@@ -198,91 +169,10 @@ fn bucket(
     (offsets, values)
 }
 
-impl<K: std::hash::Hash + Eq> RowSlots<K> {
-    // `keys` yields one key per row; `None` rows belong to no slot.
-    fn build(keys: impl Iterator<Item = Option<K>>, len: usize) -> Self {
-        let mut slot_of: HashMap<K, u32> = HashMap::with_capacity(len);
-        let mut row_slot: Vec<u32> = Vec::with_capacity(len);
-        let mut counts: Vec<usize> = Vec::new();
-        for key in keys {
-            let slot = match key {
-                Some(k) => {
-                    let next = counts.len() as u32;
-                    let slot = *slot_of.entry(k).or_insert(next);
-                    if slot == next {
-                        counts.push(0);
-                    }
-                    counts[slot as usize] += 1;
-                    slot
-                }
-                None => u32::MAX,
-            };
-            row_slot.push(slot);
-        }
-        let in_slots = row_slot
-            .iter()
-            .enumerate()
-            .filter(|&(_, &slot)| slot != u32::MAX);
-        let (offsets, rows) = bucket(counts, in_slots.map(|(row, &slot)| (slot as usize, row)));
-        RowSlots {
-            slot_of,
-            offsets,
-            rows,
-        }
-    }
-
-    fn get<Q>(&self, key: &Q) -> Option<&[usize]>
-    where
-        K: std::borrow::Borrow<Q>,
-        Q: std::hash::Hash + Eq + ?Sized,
-    {
-        let s = *self.slot_of.get(key)? as usize;
-        Some(&self.rows[self.offsets[s]..self.offsets[s + 1]])
-    }
-}
-
-impl<'a> JoinMap<'a> {
-    fn lookup_int(&self, key: NumKey) -> Option<&[usize]> {
-        match self {
-            JoinMap::Int(map) => map.get(&key),
-            JoinMap::Str(..) => None,
-        }
-    }
-
-    // `None` is a null key, which matches the null keys of the map.
-    fn lookup_str(&self, key: Option<&str>) -> Option<&[usize]> {
-        match (self, key) {
-            (JoinMap::Str(map, _), Some(key)) => map.get(key),
-            (JoinMap::Str(_, na), None) => Some(na.as_slice()).filter(|rows| !rows.is_empty()),
-            (JoinMap::Int(_), _) => None,
-        }
-    }
-
-    fn build(col: &'a Series, options: JoinOptions) -> Result<Self, RusticFramesError> {
-        match join_keys(col, options)? {
-            KeyColumn::Str(arr) => {
-                let na = if options.nulls_equal {
-                    (0..arr.len()).filter(|&i| arr.is_null(i)).collect()
-                } else {
-                    Vec::new()
-                };
-                Ok(JoinMap::Str(RowSlots::build(arr.iter(), arr.len()), na))
-            }
-            KeyColumn::Num(keys) => Ok(JoinMap::from_num_keys(&keys)),
-        }
-    }
-
-    // Map of the rows of each distinct key. Missing keys have already been
-    // mapped to `NA_KEY` (see `join_keys`), so they form a key like any other.
-    fn from_num_keys(keys: &[Option<NumKey>]) -> Self {
-        JoinMap::Int(RowSlots::build(keys.iter().copied(), keys.len()))
-    }
-}
-
 // The keys of one join column. In numeric keys, NaN becomes null when
 // `nan_is_null`; then nulls become one `NA_KEY` when `nulls_equal` (so they
 // match each other and nothing else) and stay `None`, which matches nothing,
-// otherwise. String nulls are handled by `JoinMap` and `pair_ids`.
+// otherwise. String nulls are handled by `JoinBuild`.
 fn join_keys(col: &Series, options: JoinOptions) -> Result<KeyColumn<'_>, RusticFramesError> {
     Ok(match KeyColumn::from_series(col)? {
         // Only float columns hold NaN keys, and only nulls become `NA_KEY`:
@@ -328,179 +218,35 @@ fn right_column_name(left_names: &[&str], emitted_right: &[String], right_name: 
     candidate
 }
 
-// Right rows matching left row `i`; a missing key matches missing keys.
-fn matches<'m>(keys: &KeyColumn, i: usize, map: &'m JoinMap) -> Option<&'m [usize]> {
-    match keys {
-        KeyColumn::Str(arr) => map.lookup_str(arr.is_valid(i).then(|| arr.value(i))),
-        KeyColumn::Num(keys) => keys[i].and_then(|k| map.lookup_int(k)),
-    }
-}
-
-// Appends the output pairs of left rows `rows` to the index lists: one pair
-// per matching right row, or a single (left, None) pair for Left/Outer
-// joins when there is no match.
-fn probe_rows(
-    left_keys: &KeyColumn,
-    first_row: usize,
-    right_map: &JoinMap,
-    join_type: JoinType,
-    rows: std::ops::Range<usize>,
-    out_left: &mut Vec<usize>,
-    out_right: &mut Vec<Option<usize>>,
-) {
-    for i in rows {
-        let row = first_row + i;
-        match matches(left_keys, i, right_map) {
-            Some(ridx) => {
-                for &r in ridx {
-                    out_left.push(row);
-                    out_right.push(Some(r));
-                }
-            }
-            None if join_type != JoinType::Inner => {
-                out_left.push(row);
-                out_right.push(None);
-            }
-            None => {}
-        }
-    }
-}
-
-// The keys a join probes its map with: already extracted (composite ids),
-// or a key column whose keys are extracted chunk by chunk while probing, so
-// a long probe side never holds all its keys at once.
-enum ProbeKeys<'a> {
-    Keys(KeyColumn<'a>),
-    Column(&'a Series, JoinOptions),
-}
-
-impl ProbeKeys<'_> {
-    fn len(&self) -> usize {
-        match self {
-            ProbeKeys::Keys(keys) => keys.len(),
-            ProbeKeys::Column(col, _) => col.len(),
-        }
-    }
-
-    // Probes rows `rows` (row numbers of the whole probe side).
-    fn probe(
-        &self,
-        right_map: &JoinMap,
-        join_type: JoinType,
-        rows: std::ops::Range<usize>,
-        out_left: &mut Vec<usize>,
-        out_right: &mut Vec<Option<usize>>,
-    ) -> Result<(), RusticFramesError> {
-        match self {
-            ProbeKeys::Keys(keys) => {
-                probe_rows(keys, 0, right_map, join_type, rows, out_left, out_right);
-            }
-            ProbeKeys::Column(col, options) => {
-                let part = col.with_data(col.data().slice(rows.start, rows.len()));
-                let keys = join_keys(&part, *options)?;
-                let local = 0..rows.len();
-                probe_rows(
-                    &keys, rows.start, right_map, join_type, local, out_left, out_right,
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-// Scans the left keys against the right JoinMap and produces the
-// aligned index lists, in left-row order (no outer joins).
-//
-// With the `rayon` feature enabled and a left side of at least
-// `PAR_MIN_LEN` rows, blocks of `kernels::BLOCK` left rows are probed in
-// parallel (`kernels::map_blocks`) and their lists concatenated in block
-// order, so the result does not depend on the number of threads.
-fn build_index_lists(
-    left_keys: &ProbeKeys,
-    right_map: &JoinMap,
-    join_type: JoinType,
-) -> Result<JoinIndexLists, RusticFramesError> {
-    debug_assert!(join_type != JoinType::Outer);
-    let left_len = left_keys.len();
-    #[cfg(feature = "rayon")]
-    let parallel = left_len >= crate::utils::PAR_MIN_LEN;
-    #[cfg(not(feature = "rayon"))]
-    let parallel = false;
-    let (out_left_indices, out_right_indices): JoinIndexLists = if parallel {
-        // Block lists grow from empty and the result is sized from them:
-        // reserving a block's or the left side's length up front maps
-        // memory a selective join never uses.
-        let parts = crate::kernels::map_blocks(left_len, |rows| {
-            let (mut l, mut r) = (Vec::new(), Vec::new());
-            left_keys.probe(right_map, join_type, rows, &mut l, &mut r)?;
-            Ok((l, r))
-        })
-        .into_iter()
-        .collect::<Result<Vec<JoinIndexLists>, RusticFramesError>>()?;
-        let total = parts.iter().map(|p| p.0.len()).sum();
-        let (mut out_l, mut out_r) = (Vec::with_capacity(total), Vec::with_capacity(total));
-        for (l, r) in parts {
-            out_l.extend_from_slice(&l);
-            out_r.extend_from_slice(&r);
-        }
-        (out_l, out_r)
-    } else {
-        let (mut out_l, mut out_r) = (Vec::with_capacity(left_len), Vec::with_capacity(left_len));
-        left_keys.probe(right_map, join_type, 0..left_len, &mut out_l, &mut out_r)?;
-        (out_l, out_r)
-    };
-
-    Ok((out_left_indices, out_right_indices))
-}
-
-// A join builds its map on the left side when the right side has more than
-// `SWAP_RATIO` times as many rows.
+// A join builds its left side, not its right side, when the right side
+// has more than `SWAP_RATIO` times as many rows.
 pub(crate) const SWAP_RATIO: usize = 2;
 
-// `build_index_lists` for a map built on the left side and the right keys
-// probed against it (inner and left joins only). Probing yields the pairs
-// in right-row order; a counting sort by left row (stable, so each left
-// row's right rows stay ascending) gives exactly the lists of the
-// unswapped join: left-row order, right rows ascending within a left row,
-// and (left, None) for an unmatched left row of a left join.
-fn swapped_index_lists(
-    right_keys: &ProbeKeys,
+// The row pairs of an inner or left join from `build`, a build of its
+// left side (of `left_len` rows) probed with its right side `right`.
+// Probing yields the pairs in right-row order; a counting sort by left row
+// (stable, so each left row's right rows stay ascending) gives exactly the
+// pairs of the unswapped join: left-row order, right rows ascending within
+// a left row, and no right row for an unmatched left row of a left join.
+fn swapped_pairs(
+    build: &JoinBuild,
+    right: &DataFrame,
     left_len: usize,
-    left_map: &JoinMap,
     join_type: JoinType,
-) -> Result<JoinIndexLists, RusticFramesError> {
+) -> Result<RowPairs, RusticFramesError> {
     debug_assert!(join_type != JoinType::Outer);
-    let (rights, lefts) = build_index_lists(right_keys, left_map, JoinType::Inner)?;
-    let left_of = |l: &Option<usize>| l.expect("inner pairs are matched");
+    // Right rows in `lefts`, the left rows they match in `rights`.
+    let pairs = probe_blocks(build, right)?;
     let mut counts = vec![0usize; left_len];
-    for l in &lefts {
-        counts[left_of(l)] += 1;
+    for &l in &pairs.rights {
+        counts[l as usize] += 1;
     }
-    let pairs = lefts.iter().zip(&rights).map(|(l, &r)| (left_of(l), r));
-    let (starts, sorted_rights) = bucket(counts, pairs);
-    let capacity = rights.len()
-        + if join_type == JoinType::Left {
-            left_len
-        } else {
-            0
-        };
-    let mut out_left = Vec::with_capacity(capacity);
-    let mut out_right = Vec::with_capacity(capacity);
-    for l in 0..left_len {
-        let matched = &sorted_rights[starts[l]..starts[l + 1]];
-        if matched.is_empty() {
-            if join_type == JoinType::Left {
-                out_left.push(l);
-                out_right.push(None);
-            }
-            continue;
-        }
-        for &r in matched {
-            out_left.push(l);
-            out_right.push(Some(r));
-        }
-    }
-    Ok((out_left, out_right))
+    let entries = pairs.rights.iter().zip(&pairs.lefts);
+    let (starts, sorted_rights) = bucket(counts, entries.map(|(&l, &r)| (l as usize, r)));
+    let keep_unmatched = join_type == JoinType::Left;
+    Ok(RowPairs::collect(left_len, keep_unmatched, |l| {
+        &sorted_rights[starts[l]..starts[l + 1]]
+    }))
 }
 
 // Common output type for an outer-join key column whose two sides have
@@ -629,9 +375,9 @@ fn append_right_columns(
 //    blocks: each left row with its matching right rows, in right-row
 //    order, or, for Left/Outer, with none. For Outer, then the right rows
 //    nothing matched, with no left row. For Inner/Left joins whose right
-//    side is more than `SWAP_RATIO` times longer, build a map on the left
-//    side instead, probe it with the right keys and sort the pairs back
-//    into this order (`swapped_index_lists`).
+//    side is more than `SWAP_RATIO` times longer, build the left side
+//    instead, probe it with the right side and sort the pairs back into
+//    this order (`swapped_pairs`).
 // 3. Take the columns (`join_columns`): left columns (null without a left
 //    row), outer key overlay, right columns renamed on collision.
 //
@@ -686,34 +432,24 @@ fn join_impl(
             left_len + right_len
         )));
     }
-    // Row indices are `u32`, and a right-only row of an outer join has no
-    // left row.
-    if left_len > u32::MAX as usize {
-        return Err(RusticFramesError::IndexOutOfBounds(left_len));
+    // Row indices are `u32`, and `u32::MAX` is no row in a build (which
+    // also checks its own side).
+    for rows in [left_len, right_len] {
+        if rows >= u32::MAX as usize {
+            return Err(RusticFramesError::IndexOutOfBounds(rows));
+        }
     }
 
     // The right side is built (`JoinBuild`) and the left side probes it,
-    // or, for inner and left joins with a much longer right side, a map is
-    // built on the left side (the matching relation is symmetric;
-    // `swapped_index_lists` restores the output order). With several key
-    // pairs, the swapped map is built on one composite id per row.
+    // or, for inner and left joins with a much longer right side, the left
+    // side is built and the right side probes it (the matching relation is
+    // symmetric; `swapped_pairs` restores the output order).
     let swap = join_type != JoinType::Outer && right_len / SWAP_RATIO > left_len;
     let (left_idx_array, right_idx_array) = if swap {
-        let (probe_keys, map) = match key_pairs[..] {
-            [(left_col, right_col)] => (
-                ProbeKeys::Column(right_col, options),
-                JoinMap::build(left_col, options)?,
-            ),
-            _ => {
-                let (left_ids, right_ids) = composite_ids(&key_pairs, options)?;
-                (
-                    ProbeKeys::Keys(KeyColumn::Num(right_ids)),
-                    JoinMap::from_num_keys(&left_ids),
-                )
-            }
-        };
-        let (lefts, rights) = swapped_index_lists(&probe_keys, left_len, &map, join_type)?;
-        (indices_to_u32(&lefts)?, opt_indices_to_u32(&rights)?)
+        let room = build::room(right_len);
+        let how = JoinType::Inner;
+        let build = JoinBuild::with_room(left, right_on, left_on, how, options, room)?;
+        swapped_pairs(&build, right, left_len, join_type)?.into_arrays()
     } else {
         let room = build::room(left_len);
         let build = JoinBuild::with_room(right, left_on, right_on, join_type, options, room)?;
@@ -759,7 +495,7 @@ fn probe_blocks(build: &JoinBuild, left: &DataFrame) -> Result<RowPairs, RusticF
     ))
 }
 
-// Steps 4 to 6 of `join_impl`: the joined frame whose i-th row joins left
+// Step 3 of `join_impl`: the joined frame whose i-th row joins left
 // row `left_idx[i]` (none when null: a right-only row of an outer join)
 // with right row `right_idx[i]` (none when null). The keys must have been
 // checked as `join_impl` checks them.
@@ -808,172 +544,6 @@ fn join_columns(
     )?;
 
     DataFrame::new(new_columns)
-}
-
-// Ids of the distinct values of one key pair, shared by both sides so equal
-// values (under the join's exact comparison) get the same id. Null keys share
-// one id of their own when `nulls_equal`, and get none (they match nothing)
-// otherwise. Returns the left ids, the right ids and the number of ids.
-type PairIds = (Vec<Option<u32>>, Vec<Option<u32>>, u64);
-
-// Numbers the distinct keys of both sides in order of appearance.
-fn assign_ids<K: std::hash::Hash + Eq>(
-    left: impl IntoIterator<Item = Option<K>>,
-    right: impl IntoIterator<Item = Option<K>>,
-    capacity: usize,
-    nulls_equal: bool,
-) -> PairIds {
-    // Only present keys are hashed. With `nulls_equal`, `None` (a null key)
-    // is a key like any other here: it takes the next id when first seen.
-    let mut seen: HashMap<K, u32> = HashMap::with_capacity(capacity);
-    let mut null_id: Option<u32> = None;
-    let mut n_ids: u32 = 0;
-    let mut ids = |keys: Vec<Option<K>>| -> Vec<Option<u32>> {
-        keys.into_iter()
-            .map(|key| {
-                let next = n_ids;
-                let id = match key {
-                    Some(key) => *seen.entry(key).or_insert(next),
-                    None if nulls_equal => *null_id.get_or_insert(next),
-                    None => return None,
-                };
-                n_ids += u32::from(id == next);
-                Some(id)
-            })
-            .collect()
-    };
-    let left_ids = ids(left.into_iter().collect());
-    let right_ids = ids(right.into_iter().collect());
-    (left_ids, right_ids, u64::from(n_ids))
-}
-
-fn pair_ids(
-    left: &Series,
-    right: &Series,
-    options: JoinOptions,
-) -> Result<PairIds, RusticFramesError> {
-    let capacity = left.len() + right.len();
-    let eq = options.nulls_equal;
-    if let Some(ids) = dense_pair_ids(left, right, eq)? {
-        return Ok(ids);
-    }
-    match (join_keys(left, options)?, join_keys(right, options)?) {
-        (KeyColumn::Str(l), KeyColumn::Str(r)) => Ok(assign_ids(l.iter(), r.iter(), capacity, eq)),
-        (KeyColumn::Num(l), KeyColumn::Num(r)) => Ok(assign_ids(l, r, capacity, eq)),
-        _ => Err(crate::expected_array("matching key columns")),
-    }
-}
-
-// `pair_ids` of two integer or temporal key columns whose values (both
-// sides together) span fewer values than the two sides have rows: a value's
-// id is its offset from the smallest value, and the null id comes after
-// them, so no key is hashed. Ids are only compared for equality, so this
-// numbering joins exactly the rows the hashed one does. `None` for other
-// columns (floats among them: their NaN and -0.0 rules need the hashed
-// keys).
-fn dense_pair_ids(
-    left: &Series,
-    right: &Series,
-    nulls_equal: bool,
-) -> Result<Option<PairIds>, RusticFramesError> {
-    let total = left.len() + right.len();
-    let (Some(l), Some(r)) = (int_range(left)?, int_range(right)?) else {
-        return Ok(None);
-    };
-    let (lo, hi) = match (l, r) {
-        (None, None) => (0, -1), // no valid key on either side
-        (Some(a), None) | (None, Some(a)) => a,
-        (Some(a), Some(b)) => (a.0.min(b.0), a.1.max(b.1)),
-    };
-    let n_values = (hi - lo + 1) as u128;
-    if n_values >= total as u128 {
-        return Ok(None);
-    }
-    let null_id = nulls_equal.then_some(n_values as u32);
-    Ok(Some((
-        int_offsets(left, lo, null_id)?,
-        int_offsets(right, lo, null_id)?,
-        n_values as u64 + 1,
-    )))
-}
-
-// `Some(range)` of an integer or temporal column (`None` inside when it has
-// no valid value); `None` for any other column.
-fn int_range(col: &Series) -> Result<Option<Option<(i128, i128)>>, RusticFramesError> {
-    Ok(crate::dtype::with_primitive_type!(
-        col.dtype(),
-        int | temporal,
-        |T| Some(super::keys::value_range(col.primitive::<T>()?)),
-        None
-    ))
-}
-
-// Every row's value minus `lo`, or `null_id` for a null.
-fn int_offsets(
-    col: &Series,
-    lo: i128,
-    null_id: Option<u32>,
-) -> Result<Vec<Option<u32>>, RusticFramesError> {
-    fn offsets<T>(
-        arr: &arrow::array::PrimitiveArray<T>,
-        lo: i128,
-        null_id: Option<u32>,
-    ) -> Vec<Option<u32>>
-    where
-        T: arrow::datatypes::ArrowPrimitiveType,
-        T::Native: Into<i128> + Copy,
-    {
-        arr.iter()
-            .map(|v| v.map_or(null_id, |v| Some((Into::<i128>::into(v) - lo) as u32)))
-            .collect()
-    }
-    Ok(crate::dtype::with_primitive_type!(
-        col.dtype(),
-        int | temporal,
-        |T| offsets(col.primitive::<T>()?, lo, null_id),
-        unreachable!("int_range accepted the column")
-    ))
-}
-
-// Composite join keys of the left and the right rows.
-type CompositeKeys = (Vec<Option<NumKey>>, Vec<Option<NumKey>>);
-
-// Folds several key pairs into one composite key per row on each side:
-// rows get equal composite keys exactly when, in every key column, their
-// keys are equal or both missing. Each pair's ids are combined
-// with the running composite as `composite * n_ids + id`, and the composite
-// is renumbered densely before the next pair, so the arithmetic stays below
-// 2^64 however many keys there are.
-fn composite_ids(
-    pairs: &[(&Series, &Series)],
-    options: JoinOptions,
-) -> Result<CompositeKeys, RusticFramesError> {
-    let total = pairs[0].0.len() + pairs[0].1.len();
-    if total >= u32::MAX as usize {
-        return Err(RusticFramesError::OperationNotSupported(format!(
-            "multi-column joins support fewer than {} rows in total, got {total}",
-            u32::MAX
-        )));
-    }
-    let (mut left_ids, mut right_ids, _) = pair_ids(pairs[0].0, pairs[0].1, options)?;
-    for (k, &(left_col, right_col)) in pairs.iter().enumerate().skip(1) {
-        let (l, r, n) = pair_ids(left_col, right_col, options)?;
-        let combine = |acc: &[Option<u32>], ids: &[Option<u32>]| -> Vec<Option<u64>> {
-            acc.iter()
-                .zip(ids)
-                .map(|(a, b)| Some(u64::from((*a)?) * n + u64::from((*b)?)))
-                .collect()
-        };
-        let (cl, cr) = (combine(&left_ids, &l), combine(&right_ids, &r));
-        if k + 1 == pairs.len() {
-            let widen = |c: Vec<Option<u64>>| c.into_iter().map(|k| k.map(NumKey::from)).collect();
-            return Ok((widen(cl), widen(cr)));
-        }
-        let capacity = cl.len() + cr.len();
-        // A `None` here is a row that cannot match: it stays `None`.
-        (left_ids, right_ids, _) = assign_ids(cl, cr, capacity, false);
-    }
-    unreachable!("composite_ids needs at least two key pairs")
 }
 
 impl DataFrame {
