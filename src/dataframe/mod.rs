@@ -22,6 +22,9 @@ pub mod sort;
 mod unit_test;
 
 #[cfg(test)]
+mod groupby_bits_tests;
+
+#[cfg(test)]
 mod groupby_tests;
 
 #[cfg(test)]
