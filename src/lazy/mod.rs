@@ -249,12 +249,15 @@
 //! matching right rows in theirs, then, for an outer join, the right rows
 //! no slice matched, in their order, through the steps after the join.
 //! The eager join builds its table on the left input instead when the
-//! right one has more than twice as many rows, and orders its result
-//! accordingly: so the rows that reach a join are held back until they
-//! are at least half as many as the right input's (the join then builds on
-//! the right, and they go on), or until the source ends: they are then
-//! the join's whole left input, which it joins as without streaming, and
-//! the steps after it stream over the result.
+//! right one has more than twice as many rows; its result is the same,
+//! as it puts the pairs back in the order above. Building on the smaller
+//! side is cheaper, so the rows that reach a join are held back until
+//! they are at least half as many as the right input's (the join then
+//! builds on the right, and they go on), or until the source ends: they
+//! are then the join's whole left input, which it joins as without
+//! streaming, and the steps after it stream over the result. Holding
+//! rows back changes no row, only where a group-by after the join starts
+//! its slices, which matters for float sums, as said below.
 //!
 //! Streaming changes no error (but for the two exceptions below), and no result but the float sums and means
 //! of group-bys. Each streamed step computes a row from that row alone

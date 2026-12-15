@@ -61,9 +61,9 @@ fn test_joins_stream_like_eager() {
 #[test]
 fn test_joins_that_build_on_the_left_run_eagerly() {
     // A left input with less than half the right one's rows: the eager
-    // join builds on the left side and orders its result as it does, so
+    // join builds on the left side (the result is the same either way), so
     // the streamed chain holds the left rows back until its source ends,
-    // then joins them whole.
+    // then joins them whole, as building on the smaller side is cheaper.
     let left = fixture();
     let right = forty_rows().select(right_exprs()).unwrap();
     for (left_on, right_on) in KEYS {

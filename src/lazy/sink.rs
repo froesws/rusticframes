@@ -8,10 +8,12 @@
 //! peaks at about twice the result. Appending as the morsels finish lets
 //! the next morsels reuse that memory.
 //!
-//! A pipeline never has more rows than its input, so each fixed-width,
-//! boolean, validity and offsets buffer starts with room for every input
-//! row, up to [`FIRST_BYTES`]: only the pages written are ever resident,
-//! and up to that size no buffer is copied to grow. Past it a buffer
+//! The input's row count is only a hint (a join can give more rows than
+//! its input, one-to-many or with an outer join's unmatched right rows,
+//! and a filter fewer; buffers just grow), so each fixed-width,
+//! boolean, validity and offsets buffer starts with room for that many
+//! rows, up to [`FIRST_BYTES`]: only the pages written are ever resident,
+//! and while the rows fit it no buffer is copied to grow. Past it a buffer
 //! doubles as it fills, so the reservation made up front stays modest
 //! however large the input (a filtered scan of a huge file would otherwise
 //! ask for more than the allocator may grant). Growing copies the buffer:

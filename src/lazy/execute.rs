@@ -188,8 +188,11 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
     Ok(results.pop().expect("the walk leaves the plan's result"))
 }
 
-// `f` over each of `plans`, in parallel with `rayon`; the first error in
-// their order.
+// `f` over each of `plans`, in parallel with `rayon`. On an error it gives
+// one of them: the first in order without `rayon`, but with it whichever
+// `par_iter().collect()` meets. That does not matter: an error from a plan
+// with a join runs the plan again in `Mode::Data`, so the user never sees
+// this one.
 fn each(
     plans: &[&LogicalPlan],
     f: impl Fn(&LogicalPlan) -> Result<DataFrame, RusticFramesError> + Sync,
