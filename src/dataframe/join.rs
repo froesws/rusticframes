@@ -367,10 +367,71 @@ fn append_right_columns(
     Ok(())
 }
 
+// Checks the key names of a join: as many on each side, at least one, and
+// none twice on a side (the left side first). The first of
+// [`check_keys`]' checks, for a build that does not know its left side.
+fn check_key_names(left_on: &[&str], right_on: &[&str]) -> Result<(), RusticFramesError> {
+    if left_on.is_empty() || left_on.len() != right_on.len() {
+        return Err(RusticFramesError::OperationNotSupported(format!(
+            "join needs the same non-zero number of keys on both sides, got {} and {}",
+            left_on.len(),
+            right_on.len()
+        )));
+    }
+    for (side, names) in [("left", left_on), ("right", right_on)] {
+        for (i, name) in names.iter().enumerate() {
+            if names[..i].contains(name) {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "join got {side} key column {name:?} twice"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Checks the keys of a join of `left` with `right` on `left_on` and
+// `right_on` and returns the key column pairs. The first problem is the
+// error: the names (`check_key_names`), then each pair in order: its left
+// column, its right column and their key domain; then, with several keys,
+// the rows of both sides together.
+fn check_keys<'l, 'r>(
+    left: &'l DataFrame,
+    right: &'r DataFrame,
+    left_on: &[&str],
+    right_on: &[&str],
+) -> Result<Vec<(&'l Series, &'r Series)>, RusticFramesError> {
+    check_key_names(left_on, right_on)?;
+    let mut pairs = Vec::with_capacity(left_on.len());
+    for (&l, &r) in left_on.iter().zip(right_on) {
+        let (left_col, right_col) = (left.column(l)?, right.column(r)?);
+        // Keys must belong to the same domain. Mixing e.g. Utf8 with
+        // numbers, or Date32 (days) with Timestamp (raw units), would
+        // otherwise produce empty or silently wrong matches.
+        let left_domain = key_domain(left_col.dtype());
+        if left_domain == KeyDomain::Unsupported || left_domain != key_domain(right_col.dtype()) {
+            return Err(RusticFramesError::TypeMismatch(format!(
+                "incompatible join keys: left {:?} vs right {:?} (cast one side to a common type first)",
+                left_col.dtype(),
+                right_col.dtype()
+            )));
+        }
+        pairs.push((left_col, right_col));
+    }
+    let rows = left.shape().0 + right.shape().0;
+    if pairs.len() > 1 && rows >= u32::MAX as usize {
+        return Err(RusticFramesError::OperationNotSupported(format!(
+            "multi-column joins support fewer than {} rows in total, got {rows}",
+            u32::MAX
+        )));
+    }
+    Ok(pairs)
+}
+
 // Core join engine: pairs matching rows from two DataFrames according to the
 // join type and builds the joined columns from the pairs.
 //
-// 1. Check the keys (`join_impl`'s checks come first, in their order).
+// 1. Check the keys (`check_keys`).
 // 2. Build the right side (`JoinBuild`) and probe it with the left side in
 //    blocks: each left row with its matching right rows, in right-row
 //    order, or, for Left/Outer, with none. For Outer, then the right rows
@@ -391,47 +452,8 @@ fn join_impl(
     join_type: JoinType,
     options: JoinOptions,
 ) -> Result<DataFrame, RusticFramesError> {
-    if left_on.is_empty() || left_on.len() != right_on.len() {
-        return Err(RusticFramesError::OperationNotSupported(format!(
-            "join needs the same non-zero number of keys on both sides, got {} and {}",
-            left_on.len(),
-            right_on.len()
-        )));
-    }
-    for (side, names) in [("left", left_on), ("right", right_on)] {
-        for (i, name) in names.iter().enumerate() {
-            if names[..i].contains(name) {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "join got {side} key column {name:?} twice"
-                )));
-            }
-        }
-    }
-    let mut key_pairs: Vec<(&Series, &Series)> = Vec::with_capacity(left_on.len());
-    for (&l, &r) in left_on.iter().zip(right_on) {
-        let (left_col, right_col) = (left.column(l)?, right.column(r)?);
-        // Keys must belong to the same domain. Mixing e.g. Utf8 with
-        // numbers, or Date32 (days) with Timestamp (raw units), would
-        // otherwise produce empty or silently wrong matches.
-        let left_domain = key_domain(left_col.dtype());
-        if left_domain == KeyDomain::Unsupported || left_domain != key_domain(right_col.dtype()) {
-            return Err(RusticFramesError::TypeMismatch(format!(
-                "incompatible join keys: left {:?} vs right {:?} (cast one side to a common type first)",
-                left_col.dtype(),
-                right_col.dtype()
-            )));
-        }
-        key_pairs.push((left_col, right_col));
-    }
-
+    check_keys(left, right, left_on, right_on)?;
     let (left_len, right_len) = (left.shape().0, right.shape().0);
-    if key_pairs.len() > 1 && left_len + right_len >= u32::MAX as usize {
-        return Err(RusticFramesError::OperationNotSupported(format!(
-            "multi-column joins support fewer than {} rows in total, got {}",
-            u32::MAX,
-            left_len + right_len
-        )));
-    }
     // Row indices are `u32`, and `u32::MAX` is no row in a build (which
     // also checks its own side).
     for rows in [left_len, right_len] {
@@ -498,7 +520,7 @@ fn probe_blocks(build: &JoinBuild, left: &DataFrame) -> Result<RowPairs, RusticF
 // Step 3 of `join_impl`: the joined frame whose i-th row joins left
 // row `left_idx[i]` (none when null: a right-only row of an outer join)
 // with right row `right_idx[i]` (none when null). The keys must have been
-// checked as `join_impl` checks them.
+// checked as `check_keys` checks them.
 fn join_columns(
     left: &DataFrame,
     right: &DataFrame,

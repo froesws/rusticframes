@@ -22,10 +22,10 @@
 //! of the whole left side; callers then join the whole input eagerly for
 //! the eager result or error.
 
-use super::{JoinOptions, JoinType, join_columns, join_keys};
+use super::{JoinOptions, JoinType, check_key_names, check_keys, join_columns, join_keys};
 use crate::dataframe::keys::value_range;
 use crate::kernels::agg::Kernels;
-use crate::utils::{KeyColumn, KeyDomain, NA_KEY, NumKey, key_domain, key_int};
+use crate::utils::{KeyColumn, NA_KEY, NumKey, key_int};
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, ArrowPrimitiveType, BooleanBufferBuilder, PrimitiveArray, UInt32Array};
@@ -266,13 +266,7 @@ impl<'a> JoinBuild<'a> {
         options: JoinOptions,
         room: usize,
     ) -> Result<JoinBuild<'a>, RusticFramesError> {
-        if left_on.is_empty() || left_on.len() != right_on.len() {
-            return Err(RusticFramesError::OperationNotSupported(format!(
-                "join needs the same non-zero number of keys on both sides, got {} and {}",
-                left_on.len(),
-                right_on.len()
-            )));
-        }
+        check_key_names(left_on, right_on)?;
         let rows = right.shape().0;
         if rows >= NONE as usize {
             return Err(RusticFramesError::IndexOutOfBounds(rows));
@@ -418,18 +412,11 @@ impl<'a> JoinBuild<'a> {
     // The composite key of each row of `left`, `NO_KEY` for a row whose
     // keys cannot match.
     fn left_keys(&self, left: &DataFrame) -> Result<Vec<u64>, RusticFramesError> {
+        let left_on: Vec<&str> = self.left_on.iter().map(String::as_str).collect();
+        let right_on: Vec<&str> = self.right_on.iter().map(String::as_str).collect();
+        let pairs = check_keys(left, self.right, &left_on, &right_on)?;
         let mut folded: Option<Vec<u64>> = None;
-        for (j, (name, numbering)) in self.left_on.iter().zip(&self.keys).enumerate() {
-            let col = left.column(name)?;
-            let right = self.right.column(&self.right_on[j])?;
-            let domain = key_domain(col.dtype());
-            if domain == KeyDomain::Unsupported || domain != key_domain(right.dtype()) {
-                return Err(RusticFramesError::TypeMismatch(format!(
-                    "incompatible join keys: left {:?} vs right {:?} (cast one side to a common type first)",
-                    col.dtype(),
-                    right.dtype()
-                )));
-            }
+        for (j, (&(col, _), numbering)) in pairs.iter().zip(&self.keys).enumerate() {
             let ids = numbering.ids_of(col, self.options)?;
             folded = Some(match folded {
                 None => widen(&ids),
