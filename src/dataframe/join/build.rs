@@ -716,6 +716,7 @@ impl SlotRows {
 #[cfg(test)]
 mod tests {
     use super::{JoinBuild, JoinOptions, JoinType};
+    use crate::dataframe::join_reference::{RefHow, reference_join};
     use crate::test_util::{Lcg, assert_bit_identical};
     use crate::{DataFrame, RusticFramesError, Series};
     use arrow::array::{
@@ -773,19 +774,21 @@ mod tests {
         DataFrame::concat(&parts)
     }
 
-    fn eager(
+    // The independent reference join, not the eager join: the eager join
+    // may share its engine with `JoinBuild`.
+    fn reference(
         left: &DataFrame,
         right: &DataFrame,
         on: (&[&str], &[&str]),
         how: JoinType,
         options: JoinOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        let join = match how {
-            JoinType::Inner => DataFrame::join_inner_with,
-            JoinType::Left => DataFrame::join_left_with,
-            JoinType::Outer => DataFrame::join_outer_with,
+        let how = match how {
+            JoinType::Inner => RefHow::Inner,
+            JoinType::Left => RefHow::Left,
+            JoinType::Outer => RefHow::Outer,
         };
-        join(left, right, on.0, on.1, options)
+        reference_join(left, right, on.0, on.1, how, options)
     }
 
     fn every_option() -> Vec<JoinOptions> {
@@ -803,13 +806,13 @@ mod tests {
     }
 
     // Asserts that `left` joined with `right` in parts, however it is cut,
-    // is the eager join bit for bit, with every kind and option, or fails
-    // when the eager join fails.
+    // is the reference join bit for bit, with every kind and option, or fails
+    // when the reference join fails.
     #[track_caller]
     fn check(left: &DataFrame, right: &DataFrame, on: (&[&str], &[&str])) {
         for options in every_option() {
             for how in HOWS {
-                let want = eager(left, right, on, how, options);
+                let want = reference(left, right, on, how, options);
                 for cut in cuts(left.shape().0) {
                     let got = in_parts(left, right, on, how, options, &cut);
                     let what = format!("{how:?} on {on:?}, {options:?}, cut before {cut:?}");
@@ -822,7 +825,9 @@ mod tests {
                             assert!(same.is_ok(), "{what}: the frames differ (see above)");
                         }
                         (Err(_), Err(_)) => {}
-                        (got, want) => panic!("{what}: {got:?}, but the eager join gives {want:?}"),
+                        (got, want) => {
+                            panic!("{what}: {got:?}, but the reference join gives {want:?}")
+                        }
                     }
                 }
             }
@@ -967,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn test_single_keys_of_every_kind_join_in_parts_like_eager() {
+    fn test_single_keys_of_every_kind_join_in_parts_like_the_reference() {
         let kinds = [
             "i32", "i64", "u8", "wide", "u64", "u64max", "i64max", "f64", "str", "date", "bool",
             "ts",
@@ -978,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn test_keys_of_other_dtypes_join_in_parts_like_eager() {
+    fn test_keys_of_other_dtypes_join_in_parts_like_the_reference() {
         // Integer widths, floats against integers both ways (a fraction or
         // NaN matches no integer), integers against far apart ones.
         for kinds in [
@@ -998,14 +1003,14 @@ mod tests {
     }
 
     #[test]
-    fn test_several_keys_join_in_parts_like_eager() {
+    fn test_several_keys_join_in_parts_like_the_reference() {
         check_kinds(&[("i32", "i64"), ("str", "str")]);
         check_kinds(&[("f64", "f64"), ("date", "date"), ("bool", "bool")]);
         check_kinds(&[("wide", "wide"), ("f64", "i32"), ("ts", "ts")]);
     }
 
     #[test]
-    fn test_keys_whose_ids_overflow_join_in_parts_like_eager() {
+    fn test_keys_whose_ids_overflow_join_in_parts_like_the_reference() {
         // Four integer keys spanning 300,000 values each: their composite
         // ids pass 2^64, so they are numbered again on the way.
         let span = |i: i64| vec![0, 299_999, i % 7, (i * 3) % 7, 5, 299_999, 0, 2];
@@ -1042,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn test_duplicate_keys_join_in_parts_like_eager() {
+    fn test_duplicate_keys_join_in_parts_like_the_reference() {
         // Many right rows per key, then none at all.
         let left = DataFrame::new(vec![
             Series::from(
@@ -1062,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn test_outer_join_parts_fail_where_eager_fails() {
+    fn test_outer_join_parts_fail_where_the_reference_fails() {
         // A UInt64 key above i64::MAX against Int64 keys: the outer join's
         // key column is Int64, which cannot hold it, matched or not.
         for big_on_left in [true, false] {
@@ -1077,7 +1082,7 @@ mod tests {
             let right = DataFrame::new(vec![r, Series::from("b", vec![1i32, 2, 3])]).unwrap();
             check(&left, &right, (&["k"], &["k"]));
             let on: (&[&str], &[&str]) = (&["k"], &["k"]);
-            assert!(eager(&left, &right, on, JoinType::Outer, JoinOptions::new()).is_err());
+            assert!(reference(&left, &right, on, JoinType::Outer, JoinOptions::new()).is_err());
         }
     }
 

@@ -3,6 +3,7 @@
 //! for outer joins). A missing key (null, and NaN in float columns) matches
 //! a missing key on the other side, as in pandas.
 
+use super::join_reference::{RefHow, ref_pairs, row_ids};
 use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
 
@@ -821,13 +822,6 @@ enum RefKey {
     Utf8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum RefHow {
-    Inner,
-    Left,
-    Outer,
-}
-
 // Logical keys: `None` is null; in float columns `card` stands for NaN and
 // `card + 1` for -0.0 (equal to 0.0).
 fn logical_keys(rng: &mut Lcg, n: usize, card: u64, float: bool) -> Vec<Option<u64>> {
@@ -901,51 +895,6 @@ fn ref_norm(kind: RefKey, key: Option<u64>, card: u64, options: JoinOptions) -> 
         Some(v) if kind == RefKey::Float64 && v == card + 1 => Some("0".to_string()),
         Some(v) => Some(v.to_string()),
     }
-}
-
-// The expected (left row, right row) pairs.
-fn ref_pairs(
-    left: &[Option<String>],
-    right: &[Option<String>],
-    how: RefHow,
-) -> Vec<(Option<i64>, Option<i64>)> {
-    let mut by_key: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
-    for (j, k) in right.iter().enumerate() {
-        if let Some(k) = k {
-            by_key.entry(k.as_str()).or_default().push(j);
-        }
-    }
-    let mut seen = vec![false; right.len()];
-    let mut out = Vec::new();
-    for (i, k) in left.iter().enumerate() {
-        match k.as_deref().and_then(|k| by_key.get(k)) {
-            Some(js) => {
-                for &j in js {
-                    seen[j] = true;
-                    out.push((Some(i as i64), Some(j as i64)));
-                }
-            }
-            None if how != RefHow::Inner => out.push((Some(i as i64), None)),
-            None => {}
-        }
-    }
-    if how == RefHow::Outer {
-        out.extend(
-            (0..right.len())
-                .filter(|&j| !seen[j])
-                .map(|j| (None, Some(j as i64))),
-        );
-    }
-    out
-}
-
-fn row_ids(df: &DataFrame, name: &str) -> Vec<Option<i64>> {
-    let arr = df
-        .column(name)
-        .unwrap()
-        .as_primitive::<arrow::array::Int64Array>()
-        .unwrap();
-    arr.iter().collect()
 }
 
 fn ref_join(
