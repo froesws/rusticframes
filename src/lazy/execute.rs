@@ -14,7 +14,7 @@
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
-use super::stream::{self, End, Morsels, Source};
+use super::stream::{self, End, Morsels, Source, join};
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -97,6 +97,21 @@ pub(crate) fn schema(plan: &LogicalPlan) -> Result<SchemaRef, RusticFramesError>
 // pipeline (`Mode::Stream`) runs where its last step would, after its
 // source, and gives that step's result or the chain's first error.
 fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
+    walk(plan, mode, 0)
+}
+
+/// How many walks deep (see [`walk`]) the inputs of a pipeline with joins
+/// still run in walks of their own, in parallel: a plan of any depth runs
+/// in bounded stack.
+const MAX_NESTED: usize = 8;
+
+// `run`, in a walk nested in `nested` others: a streamed pipeline with
+// joins runs its source and its joins' right inputs (each a walk of its
+// own) in parallel with `rayon`, while those are fewer than `MAX_NESTED`;
+// a Parquet scan source reads ahead meanwhile. The result does not
+// depend on their order; an error may, and makes `collect` run the plan
+// again without streaming.
+fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, RusticFramesError> {
     enum Step<'a> {
         // Run the node's inputs, then the node.
         Visit(&'a LogicalPlan),
@@ -127,6 +142,19 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
                         _ => None,
                     })
                     .collect();
+                if !rights.is_empty() && nested < MAX_NESTED {
+                    let inner = |plan: &LogicalPlan| walk(plan, mode, nested + 1);
+                    let run_rights = || each(&rights, inner);
+                    let morsels = morsels(mode);
+                    results.push(match scan {
+                        Some(scan) => stream::over_scan_after(scan, &ops, run_rights, end, morsels),
+                        None => {
+                            let (source, rights) = join(|| inner(source), run_rights);
+                            stream::over(Source::Frame(source?), &ops, rights?, end, morsels)
+                        }
+                    }?);
+                    continue;
+                }
                 todo.push(Step::Pipeline(scan, ops, end));
                 // The source first, then the right inputs in order.
                 todo.extend(rights.into_iter().rev().map(Step::Visit));
@@ -158,6 +186,21 @@ fn run(plan: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
         }
     }
     Ok(results.pop().expect("the walk leaves the plan's result"))
+}
+
+// `f` over each of `plans`, in parallel with `rayon`; the first error in
+// their order.
+fn each(
+    plans: &[&LogicalPlan],
+    f: impl Fn(&LogicalPlan) -> Result<DataFrame, RusticFramesError> + Sync,
+) -> Result<Vec<DataFrame>, RusticFramesError> {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        plans.par_iter().map(|plan| f(plan)).collect()
+    }
+    #[cfg(not(feature = "rayon"))]
+    plans.iter().map(|plan| f(plan)).collect()
 }
 
 // Whether a pipeline ends at `node`: a pipeline step or a join (the last

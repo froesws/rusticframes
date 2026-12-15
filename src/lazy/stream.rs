@@ -202,6 +202,77 @@ pub(super) fn over(
     end: End,
     morsels: Morsels,
 ) -> Result<DataFrame, RusticFramesError> {
+    over_loaded(source, None, ops, rights, end, morsels)
+}
+
+/// How many windows of a Parquet scan [`over_scan_after`] reads ahead
+/// while the pipeline's joins' right inputs run.
+const READ_AHEAD: usize = 2;
+
+/// [`over`] over the Parquet scan `scan`, with `rights` giving the results
+/// of the joins' right inputs: while they run, the scan's first windows
+/// are read (as the pipeline would read them, so results do not change),
+/// in parallel with `rayon`.
+pub(super) fn over_scan_after(
+    scan: &LogicalPlan,
+    ops: &[&LogicalPlan],
+    rights: impl FnOnce() -> Result<Vec<DataFrame>, RusticFramesError> + Send,
+    end: End,
+    morsels: Morsels,
+) -> Result<DataFrame, RusticFramesError> {
+    let LogicalPlan::ParquetScan {
+        path,
+        schema,
+        projection,
+    } = scan
+    else {
+        unreachable!("over_scan_after reads a Parquet scan")
+    };
+    let chunks = match scan_chunks(path, schema, projection.as_deref(), morsels.chunk_rows) {
+        Ok(chunks) if chunks.rows() > morsels.rows && !chunks.schema().fields().is_empty() => {
+            chunks
+        }
+        _ => return over(Source::Scan(scan), ops, rights()?, end, morsels),
+    };
+    let stop = AtomicBool::new(false);
+    let read = || {
+        let mut windows = Vec::new();
+        while windows.len() < READ_AHEAD.min(chunks.len()) && !stop.load(Ordering::Relaxed) {
+            match chunks.read(windows.len(), morsels.rows) {
+                Some(window) => windows.push(window),
+                None => break,
+            }
+        }
+        windows
+    };
+    let (rights, read) = join(
+        || {
+            let rights = rights();
+            stop.store(true, Ordering::Relaxed);
+            rights
+        },
+        read,
+    );
+    let ahead = Ahead { chunks, read };
+    over_loaded(Source::Scan(scan), Some(ahead), ops, rights?, end, morsels)
+}
+
+/// A Parquet scan's chunks, and the morsels of its first windows, read.
+struct Ahead {
+    chunks: ScanChunks,
+    read: Vec<Vec<DataFrame>>,
+}
+
+// `over`, with the scan's chunks, and its first windows, already read.
+fn over_loaded(
+    source: Source,
+    ahead: Option<Ahead>,
+    ops: &[&LogicalPlan],
+    rights: Vec<DataFrame>,
+    end: End,
+    morsels: Morsels,
+) -> Result<DataFrame, RusticFramesError> {
+    let mut ahead = ahead;
     let mut rights = rights.into_iter();
     let rights: Vec<Option<DataFrame>> = ops
         .iter()
@@ -226,7 +297,7 @@ pub(super) fn over(
             .collect();
         let held = match source {
             Source::Frame(df) => over_frame(df, &steps, end, morsels),
-            Source::Scan(scan) => over_scan(scan, &steps, end, morsels),
+            Source::Scan(scan) => over_scan(scan, ahead.take(), &steps, end, morsels),
         };
         match held {
             Outcome::Done(result) => return result,
@@ -260,8 +331,15 @@ fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outco
 }
 
 /// `ops` (pipeline steps, in the order they apply) over the Parquet scan
-/// `scan`, then `end`: the eager chain's result or error over `read_scan`.
-fn over_scan(scan: &LogicalPlan, ops: &[Op], end: End, morsels: Morsels) -> Outcome {
+/// `scan` (its chunks, and first windows, possibly read `ahead`), then
+/// `end`: the eager chain's result or error over `read_scan`.
+fn over_scan(
+    scan: &LogicalPlan,
+    ahead: Option<Ahead>,
+    ops: &[Op],
+    end: End,
+    morsels: Morsels,
+) -> Outcome {
     let LogicalPlan::ParquetScan {
         path,
         schema,
@@ -278,17 +356,27 @@ fn over_scan(scan: &LogicalPlan, ops: &[Op], end: End, morsels: Morsels) -> Outc
     }
     // The checks `read_scan` makes first (the file opens, its schema has
     // not changed), with its errors.
-    let chunks = match scan_chunks(path, schema, projection, morsels.chunk_rows) {
-        Ok(chunks) => chunks,
-        Err(e) => return Outcome::Done(Err(e)),
+    let (chunks, read) = match ahead {
+        Some(Ahead { chunks, read }) => (chunks, read),
+        None => match scan_chunks(path, schema, projection, morsels.chunk_rows) {
+            Ok(chunks) => (chunks, Vec::new()),
+            Err(e) => return Outcome::Done(Err(e)),
+        },
     };
     if chunks.rows() <= morsels.rows || chunks.schema().fields().is_empty() {
         return eager();
     }
     let filtered = ReadFilter::new(&chunks, ops, morsels.rows);
-    let load = |i: usize| match &filtered {
-        Some(filter) => filter.read(&chunks, i, morsels.rows),
-        None => Some(Window::new(chunks.read(i, morsels.rows)?)),
+    let read: Vec<Mutex<Option<Vec<DataFrame>>>> =
+        read.into_iter().map(|w| Mutex::new(Some(w))).collect();
+    let load = |i: usize| {
+        let ahead = read.get(i).and_then(|w| w.lock().ok()?.take());
+        match (&filtered, ahead) {
+            (Some(filter), Some(morsels)) => Some(filter.whole(i, morsels)),
+            (Some(filter), None) => filter.read(&chunks, i, morsels.rows),
+            (None, Some(morsels)) => Some(Window::new(morsels)),
+            (None, None) => Some(Window::new(chunks.read(i, morsels.rows)?)),
+        }
     };
     drive(chunks.len(), load, chunks.rows(), ops, end).unwrap_or_else(eager)
 }
@@ -423,6 +511,16 @@ impl<'a> ReadFilter<'a> {
         Some(2 * skipped > rows)
     }
 
+    // Chunk `i`, read whole as `morsels`, with the filter to run over each
+    // of them.
+    fn whole(&'a self, i: usize, morsels: Vec<DataFrame>) -> Window<'a> {
+        let _ = self.sparse[i].set(false);
+        let mut window = Window::new(morsels);
+        window.first = Some(Box::new(move |m, df| Some(self.filter(i, m, &df)?.0)));
+        window.done = 1;
+        window
+    }
+
     // Chunk `i` of `chunks` in morsels of `rows` rows, with the filter to
     // run over each, or filtered. `None` when it cannot be read or the
     // predicate fails. Called for each chunk in order, each call after the
@@ -438,13 +536,10 @@ impl<'a> ReadFilter<'a> {
                 false => self.drops_runs(i - 2)?,
             },
         };
-        let _ = self.sparse[i].set(sparse);
         if !sparse {
-            let mut window = Window::new(chunks.read(i, rows)?);
-            window.first = Some(Box::new(move |m, df| Some(self.filter(i, m, &df)?.0)));
-            window.done = 1;
-            return Some(window);
+            return Some(self.whole(i, chunks.read(i, rows)?));
         }
+        let _ = self.sparse[i].set(true);
         let tested = chunks.read_columns(i, rows, &self.tested)?;
         // Each morsel's predicate columns filtered, with its mask and its
         // rows.
@@ -861,8 +956,11 @@ fn slice(df: &DataFrame, range: Range<usize>) -> DataFrame {
     DataFrame::new(columns).expect("slices of one frame's columns")
 }
 
-// `(a(), b())`: in parallel with `rayon`.
-fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
+/// `(a(), b())`: in parallel with `rayon`.
+pub(super) fn join<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
     #[cfg(feature = "rayon")]
     {
         rayon::join(a, b)
