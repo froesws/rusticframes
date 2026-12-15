@@ -596,7 +596,9 @@ in slices of 65,536 rows and adds the slices' float sums in order, so its
 float sums and means are rounded differently from the eager ones, which can
 change more than the last digits when values cancel or overflow (and the
 mean of `Int64` values above 2^53 is accumulated in `f64` per slice). The
-result is the same on every run and thread count;
+result is the same on every run and thread count (it depends on where the
+slices begin, which after a streamed join are the rows each slice of its left
+input joined);
 `OptimizeOptions::streaming(false)` gives the eager bits. Groups, keys, counts, integer sums, minima and maxima
 are exact.
 
@@ -627,14 +629,20 @@ unknown column, while the eager chain stops at the overflow.
 Not yet in this release:
 
 - **Streaming only for some steps**: `collect()` streams by default (see
-  `OptimizeOptions::streaming`). A chain of `filter`, `select` and
-  `with_columns` over one source (a frame, a Parquet scan, or the output of
-  a join, sort or other step that needs its whole input) runs over slices
-  of 65,536 rows in parallel when it has a filter or ends in a group-by,
-  and a group-by aggregates each slice and merges the partial results. Joins, sorts,
-  top-k, `head` and `concat` do not stream: they run as eager breakers over
-  their whole collected input, and a chain without a filter that does not
-  end in a group-by runs step by step, as the eager API does.
+  `OptimizeOptions::streaming`). A chain of `filter`, `select`,
+  `with_columns` and inner, left and outer joins over one source (a frame,
+  a Parquet scan, or the output of a sort or other step that needs its
+  whole input) runs over slices of 65,536 rows in parallel when it has a
+  filter or a join, or ends in a group-by, and a group-by aggregates each
+  slice and merges the partial results. A join collects its right input
+  (while the chain's source and the other joins' right inputs run), builds
+  a table of it once, and joins each slice of its left input, in the eager
+  join's row order; when its right input has more than twice as many rows
+  as the rows that reach it, it joins them whole once the source ends, as
+  the eager join builds on the smaller side. Sorts, top-k, `head` and
+  `concat` do not stream: they run as eager breakers over their whole
+  collected input, and a chain without a filter or a join that does not end
+  in a group-by runs step by step, as the eager API does.
 - **Filtering inside the Parquet reader only for long runs**: a streamed
   filter right above `SCAN PARQUET` decodes its own columns first and the
   others only for the rows it keeps once it has dropped most rows of a

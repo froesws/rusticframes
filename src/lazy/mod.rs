@@ -218,30 +218,47 @@
 //! # Streaming
 //!
 //! [`collect`](LazyFrame::collect) streams by default: each chain of
-//! filters, `select`s and `with_columns` over one source (a Parquet scan,
-//! a frame, or the result of a step that needs its whole input) runs as a
-//! pipeline when it has a filter or ends in a group-by (one without steps
-//! included). The source is cut into slices of 65,536 rows, which go
-//! through the whole chain in parallel (with the `rayon` feature, on the
-//! current thread pool); a Parquet file is decoded a chunk of row groups
-//! at a time, the next chunk while the slices of the last one go through
-//! the chain. When a chain over a scan starts with a filter that dropped
-//! most rows of a chunk in long runs (as a filter on the column a file is
-//! sorted by does), the next chunks decode the filter's columns first and
-//! the others only for the rows it keeps, skipping the pages that hold
-//! none; the slices, and so the results, are the same. The steps of a chain are never materialized over the whole
-//! input, and a filtered scan never holds the rows it drops. The slices
-//! are then stacked in order or, when the chain ends in a group-by,
-//! aggregated each on its own, and the partial aggregates merged in the
-//! slices' order. A chain without a filter that does not end in a
-//! group-by keeps every row: it runs as without streaming, which shares
-//! the columns it does not change. Steps that need their whole input
-//! (join, sort, top-k, head, concat) run over the collected rows, as
-//! without streaming.
+//! filters, `select`s, `with_columns` and inner, left and outer joins over
+//! one source (a Parquet scan, a frame, or the result of a step that needs
+//! its whole input; a join's chain is the one of its left input) runs as a
+//! pipeline when it has a filter or a join, or ends in a group-by (one
+//! without steps included). The source is cut into slices of 65,536 rows,
+//! which go through the whole chain in parallel (with the `rayon` feature,
+//! on the current thread pool); a Parquet file is decoded a chunk of row
+//! groups at a time, the next chunk while the slices of the last one go
+//! through the chain. When a chain over a scan starts with a filter that
+//! dropped most rows of a chunk in long runs (as a filter on the column a
+//! file is sorted by does), the next chunks decode the filter's columns
+//! first and the others only for the rows it keeps, skipping the pages
+//! that hold none; the slices, and so the results, are the same. The steps
+//! of a chain are never materialized over the whole input, and a filtered
+//! scan never holds the rows it drops. The slices are then stacked in
+//! order or, when the chain ends in a group-by, aggregated each on its
+//! own, and the partial aggregates merged in the slices' order. A chain
+//! without a filter or a join that does not end in a group-by keeps every
+//! row: it runs as without streaming, which shares the columns it does not
+//! change. Steps that need their whole input (sort, top-k, head, concat)
+//! run over the collected rows, as without streaming, and so is a join's
+//! right input collected.
+//!
+//! A join's right input runs first, in parallel with the chain's source
+//! and the other joins' right inputs (a scan source reads its first
+//! chunks meanwhile); the join then builds a table of the right rows once,
+//! and each slice of the left input looks its keys up in it. Its rows come
+//! in the eager join's order: the left rows in order, each with its
+//! matching right rows in theirs, then, for an outer join, the right rows
+//! no slice matched, in their order, through the steps after the join.
+//! The eager join builds its table on the left input instead when the
+//! right one has more than twice as many rows, and orders its result
+//! accordingly: so the rows that reach a join are held back until they
+//! are at least half as many as the right input's (the join then builds on
+//! the right, and they go on), or until the source ends: they are then
+//! the join's whole left input, which it joins as without streaming, and
+//! the steps after it stream over the result.
 //!
 //! Streaming changes no error, and no result but the float sums and means
-//! of group-bys. Each streamed step computes a row
-//! from that row alone and the slices are stacked in their order, so a
+//! of group-bys. Each streamed step computes a row from that row alone
+//! (and a join's table) and the slices are stacked in their order, so a
 //! chain's rows are the same bit for bit. A streamed group-by gives the
 //! same groups in the same order, with the same keys, names and dtypes,
 //! and the same counts, integer sums, minima and maxima. But it adds the
@@ -257,14 +274,20 @@
 //! slice, so it can differ too. The result depends on where the slices
 //! begin, so on the rows the group-by's input has: a rewrite that changes
 //! them (a filter moved below a join, sort or concat under the group-by)
-//! can change it too. It never depends on the number of threads, on
-//! `rayon`, or on the order in which slices finish.
+//! can change it too, and so does a join, whose slices are the rows each
+//! slice of its left input joined (and its unmatched right rows, after
+//! them), or the slices of its result when it joined its whole left
+//! input. It never depends on the number of threads, on `rayon`, or on
+//! the order in which slices finish.
 //!
 //! When a slice fails, or when the sum of an integer column over a slice
 //! leaves `i64` (or `u64`), the chain runs again over its whole input
 //! without streaming, so the error is the eager chain's (an overflow at
 //! the same row index, the first failing expression of a `select`, a
 //! group's sum that does not fit) and a group whose sum fits is summed.
+//! A query with a join that fails streamed runs again whole without
+//! streaming, as its right inputs ran before the steps under its left
+//! input: so its error too is the eager chain's.
 //!
 //! One exception: a `Utf8` column of a Parquet file holding more than
 //! 2 GiB of text cannot be read whole (its `i32` offsets overflow), so
