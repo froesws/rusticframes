@@ -34,6 +34,9 @@ mod agg_tests;
 mod zero_row_tests;
 
 #[cfg(test)]
+mod join_edge_tests;
+
+#[cfg(test)]
 mod join_reference;
 
 #[cfg(test)]
