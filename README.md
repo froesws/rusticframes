@@ -708,12 +708,6 @@ All listed types can be used as group-by and join keys.
 
 MIT — see [LICENSE](LICENSE).
 
-## Roadmap
-
-Planned improvements for the next release:
-
-- **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
-
 ## Architecture
 
 RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, zero-copy slicing, and ecosystem interoperability with Parquet, Flight, and IPC.

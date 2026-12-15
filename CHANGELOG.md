@@ -76,10 +76,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `is_in` on strings compares bytes and writes a bit-packed mask, in parallel with `rayon` (6M rows: 99 to 6 ms).
 - Row selection (`filter`, `filter_by_mask`, sorts, joins) takes the columns in parallel with `rayon`, and filtering uses Arrow's filter kernel.
 
-### Planned
-
-- **GPU support (exploratory)** — evaluate offloading compute-heavy kernels to the GPU.
-
 ## [0.1.0] - 2026-09-10
 
 Initial release.
