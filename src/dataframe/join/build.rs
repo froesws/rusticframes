@@ -29,7 +29,7 @@ use crate::utils::{KeyColumn, KeyDomain, NA_KEY, NumKey, key_domain, key_int};
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, ArrowPrimitiveType, BooleanBufferBuilder, PrimitiveArray, UInt32Array};
-use arrow::buffer::{NullBuffer, ScalarBuffer};
+use arrow::buffer::{BooleanBuffer, NullBuffer, ScalarBuffer};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -122,6 +122,24 @@ enum SlotRows {
     Many { offsets: Vec<u32>, rows: Vec<u32> },
 }
 
+/// Row pairs of a join: left row `lefts[i]` with right row `rights[i]`,
+/// none where `valid` (when there) is unset.
+pub(crate) struct RowPairs {
+    pub(crate) lefts: Vec<u32>,
+    pub(crate) rights: Vec<u32>,
+    pub(crate) valid: Option<BooleanBuffer>,
+}
+
+impl RowPairs {
+    /// The left and right row indices, null where a row has none.
+    pub(crate) fn into_arrays(self) -> (UInt32Array, UInt32Array) {
+        let nulls = self.valid.map(NullBuffer::new);
+        let lefts = UInt32Array::new(ScalarBuffer::from(self.lefts), None);
+        let rights = UInt32Array::new(ScalarBuffer::from(self.rights), nulls);
+        (lefts, rights)
+    }
+}
+
 impl<'a> JoinBuild<'a> {
     /// The right side `right` of a join of kind `how` on the key columns
     /// `left_on` (of the left side) and `right_on` (of `right`), with
@@ -191,8 +209,17 @@ impl<'a> JoinBuild<'a> {
         #[cfg(test)]
         PARTS_PROBED.fetch_add(1, Ordering::Relaxed);
         let _ = self.template.get_or_init(|| left.head(0));
+        self.probed.fetch_add(left.shape().0, Ordering::Relaxed);
+        let (lefts, rights) = self.pairs(left)?.into_arrays();
+        self.columns(left, &lefts, &rights)
+    }
+
+    /// The row pairs of [`JoinBuild::probe`]: each row of `left` (a part of
+    /// the left side) with the right rows it matches, in right-row order,
+    /// or, unless the join is inner, with none when it matches nothing.
+    /// For an outer join, marks the right rows matched.
+    pub(crate) fn pairs(&self, left: &DataFrame) -> Result<RowPairs, RusticFramesError> {
         let rows = left.shape().0;
-        self.probed.fetch_add(rows, Ordering::Relaxed);
         let keys = self.left_keys(left)?;
         let unmatched_kept = self.how != JoinType::Inner;
         let (mut lefts, mut rights) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
@@ -228,10 +255,12 @@ impl<'a> JoinBuild<'a> {
                 }
             }
         }
-        let nulls = valid.map(|mut v| NullBuffer::new(v.finish()));
-        let lefts = UInt32Array::new(ScalarBuffer::from(lefts), None);
-        let rights = UInt32Array::new(ScalarBuffer::from(rights), nulls);
-        self.columns(left, &lefts, &rights)
+        let valid = valid.map(|mut v| v.finish());
+        Ok(RowPairs {
+            lefts,
+            rights,
+            valid,
+        })
     }
 
     /// For an outer join, after every part was probed: the right rows no
