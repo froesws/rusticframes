@@ -26,7 +26,9 @@ use super::{
     group_arg_extremes, group_sum_counts, group_sums, group_sums_exact,
 };
 use crate::dtype::{unsupported, with_primitive_type};
-use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array, PrimitiveArray};
+use arrow::array::{
+    Array, ArrayRef, AsArray, Float64Array, Int64Array, PrimitiveArray, UInt64Array,
+};
 use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type, UInt64Type};
 use std::sync::Arc;
 
@@ -239,37 +241,34 @@ impl State {
                 agg.kind.name()
             ))
         };
-        let float_sums = |sums: &ArrayRef| group_sums(groups, f64s(sums), false);
-        let counts = |counts: &ArrayRef| {
-            group_sums_exact::<Int64Type, i64>(groups, i64s(counts)).ok_or_else(overflow)
+        let float_sums = |sums: &ArrayRef| -> ArrayRef {
+            Arc::new(Float64Array::from(group_sums(groups, f64s(sums), false)))
         };
-        Ok(match self {
-            State::Exact(totals) => match totals.data_type() {
-                DataType::Int64 => Series::from(name, counts(&totals)?),
+        let counts = |counts: &ArrayRef| -> Result<ArrayRef, RusticFramesError> {
+            let sums = group_sums_exact::<Int64Type, i64>(groups, i64s(counts));
+            Ok(Arc::new(Int64Array::from(sums.ok_or_else(overflow)?)))
+        };
+        // The state of the group-by's rows taken as one part.
+        let whole = match self {
+            State::Exact(totals) => State::Exact(match totals.data_type() {
+                DataType::Int64 => counts(&totals)?,
                 DataType::UInt64 => {
                     let totals = totals.as_any().downcast_ref().ok_or_else(mismatch)?;
                     let sums = group_sums_exact::<UInt64Type, u64>(groups, totals);
-                    Series::from(name, sums.ok_or_else(overflow)?)
+                    Arc::new(UInt64Array::from(sums.ok_or_else(overflow)?))
                 }
                 _ => return Err(mismatch()),
+            }),
+            State::FloatSum { sums, narrow } => State::FloatSum {
+                sums: float_sums(&sums),
+                narrow,
             },
-            State::FloatSum { sums, narrow } => {
-                let sums = float_sums(&sums);
-                if narrow {
-                    // Rounded to f32 once per group, as `agg` does.
-                    Series::from(name, sums.into_iter().map(|v| v as f32).collect::<Vec<_>>())
-                } else {
-                    Series::from(name, sums)
-                }
-            }
             State::Mean { sums, counts: n } => {
                 let n = counts(&n)?;
-                let means: Vec<f64> = float_sums(&sums)
-                    .iter()
-                    .zip(&n)
-                    .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
-                    .collect();
-                Series::from(name, means)
+                State::Mean {
+                    sums: float_sums(&sums),
+                    counts: n,
+                }
             }
             State::Extreme(column) => {
                 let is_max = agg.kind == AggKind::Max;
@@ -281,9 +280,38 @@ impl State {
                 );
                 let idx = crate::utils::opt_indices_to_u32(&winners)?;
                 let values = crate::utils::take_rows(column.data().as_ref(), &idx)?;
-                column.derived(name, values)
+                State::Extreme(column.with_data(values))
             }
-        })
+        };
+        Ok(whole.column(name))
+    }
+
+    // The aggregate's column, named `name`, from the state of one part,
+    // whose groups are the column's rows: float sums are rounded to the
+    // column's type and means divided here.
+    fn column(self, name: &str) -> Series {
+        match self {
+            State::Exact(totals) => Series::new(name, totals),
+            State::FloatSum { sums, narrow } => {
+                if narrow {
+                    // Accumulated in f64, rounded to f32 once per group.
+                    let sums: Vec<f32> = f64s(&sums).values().iter().map(|&v| v as f32).collect();
+                    Series::from(name, sums)
+                } else {
+                    Series::new(name, sums)
+                }
+            }
+            State::Mean { sums, counts } => {
+                let means: Vec<f64> = f64s(&sums)
+                    .values()
+                    .iter()
+                    .zip(i64s(&counts).values())
+                    .map(|(&s, &c)| if c > 0 { s / c as f64 } else { f64::NAN })
+                    .collect();
+                Series::from(name, means)
+            }
+            State::Extreme(column) => column.derived(name, column.data().clone()),
+        }
     }
 }
 
