@@ -19,8 +19,8 @@
 //! A part fails as the eager join would over that part's rows (an outer
 //! join's key that does not fit the keys' common type), and
 //! [`JoinBuild::fits`] says whether the eager join would fail on the size
-//! of the whole left side; callers then join the whole input eagerly for
-//! the eager result or error.
+//! of the whole left side (`u32::MAX` rows or more); callers then join the
+//! whole input eagerly for the eager result or error.
 
 use super::{JoinOptions, JoinType, check_key_names, check_keys, join_columns, join_keys};
 use crate::dataframe::keys::value_range;
@@ -372,13 +372,13 @@ impl<'a> JoinBuild<'a> {
     }
 
     /// Whether the eager join of the rows probed so far with the right side
-    /// would not fail on their number: its row indices must fit `u32`, and
-    /// a join on several keys must have fewer than `u32::MAX` rows on both
-    /// sides together.
+    /// would not fail on their number: they must be fewer than `u32::MAX`
+    /// (which is no row index), and a join on several keys must have fewer
+    /// than `u32::MAX` rows on both sides together.
     pub(crate) fn fits(&self) -> bool {
         let probed = self.probed.load(Ordering::Relaxed);
         let limit = u32::MAX as usize;
-        probed <= limit && (self.keys.len() == 1 || probed + self.right.shape().0 < limit)
+        probed < limit && (self.keys.len() == 1 || probed + self.right.shape().0 < limit)
     }
 
     /// Whether the composite keys of the right rows were numbered again on
@@ -1191,7 +1191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M4: join build row limit not fixed yet"]
     fn test_a_join_build_stops_at_the_eager_joins_row_limit() {
         // The eager join fails from `u32::MAX` rows on a side, as `u32::MAX`
         // is no row index.
