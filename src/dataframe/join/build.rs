@@ -1191,6 +1191,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "M4: join build row limit not fixed yet"]
+    fn test_a_join_build_stops_at_the_eager_joins_row_limit() {
+        // The eager join fails from `u32::MAX` rows on a side, as `u32::MAX`
+        // is no row index.
+        let right = DataFrame::new(vec![Series::from("k", vec![1i32, 2])]).unwrap();
+        let build =
+            JoinBuild::new(&right, &["k"], &["k"], JoinType::Inner, JoinOptions::new()).unwrap();
+        build.set_probed(u32::MAX as usize - 1);
+        assert!(build.fits());
+        build.set_probed(u32::MAX as usize);
+        assert!(!build.fits());
+    }
+
+    #[test]
     fn test_the_parts_of_a_long_join_fit() {
         let right = DataFrame::new(vec![Series::from("k", vec![1i32, 2])]).unwrap();
         let left = DataFrame::new(vec![Series::from("k", vec![2i32; 100])]).unwrap();
