@@ -1,4 +1,5 @@
-//! Group-bys in parts, for the streaming executor.
+//! Group-bys in parts, for the streaming executor, and the aggregate
+//! states that the eager group-by's `agg` also runs on.
 //!
 //! A frame cut into consecutive parts is aggregated one part at a time
 //! ([`partial`]), and the partials, merged in the parts' order
