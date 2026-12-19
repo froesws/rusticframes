@@ -141,9 +141,7 @@ pub mod membership;
 pub mod null_utils;
 
 #[cfg(test)]
-mod comparison_tests;
-#[cfg(test)]
-mod unit_test;
+mod tests;
 
 /// A named, strongly-typed column of data backed by an Apache Arrow array.
 ///

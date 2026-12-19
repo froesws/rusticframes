@@ -19,31 +19,7 @@ pub mod shuffle;
 pub mod sort;
 
 #[cfg(test)]
-mod unit_test;
-
-#[cfg(test)]
-mod groupby_bits_tests;
-
-#[cfg(test)]
-mod groupby_tests;
-
-#[cfg(test)]
-mod agg_tests;
-
-#[cfg(test)]
-mod zero_row_tests;
-
-#[cfg(test)]
-mod join_edge_tests;
-
-#[cfg(test)]
-mod join_reference;
-
-#[cfg(test)]
-mod join_tests;
-
-#[cfg(test)]
-mod sort_tests;
+mod tests;
 
 /// A tabular collection of named, equal-length columns ([`Series`]).
 ///

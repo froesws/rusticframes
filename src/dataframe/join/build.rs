@@ -820,7 +820,7 @@ impl SlotRows {
 #[cfg(test)]
 mod tests {
     use super::{JoinBuild, JoinOptions, JoinType};
-    use crate::dataframe::join_reference::{RefHow, reference_join};
+    use crate::dataframe::tests::join_reference::{RefHow, reference_join};
     use crate::test_util::{Lcg, assert_bit_identical};
     use crate::{DataFrame, RusticFramesError, Series};
     use arrow::array::{
