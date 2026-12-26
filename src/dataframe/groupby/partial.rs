@@ -182,14 +182,27 @@ pub(crate) fn merge(
     let rows = parts.iter().map(|p| p.rows).sum();
     let grouped = DataFrame::new(key_columns)?.grouped(keys, options, rows)?;
     let names = grouped.agg_names(aggs)?;
-    let columns = aggs
-        .iter()
-        .zip(&names)
-        .enumerate()
-        .map(|(j, (agg, name))| {
-            let states: Vec<&State> = parts.iter().map(|p| &p.states[j]).collect();
-            State::concat(&states)?.finish(&grouped, agg, name)
-        })
+    // Each aggregate is finished on its own, so they can run on several
+    // threads: every one sums its groups in the parts' order whatever the
+    // schedule, and the columns keep the aggregates' order.
+    let finish = |(j, (agg, name)): (usize, (&AggExpr, &String))| {
+        let states: Vec<&State> = parts.iter().map(|p| &p.states[j]).collect();
+        State::concat(&states)?.finish(&grouped, agg, name)
+    };
+    let jobs: Vec<_> = aggs.iter().zip(&names).enumerate().collect();
+    #[cfg(feature = "rayon")]
+    let columns = if jobs.len() > 1 && rows >= crate::utils::PAR_MIN_LEN {
+        use rayon::prelude::*;
+        jobs.into_par_iter()
+            .map(finish)
+            .collect::<Result<Vec<_>, _>>()
+    } else {
+        jobs.into_iter().map(finish).collect::<Result<Vec<_>, _>>()
+    }?;
+    #[cfg(not(feature = "rayon"))]
+    let columns = jobs
+        .into_iter()
+        .map(finish)
         .collect::<Result<Vec<_>, _>>()?;
     grouped.with_keys(columns)
 }
