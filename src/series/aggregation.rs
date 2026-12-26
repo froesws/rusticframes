@@ -89,10 +89,15 @@ impl AggOptions {
 /// count.
 ///
 /// A value is missing when it is null or, in a float column, NaN, as
-/// pandas' `isna` and the rest of this crate see it. The default,
-/// [`CountMode::Valid`], is pandas' `count`; the other modes are those of
-/// Arrow's `count` (`only_null`, `all`). Arrow takes NaN for a value: the
-/// `count_with_options` methods with [`AggOptions::skipna`]`(false)` do too.
+/// pandas' `isna` and this crate's aggregations, sorts and group-by keys
+/// see it. The default, [`CountMode::Valid`], is pandas' `count`; the other
+/// modes are those of Arrow's `count` (`only_null`, `all`). Arrow takes NaN
+/// for a value: the `count_with_options` methods with
+/// [`AggOptions::skipna`]`(false)` do too.
+///
+/// `is_null`, `is_not_null` (of [`Series`] and [`Expr`](crate::Expr)) and
+/// [`Series::drop_null`] follow Arrow: NaN is not null for them, so a filter
+/// on `is_not_null` keeps the NaN values that `count` skips.
 ///
 /// # Examples
 ///
@@ -400,7 +405,8 @@ impl Series {
     /// Number of values that are not missing: neither null nor, in a float
     /// column, NaN, like pandas' `Series.count()`. [`Series::len`] counts
     /// every element, [`Series::count_with`] the missing ones, and
-    /// [`Series::count_non_null`] counts NaN as a value, as Arrow does.
+    /// [`Series::count_non_null`] counts NaN as a value, as Arrow does, and
+    /// so do the masks of [`Series::is_null`] and [`Series::is_not_null`].
     ///
     /// # Examples
     ///

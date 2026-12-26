@@ -151,7 +151,8 @@ in a float column), like pandas' `count`, for any dtype;
 `count_with(CountMode::Null)` counts the missing ones and
 `count_with(CountMode::All)` every element, like `len()`.
 `count_with_options(mode, AggOptions::new().skipna(false))` takes NaN for a
-value, as Arrow does.
+value, as Arrow does. `is_null`, `is_not_null` and `drop_null` follow Arrow
+too: NaN is not null for them.
 
 ```rust
 let s = Series::from("vals", vec![10i32, 20, 30, 40]);
@@ -433,8 +434,9 @@ The plan steps are `filter`, `select`, `with_columns`, `group_by` /
 `group_by_columns` / `group_by_with` followed by `agg([...])` or
 `count`/`size`/`sum`/`mean`/`min`/`max` (and `count_with`/
 `count_with_options`/`sum_with`/`mean_with`), `sort_by*`,
-`sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/`join_outer` families (`_on` for several keys,
-`_with` for `JoinOptions`), and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
+`sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/
+`join_outer` families (`_on` for several keys, `_with` for `JoinOptions`),
+and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
 names and dtypes without reading any data.
 
 `explain()` prints the plan as built, one node per line with its inputs
