@@ -631,7 +631,7 @@ fn random_agg(rng: &mut StdRng, df: &DataFrame, i: usize) -> AggExpr {
         5 if df.shape().1 > 0 => {
             let all = columns(df, |_| true);
             let mode = *pick(rng, &[CountMode::Valid, CountMode::Null, CountMode::All]);
-            AggExpr::count_with(pick_name(rng, &all), mode)
+            AggExpr::count_with_options(pick_name(rng, &all), mode, agg_options(rng))
         }
         _ => AggExpr::size(),
     };

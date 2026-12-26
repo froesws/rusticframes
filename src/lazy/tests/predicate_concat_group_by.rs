@@ -279,6 +279,45 @@ fn test_a_filter_on_an_aggregate_stays() {
     );
 }
 
+#[test]
+fn test_a_filter_on_a_count_stays() {
+    let df = df();
+    let p = col("b_count").gt(lit(1));
+    let eager = df
+        .group_by("c")
+        .and_then(|g| g.count("b"))
+        .and_then(|d| d.filter(p.clone()));
+    let kept = eager.as_ref().unwrap().shape().0;
+    let groups = df.group_by("c").unwrap().size().unwrap().shape().0;
+    assert!(0 < kept && kept < groups, "{kept} of {groups} groups kept");
+    assert_pushed(
+        &df.lazy().group_by("c").count("b").filter(p.clone()),
+        eager,
+        &format!("FILTER b_count > 1\n  AGGREGATE BY [c] [count(b)]\n    {DF}\n"),
+    );
+    // An input column already named `v_count`: the filter reads the count.
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["x", "y", "x"]),
+        Series::from("v", vec![Some(1.0), None, Some(2.0)]),
+        Series::from("v_count", vec![0i64, 9, 0]),
+    ])
+    .unwrap();
+    let p = col("v_count").gt(lit(1));
+    let eager = df
+        .group_by("k")
+        .and_then(|g| g.count("v"))
+        .and_then(|d| d.filter(p.clone()));
+    let out = eager.as_ref().unwrap();
+    assert_eq!(out.column_names(), ["k", "v_count"]);
+    assert_eq!(out.shape().0, 1);
+    assert_eq!(out.row(0).unwrap(), ["x", "2"]);
+    assert_pushed(
+        &df.lazy().group_by("k").count("v").filter(p.clone()),
+        eager,
+        "FILTER v_count > 1\n  AGGREGATE BY [k] [count(v)]\n    DATAFRAME [k, v, v_count] (3 rows)\n",
+    );
+}
+
 // Keys `k` (two groups) and an `i64` value column whose sum overflows in
 // group "x".
 fn overflowing() -> DataFrame {

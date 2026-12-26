@@ -970,6 +970,76 @@ fn test_counts_of_doubly_encoded_floats_stream_like_eager() {
 }
 
 #[test]
+fn test_counts_of_sliced_encoded_columns_stream_like_eager() {
+    use arrow::array::{
+        ArrayRef, DictionaryArray, Float16Array, Int32Array, RunArray, StringArray,
+    };
+    use arrow::datatypes::{ArrowPrimitiveType, Float16Type, Int32Type};
+    use std::sync::Arc;
+    type Half = <Float16Type as ArrowPrimitiveType>::Native;
+    let half = |values: &[Option<f32>]| {
+        Float16Array::from_iter(values.iter().map(|v| v.map(Half::from_f32)))
+    };
+    let (one, nan) = (Some(1.0), Some(f32::NAN));
+    // Rows 1.. of each are 1.0, NaN, null, null, NaN, 1.0, 1.0.
+    let plain = half(&[nan, one, nan, None, None, nan, one, one]);
+    let keys = [1, 0, 1, 2, 2, 1, 0, 0].map(Some);
+    let dict = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from_iter(keys),
+        Arc::new(half(&[one, nan, None])),
+    )
+    .unwrap();
+    let runs = RunArray::<Int32Type>::try_new(
+        &Int32Array::from(vec![1, 2, 3, 5, 6, 8]),
+        &half(&[nan, one, nan, None, nan, one]),
+    )
+    .unwrap();
+    // A string has no NaN: only the nulls in the values are missing.
+    let strings = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from_iter(keys),
+        Arc::new(StringArray::from(vec![Some("a"), Some("NaN"), None])),
+    )
+    .unwrap();
+    let aggs = [
+        AggExpr::count("v"),
+        AggExpr::count_with("v", CountMode::Null).alias("missing"),
+        AggExpr::count_with_options("v", CountMode::Null, AggOptions::new().skipna(false))
+            .alias("nulls"),
+    ];
+    let columns: [(ArrayRef, [[&str; 4]; 3]); 4] = {
+        let floats = [
+            ["a", "1", "1", "0"],
+            ["b", "1", "1", "1"],
+            ["c", "1", "2", "1"],
+        ];
+        let texts = [
+            ["a", "2", "0", "0"],
+            ["b", "1", "1", "1"],
+            ["c", "2", "1", "1"],
+        ];
+        [
+            (Arc::new(plain), floats),
+            (Arc::new(dict), floats),
+            (Arc::new(runs), floats),
+            (Arc::new(strings), texts),
+        ]
+    };
+    for (data, want) in columns {
+        let df = DataFrame::new(vec![
+            Series::from("k", vec!["a", "c", "b", "c", "a", "b", "c"]),
+            Series::new("v", data.slice(1, 7)),
+        ])
+        .unwrap();
+        let eager = df.group_by("k").and_then(|g| g.agg(&aggs));
+        let out = eager.as_ref().unwrap();
+        for (row, want) in want.iter().enumerate() {
+            assert_eq!(out.row(row).unwrap(), want, "{}", data.data_type());
+        }
+        check(&df.lazy().group_by("k").agg(&aggs), eager);
+    }
+}
+
+#[test]
 fn test_default_morsels_stream_large_counts() {
     // 150,000 rows in three morsels: few groups, many, and one per row, so
     // the merge also finishes on several threads.

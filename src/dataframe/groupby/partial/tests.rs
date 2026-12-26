@@ -181,6 +181,10 @@ fn every_agg() -> Vec<AggExpr> {
     let keep_nan = AggOptions::new().skipna(false);
     vec![
         AggExpr::size(),
+        AggExpr::count("vf"),
+        AggExpr::count_with("vs", CountMode::Null),
+        AggExpr::count_with_options("vf", CountMode::Valid, keep_nan).alias("vf_arrow"),
+        AggExpr::count("vi"),
         AggExpr::sum("vi"),
         AggExpr::sum("vu"),
         AggExpr::sum("vf"),

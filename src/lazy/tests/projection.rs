@@ -232,6 +232,21 @@ fn test_count_needs_its_column() {
 }
 
 #[test]
+fn test_an_input_named_like_the_count_is_not_needed() {
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["x", "y", "x"]),
+        Series::from("v", vec![Some(1.0), None, Some(2.0)]),
+        Series::from("v_count", vec![7i64, 8, 9]),
+    ])
+    .unwrap();
+    assert_pruned(
+        &df.lazy().group_by("k").count("v"),
+        df.group_by("k").and_then(|g| g.count("v")),
+        "AGGREGATE BY [k] [count(v)]\n  DATAFRAME [k, v] (3 rows)\n",
+    );
+}
+
+#[test]
 fn test_joins_prune_both_sides() {
     let (df, right) = (df(), right());
     let lazies = [

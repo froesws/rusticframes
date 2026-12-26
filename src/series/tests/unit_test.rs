@@ -4247,3 +4247,18 @@ fn test_count_non_null_sees_the_nulls_of_encoded_and_null_columns() {
     // Every row of a Null column is null.
     assert_eq!(count(Arc::new(NullArray::new(4))), 0);
 }
+
+#[test]
+fn test_count_of_float16_skips_nan() {
+    use crate::{AggOptions, CountMode};
+    use arrow::array::Float16Array;
+    use arrow::datatypes::{ArrowPrimitiveType, Float16Type};
+    type Half = <Float16Type as ArrowPrimitiveType>::Native;
+    let values = [Some(1.0), Some(f32::NAN), None].map(|v| v.map(Half::from_f32));
+    let s = Series::new("h", std::sync::Arc::new(Float16Array::from_iter(values)));
+    assert_eq!(s.count(), 1);
+    assert_eq!(s.count_with(CountMode::Null), 2);
+    let arrow = AggOptions::new().skipna(false);
+    assert_eq!(s.count_with_options(CountMode::Valid, arrow), 2);
+    assert_eq!(s.count_non_null(), 2);
+}

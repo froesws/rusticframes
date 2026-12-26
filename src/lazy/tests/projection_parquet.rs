@@ -46,6 +46,17 @@ fn test_a_parquet_scan_reads_only_the_needed_columns_in_file_order() {
                 "AGGREGATE BY [s] [sum(u8), mean(f32)]\n  SCAN PARQUET \"{p}\" [u8, f32, s]\n"
             ),
         );
+        // A count reads its column and the key, `size` the key alone.
+        assert_pruned(
+            &lf.group_by("s").count("f64"),
+            read().group_by("s").and_then(|g| g.count("f64")),
+            &format!("AGGREGATE BY [s] [count(f64)]\n  SCAN PARQUET \"{p}\" [f64, s]\n"),
+        );
+        assert_pruned(
+            &lf.group_by("s").size(),
+            read().group_by("s").and_then(|g| g.size()),
+            &format!("AGGREGATE BY [s] [size()]\n  SCAN PARQUET \"{p}\" [s]\n"),
+        );
         // A derived column: its inputs are read, the rest is not.
         assert_pruned(
             &lf.with_columns([(col("f64") * lit(2.0)).alias("x")])
