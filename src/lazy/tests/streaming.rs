@@ -953,7 +953,6 @@ fn doubly_encoded() -> [DataFrame; 2] {
 }
 
 #[test]
-#[ignore = "M5: count of doubly encoded floats not fixed yet"]
 fn test_counts_of_doubly_encoded_floats_stream_like_eager() {
     let aggs = [
         AggExpr::count("v"),

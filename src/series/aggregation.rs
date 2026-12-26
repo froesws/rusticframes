@@ -422,11 +422,6 @@ impl Series {
     /// missing ones ([`CountMode::Null`]: nulls, and NaN in float columns)
     /// or all of them ([`CountMode::All`], as [`Series::len`]).
     ///
-    /// # Panics
-    ///
-    /// Never for the dtypes a `Series` is built from: only for a dictionary
-    /// or run-end encoded float column that Arrow cannot decode.
-    ///
     /// # Examples
     ///
     /// ```
@@ -448,10 +443,6 @@ impl Series {
     /// nulls. `count_with(m)` is
     /// `count_with_options(m, AggOptions::default())`.
     ///
-    /// # Panics
-    ///
-    /// As [`Series::count_with`]; never with `skipna: false`.
-    ///
     /// # Examples
     ///
     /// ```
@@ -466,7 +457,6 @@ impl Series {
     pub fn count_with_options(&self, mode: CountMode, options: AggOptions) -> usize {
         let missing = || {
             crate::utils::not_missing(self.data.as_ref(), options.skipna)
-                .expect("decoding an encoded float column")
                 .map_or(0, |valid| valid.null_count())
         };
         match mode {

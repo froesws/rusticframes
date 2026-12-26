@@ -4179,7 +4179,6 @@ fn test_count_with_skipna_false_counts_nan_as_a_value() {
 }
 
 #[test]
-#[ignore = "M5: count of doubly encoded floats not fixed yet"]
 fn test_count_of_doubly_encoded_floats_skips_nan() {
     use crate::{AggOptions, CountMode};
     use arrow::array::{ArrayRef, DictionaryArray, Float64Array, Int32Array, RunArray};

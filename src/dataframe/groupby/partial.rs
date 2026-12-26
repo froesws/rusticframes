@@ -98,12 +98,12 @@ impl GroupedDataFrame {
             AggKind::Count(mode) => {
                 let col = column()?;
                 let valid = || {
-                    crate::utils::not_missing(col.data().as_ref(), agg.options.skipna)
-                        .map(|v| self.groups.valid_counts(v.as_ref()))
+                    let valid = crate::utils::not_missing(col.data().as_ref(), agg.options.skipna);
+                    self.groups.valid_counts(valid.as_ref())
                 };
                 let counts = match mode {
-                    CountMode::Valid => valid()?,
-                    CountMode::Null => (self.groups.counts.iter().zip(valid()?))
+                    CountMode::Valid => valid(),
+                    CountMode::Null => (self.groups.counts.iter().zip(valid()))
                         .map(|(&rows, valid)| rows - valid)
                         .collect(),
                     CountMode::All => self.groups.counts.clone(),

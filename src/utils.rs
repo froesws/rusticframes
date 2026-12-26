@@ -82,43 +82,89 @@ pub(crate) fn collect_mask(
 }
 
 /// The rows of `arr` that hold a value: neither null nor, in a float
-/// column (dictionary or run-end encoded included), NaN, the missing values
-/// of pandas' `isna`. Without `skipna` NaN is a value, as in Arrow, and
-/// only nulls are missing. `None` when every row holds a value.
-pub(crate) fn not_missing(
-    arr: &dyn Array,
-    skipna: bool,
-) -> Result<Option<arrow::buffer::NullBuffer>, crate::RusticFramesError> {
-    use arrow::array::{AsArray, PrimitiveArray};
+/// column (however many dictionary or run-end encodings wrap the floats),
+/// NaN, the missing values of pandas' `isna`. Without `skipna` NaN is a
+/// value, as in Arrow, and only nulls are missing. `None` when every row
+/// holds a value.
+pub(crate) fn not_missing(arr: &dyn Array, skipna: bool) -> Option<arrow::buffer::NullBuffer> {
+    use arrow::array::{AsArray, PrimitiveArray, RunArray};
     use arrow::buffer::{BooleanBuffer, NullBuffer};
-    use arrow::datatypes::{ArrowPrimitiveType, DataType, Float16Type, Float32Type, Float64Type};
+    use arrow::datatypes::{
+        ArrowNativeType, ArrowPrimitiveType, DataType, Float16Type, Float32Type, Float64Type,
+        Int16Type, Int32Type, Int64Type, RunEndIndexType,
+    };
+    // The nulls of `a` and the rows that are not `kept`.
+    fn and(a: Option<&NullBuffer>, kept: BooleanBuffer) -> Option<NullBuffer> {
+        NullBuffer::union(a, Some(&NullBuffer::new(kept))).filter(|n| n.null_count() > 0)
+    }
     fn with_nan<T: ArrowPrimitiveType>(
         a: &PrimitiveArray<T>,
         is_nan: fn(T::Native) -> bool,
     ) -> Option<NullBuffer> {
         let values = a.values();
-        let not_nan = BooleanBuffer::collect_bool(values.len(), |i| !is_nan(values[i]));
-        NullBuffer::union(a.nulls(), Some(&NullBuffer::new(not_nan))).filter(|n| n.null_count() > 0)
+        and(
+            a.nulls(),
+            BooleanBuffer::collect_bool(values.len(), |i| !is_nan(values[i])),
+        )
     }
-    if !skipna {
-        return Ok(arr.logical_nulls().filter(|n| n.null_count() > 0));
+    // Every row of a run is missing when the run's value is. The rows are
+    // visited in order, so the current run only moves forward.
+    fn runs<R: RunEndIndexType>(a: &RunArray<R>) -> Option<NullBuffer> {
+        let valid = not_missing(a.values().as_ref(), true)?;
+        if a.is_empty() {
+            return None;
+        }
+        let (ends, offset) = (a.run_ends().values(), a.run_ends().offset());
+        let mut run = a.get_physical_index(0);
+        let kept = BooleanBuffer::collect_bool(a.len(), |i| {
+            while ends[run].as_usize() <= offset + i {
+                run += 1;
+            }
+            valid.is_valid(run)
+        });
+        and(None, kept)
     }
-    let decoded = match arr.data_type() {
-        DataType::Dictionary(_, values) => Some(values.as_ref()),
-        DataType::RunEndEncoded(_, values) => Some(values.data_type()),
-        _ => None,
-    };
-    Ok(match arr.data_type() {
+    // The dtype under every encoding.
+    fn leaf(dtype: &DataType) -> &DataType {
+        match dtype {
+            DataType::Dictionary(_, values) => leaf(values),
+            DataType::RunEndEncoded(_, values) => leaf(values.data_type()),
+            other => other,
+        }
+    }
+    let nulls = || arr.logical_nulls().filter(|n| n.null_count() > 0);
+    // `dtype::is_float` leaves Float16 out: no kernel supports it.
+    let has_nan = matches!(
+        leaf(arr.data_type()),
+        DataType::Float16 | DataType::Float32 | DataType::Float64
+    );
+    if !(skipna && has_nan) {
+        return nulls();
+    }
+    match arr.data_type() {
         DataType::Float16 => with_nan(arr.as_primitive::<Float16Type>(), |v| v.is_nan()),
         DataType::Float32 => with_nan(arr.as_primitive::<Float32Type>(), f32::is_nan),
         DataType::Float64 => with_nan(arr.as_primitive::<Float64Type>(), f64::is_nan),
-        _ => match decoded {
-            Some(values @ (DataType::Float16 | DataType::Float32 | DataType::Float64)) => {
-                not_missing(arrow::compute::cast(arr, values)?.as_ref(), skipna)?
-            }
-            _ => arr.logical_nulls().filter(|n| n.null_count() > 0),
+        DataType::Dictionary(..) => {
+            let dict = arr.as_any_dictionary();
+            let own = dict.keys().nulls().filter(|n| n.null_count() > 0);
+            let Some(valid) = not_missing(dict.values().as_ref(), true) else {
+                return own.cloned();
+            };
+            // Null keys may hold anything; they are missing through `own`.
+            let keys = dict.normalized_keys();
+            and(
+                own,
+                BooleanBuffer::collect_bool(keys.len(), |i| valid.is_valid(keys[i])),
+            )
+        }
+        DataType::RunEndEncoded(ends, _) => match ends.data_type() {
+            DataType::Int16 => runs(arr.as_run::<Int16Type>()),
+            DataType::Int32 => runs(arr.as_run::<Int32Type>()),
+            _ => runs(arr.as_run::<Int64Type>()),
         },
-    })
+        _ => nulls(),
+    }
 }
 
 /// Selects rows from an array by index using the Arrow `take` kernel.
