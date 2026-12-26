@@ -739,13 +739,146 @@ impl DataFrame {
     /// runs are merged by the keys, then by position, which puts rows with
     /// equal keys in the order of the rows they came from: the order of the
     /// stable sort of all those rows.
-    #[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
     pub(crate) fn merge_sorted_runs(
         &self,
-        _by: &[(&str, bool)],
-        _options: SortOptions,
-        _runs: &[usize],
+        by: &[(&str, bool)],
+        options: SortOptions,
+        runs: &[usize],
     ) -> Result<DataFrame, RusticFramesError> {
-        todo!("M4: merge sorted runs")
+        let cols = self.sort_columns(by, "sort_by_columns")?;
+        let n = self.shape().0;
+        let lens: usize = runs.iter().sum();
+        if lens != n {
+            return Err(RusticFramesError::SchemaMismatch(format!(
+                "runs of {lens} rows for a frame of {n}"
+            )));
+        }
+        let cmps: Vec<RowCmp<'_>> = cols
+            .iter()
+            .zip(by)
+            .map(|(col, (_, ascending))| row_cmp(col, *ascending, options))
+            .collect::<Result<_, _>>()?;
+        // The keys, then the position.
+        let total = |a: u32, b: u32| {
+            cmps.iter()
+                .map(|c| c(a as usize, b as usize))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| a.cmp(&b))
+        };
+        // `sort_columns` checked that positions fit `u32`.
+        let positions: Vec<u32> = (0..n as u32).collect();
+        let mut rest = positions.as_slice();
+        let runs: Vec<&[u32]> = runs
+            .iter()
+            .map(|&len| {
+                let (run, after) = rest.split_at(len);
+                rest = after;
+                run
+            })
+            .collect();
+        let order = merge_runs(&runs, &total);
+        self.take(&arrow::array::UInt32Array::from(order))
     }
+}
+
+/// Rows a task of [`merge_runs`] merges, about.
+const MERGE_PART: usize = 65_536;
+
+/// Samples [`merge_runs`] takes per part, to choose where the parts begin.
+const MERGE_SAMPLES: usize = 8;
+
+// The rows of `runs`, each sorted by `total` (a total order), merged into
+// one sorted order. Large inputs are cut into parts at rows sampled from
+// the runs: each part takes, from every run, the rows between two of
+// them, so the parts can be merged on their own (in parallel with
+// `rayon`) and put end to end. The result does not depend on the cut,
+// since `total` orders every pair of rows.
+fn merge_runs(runs: &[&[u32]], total: &(impl Fn(u32, u32) -> Ordering + Sync)) -> Vec<u32> {
+    let n: usize = runs.iter().map(|run| run.len()).sum();
+    let parts = n / MERGE_PART;
+    if parts < 2 || runs.len() < 2 {
+        return merge_slices(runs.to_vec(), total);
+    }
+    // Every `step`-th row of each run, sorted: the parts begin at evenly
+    // spaced ones.
+    let step = (MERGE_PART / MERGE_SAMPLES).max(1);
+    let mut samples: Vec<u32> = runs
+        .iter()
+        .flat_map(|run| run.iter().skip(step - 1).step_by(step).copied())
+        .collect();
+    samples.sort_unstable_by(|&a, &b| total(a, b));
+    let splitters: Vec<u32> = (1..parts)
+        .map(|j| samples[j * samples.len() / parts])
+        .collect();
+    // For each run, where each part begins in it: at its first row not
+    // below the part's first splitter.
+    let bounds: Vec<Vec<usize>> = runs
+        .iter()
+        .map(|run| {
+            let mut b = Vec::with_capacity(parts + 1);
+            b.push(0);
+            b.extend(
+                splitters
+                    .iter()
+                    .map(|&s| run.partition_point(|&r| total(r, s) == Ordering::Less)),
+            );
+            b.push(run.len());
+            b
+        })
+        .collect();
+    let part = |j: usize| {
+        let slices = runs
+            .iter()
+            .zip(&bounds)
+            .map(|(run, b)| &run[b[j]..b[j + 1]])
+            .collect();
+        merge_slices(slices, total)
+    };
+    #[cfg(feature = "rayon")]
+    let merged: Vec<Vec<u32>> = {
+        use rayon::prelude::*;
+        (0..parts).into_par_iter().map(part).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let merged: Vec<Vec<u32>> = (0..parts).map(part).collect();
+    merged.concat()
+}
+
+// `slices`, each sorted by `total`, merged two by two until one is left.
+fn merge_slices(slices: Vec<&[u32]>, total: &impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
+    let mut runs: Vec<Vec<u32>> = slices
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(<[u32]>::to_vec)
+        .collect();
+    while runs.len() > 1 {
+        let mut pairs = runs.into_iter();
+        let mut next = Vec::new();
+        while let Some(a) = pairs.next() {
+            next.push(match pairs.next() {
+                Some(b) => merge_two(&a, &b, total),
+                None => a,
+            });
+        }
+        runs = next;
+    }
+    runs.pop().unwrap_or_default()
+}
+
+// `a` and `b`, each sorted by `total`, merged.
+fn merge_two(a: &[u32], b: &[u32], total: &impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if total(b[j], a[i]) == Ordering::Less {
+            out.push(b[j]);
+            j += 1;
+        } else {
+            out.push(a[i]);
+            i += 1;
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
 }

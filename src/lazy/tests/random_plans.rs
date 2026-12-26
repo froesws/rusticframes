@@ -1118,7 +1118,6 @@ fn test_random_plans_stream_their_joins() {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_random_plans_stream_their_sorts() {
     // The plans of `test_random_plans_stream_like_whole_steps`: some of
     // their sorts stream (sort morsels on their own), as checked there

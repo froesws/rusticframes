@@ -1,6 +1,6 @@
 //! The streaming executor: a chain of filters, `select`s, `with_columns`
-//! and joins over one source, and a group-by after it, run as a pipeline
-//! over morsels.
+//! and joins over one source, and a group-by or a sort after it, run as a
+//! pipeline over morsels.
 //!
 //! A pipeline's source is a Parquet scan, decoded a chunk of row groups at
 //! a time, or a frame in memory (a `DataFrame` source or the result of a
@@ -14,10 +14,15 @@
 //! the eager join's order; an outer join's unmatched right rows come
 //! after every morsel's, as in the eager join.
 //!
-//! A pipeline ends in one of two ways ([`End`]). Its morsels' rows are
+//! A pipeline ends in one of three ways ([`End`]). Its morsels' rows are
 //! stacked in morsel order by a [`Collector`]: the result is the eager
 //! chain's bit for bit, whatever the thread count or the order in which
-//! morsels finish. Or, when the chain ends in a group-by, each morsel is
+//! morsels finish. Or, when the chain ends in a sort, each morsel's rows
+//! are sorted on its task by the eager sort, stacked in morsel order, and
+//! merged by their keys, then by position (`merge_sorted_runs`): rows with
+//! equal keys keep their morsel's order, and a morsel's rows come after an
+//! earlier morsel's, so the result is the eager sort's, bit for bit. Or,
+//! when the chain ends in a group-by, each morsel is
 //! aggregated on its own task (`groupby::partial`), and the partials are
 //! merged in morsel order (`groupby::merge`): the eager group-by's groups,
 //! keys and exact aggregates, and float sums and means that are rounded
@@ -52,10 +57,11 @@
 //! left input: a plan with a join that fails is run again without
 //! streaming (`execute::collect_in`).
 //!
-//! A chain that ends in a group-by always streams. Other chains stream
-//! only with a filter or a join: without one every row goes through, and the eager
-//! steps share the columns they do not change (a `select` of columns, the
-//! columns `with_columns` keeps) where collecting morsels would copy them.
+//! A chain that ends in a group-by always streams. Other chains, a sort's
+//! included, stream only with a filter or a join: without one every row
+//! goes through, and the eager steps share the columns they do not change
+//! (a `select` of columns, the columns `with_columns` keeps) where
+//! collecting morsels would copy them.
 //!
 //! Morsels run a window at a time (a Parquet chunk, or as many rows of a
 //! frame): with the `rayon` feature, the morsels of a window run in
@@ -63,7 +69,7 @@
 //! the next window is read and the results of the last one are appended;
 //! without it the same code runs on the calling thread.
 
-use super::execute::{apply, strs};
+use super::execute::{apply, pairs, strs};
 use super::optimize::analysis::column_refs;
 use super::plan::LogicalPlan;
 use super::sink::Collector;
@@ -148,16 +154,18 @@ pub(super) enum End<'a> {
     Collect,
     /// The group-by of those rows by this `Aggregate` node.
     Aggregate(&'a LogicalPlan),
+    /// Those rows sorted by this `Sort` node.
+    Sort(&'a LogicalPlan),
 }
 
 impl End<'_> {
     // Whether a pipeline of `ops` ending here streams. Without a filter or
     // a join a chain keeps every row, and collecting its morsels would copy
-    // the columns that the eager steps share; a group-by never keeps its
-    // rows.
+    // the columns that the eager steps share (a sort takes its rows from
+    // the collected ones); a group-by never keeps its rows.
     fn streams(self, ops: &[Op]) -> bool {
         match self {
-            End::Collect => ops
+            End::Collect | End::Sort(_) => ops
                 .iter()
                 .any(|op| matches!(op, Op::Step(LogicalPlan::Filter { .. }) | Op::Probe { .. })),
             End::Aggregate(_) => true,
@@ -638,7 +646,7 @@ fn eagerly(input: DataFrame, ops: &[Op], end: End) -> Result<DataFrame, RusticFr
     })?;
     match end {
         End::Collect => Ok(rows),
-        End::Aggregate(node) => apply(node, vec![rows]),
+        End::Aggregate(node) | End::Sort(node) => apply(node, vec![rows]),
     }
 }
 
@@ -768,6 +776,32 @@ fn drive<'a>(
                     return Some(Outcome::Done(
                         Ok(merge(&parts, &keys, *options, aggs).ok()?),
                     ));
+                }
+                held => held,
+            }
+        }
+        End::Sort(node) => {
+            let LogicalPlan::Sort { by, options, .. } = node else {
+                unreachable!("a sort pipeline ends in a `Sort` node")
+            };
+            let by = pairs(by);
+            // Each morsel's rows, sorted.
+            let sorted = |df: DataFrame, _| {
+                #[cfg(test)]
+                SORTED_MORSELS.fetch_add(1, Ordering::Relaxed);
+                df.sort_by_columns_with(&by, *options).ok()
+            };
+            let mut sink: Option<Collector> = None;
+            let mut runs: Vec<usize> = Vec::new();
+            let pumped = pump(windows, load, ops, sorted, |done| {
+                runs.extend(done.iter().map(|df| df.shape().0));
+                collect(&mut sink, done, rows)
+            })?;
+            match pumped {
+                Pumped::Done => {
+                    let sorted = sink?.finish()?;
+                    let merged = sorted.merge_sorted_runs(&by, *options, &runs).ok()?;
+                    return Some(Outcome::Done(Ok(merged)));
                 }
                 held => held,
             }
@@ -983,6 +1017,9 @@ pub(super) fn morsels_run() -> usize {
 /// Morsels sorted on their own so far by every streamed sort in the
 /// process (see [`MORSELS_RUN`]).
 #[cfg(test)]
+static SORTED_MORSELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
 pub(super) fn sorted_morsels() -> usize {
-    todo!("M4: streamed sort")
+    SORTED_MORSELS.load(Ordering::Relaxed)
 }

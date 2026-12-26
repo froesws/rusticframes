@@ -6,11 +6,11 @@
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code. With streaming on, `collect` runs
 //! each chain of filters, `select`s, `with_columns` and joins (over their
-//! left input), and each group-by with the chain under it, as a pipeline
-//! over morsels of its input (see [`stream`](super::stream)), which still
-//! calls `apply`, once per morsel and step, aggregates each morsel with
-//! the eager group-by's code, and joins each with a table built once on
-//! the join's right input.
+//! left input), and each group-by or sort with the chain under it, as a
+//! pipeline over morsels of its input (see [`stream`](super::stream)),
+//! which still calls `apply`, once per morsel and step, aggregates or
+//! sorts each morsel with the eager code, and joins each with a table
+//! built once on the join's right input.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
@@ -131,6 +131,7 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
             Step::Visit(node) if matches!(mode, Mode::Stream(_)) && ends_pipeline(node) => {
                 let (end, top) = match node {
                     LogicalPlan::Aggregate { input, .. } => (End::Aggregate(node), &**input),
+                    LogicalPlan::Sort { input, .. } => (End::Sort(node), &**input),
                     _ => (End::Collect, node),
                 };
                 let (ops, source) = pipeline(top);
@@ -207,9 +208,13 @@ fn each(
 }
 
 // Whether a pipeline ends at `node`: a pipeline step or a join (the last
-// of a chain collected in order) or a group-by.
+// of a chain collected in order), a group-by or a sort.
 fn ends_pipeline(node: &LogicalPlan) -> bool {
-    in_pipeline(node) || matches!(node, LogicalPlan::Aggregate { .. })
+    in_pipeline(node)
+        || matches!(
+            node,
+            LogicalPlan::Aggregate { .. } | LogicalPlan::Sort { .. }
+        )
 }
 
 // Whether `node` is a step of a pipeline over its first input: a pipeline
@@ -333,7 +338,7 @@ pub(super) fn strs(names: &[Arc<str>]) -> Vec<&str> {
     names.iter().map(AsRef::as_ref).collect()
 }
 
-// `(column, ascending)` pairs as the eager sort methods take them.
-fn pairs(by: &[(Arc<str>, bool)]) -> Vec<(&str, bool)> {
+/// `(column, ascending)` pairs as the eager sort methods take them.
+pub(super) fn pairs(by: &[(Arc<str>, bool)]) -> Vec<(&str, bool)> {
     by.iter().map(|(name, asc)| (name.as_ref(), *asc)).collect()
 }

@@ -57,7 +57,6 @@ pub(super) fn keep_all() -> crate::Expr {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_sorts_stream_like_eager() {
     // The fixture five times over: every key value is repeated, so equal
     // keys must keep their input order across morsels.
@@ -84,7 +83,6 @@ fn test_sorts_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_sorts_over_one_row_or_none_stream_like_eager() {
     for df in [fixture().head(1), fixture().head(0)] {
         for by in SORT_KEYS {
@@ -103,7 +101,6 @@ fn test_sorts_over_one_row_or_none_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_sorts_after_chains_and_joins_stream_like_eager() {
     let df = forty_rows();
     let exprs = || {
@@ -175,7 +172,6 @@ fn test_streamed_sort_errors_are_the_eager_ones() {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_sorts_over_parquet_scans_stream_like_eager() {
     let written = forty_rows();
     for (group_rows, offset_index) in [(7, true), (13, false)] {
@@ -226,7 +222,6 @@ pub(super) fn many_ties(n: usize) -> DataFrame {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_default_morsels_stream_large_sorts() {
     // 240,000 rows: four morsels of 65,536 rows at most, merged in three
     // parts, in memory and read from Parquet in row groups of 40,000.

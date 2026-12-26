@@ -1095,7 +1095,6 @@ fn sorted_runs(
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_merged_sorted_runs_are_the_whole_sort() {
     // Few distinct keys, nulls, NaN and -0.0: most rows tie with rows of
     // other runs, which must come in input order. The large frame is
@@ -1141,7 +1140,6 @@ fn test_merged_sorted_runs_are_the_whole_sort() {
 }
 
 #[test]
-#[ignore = "M4: streamed sort not implemented yet"]
 fn test_merged_sorted_runs_fail_as_the_sort_does() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![2i32, 1]),
