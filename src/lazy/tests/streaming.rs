@@ -903,6 +903,28 @@ fn test_counts_stream_like_eager() {
 }
 
 #[test]
+#[ignore = "M5: Arrow count of NaN not implemented yet"]
+fn test_arrow_counts_stream_like_eager() {
+    let arrow = AggOptions::new().skipna(false);
+    let aggs: Vec<AggExpr> = ["f32", "f64", "i32", "s"]
+        .into_iter()
+        .flat_map(|c| {
+            [
+                AggExpr::count_with_options(c, CountMode::Valid, arrow),
+                AggExpr::count_with_options(c, CountMode::Null, arrow).alias(&format!("{c}_null")),
+            ]
+        })
+        .chain([AggExpr::count("f64").alias("pandas")])
+        .collect();
+    for (keys, options) in group_bys() {
+        check_inputs(
+            |df| df.lazy().group_by_with(&keys, options).agg(&aggs),
+            |df| df.group_by_with(&keys, options)?.agg(&aggs),
+        );
+    }
+}
+
+#[test]
 fn test_default_morsels_stream_large_counts() {
     // 150,000 rows in three morsels: few groups, many, and one per row, so
     // the merge also finishes on several threads.

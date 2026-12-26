@@ -447,6 +447,16 @@ impl Series {
         }
     }
 
+    /// Like [`Series::count_with`], with [`AggOptions`]: with `skipna:
+    /// false` NaN in a float column is a value, as in Arrow's `count`, so
+    /// [`CountMode::Valid`] counts it (as [`Series::count_non_null`]) and
+    /// [`CountMode::Null`] counts only nulls.
+    #[must_use]
+    pub fn count_with_options(&self, mode: CountMode, options: AggOptions) -> usize {
+        let _ = (mode, options);
+        todo!("M5: Arrow count of NaN")
+    }
+
     /// Count of non-null elements, NaN included: Arrow's count of valid
     /// values. [`Series::count`] also skips NaN, like pandas.
     ///

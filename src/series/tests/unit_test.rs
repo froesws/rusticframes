@@ -4142,3 +4142,39 @@ fn test_count_of_encoded_floats_skips_nan() {
     assert_eq!(ree.count_with(CountMode::Null), 3);
     assert_eq!(ree.count_with(CountMode::All), 5);
 }
+
+#[test]
+#[ignore = "M5: Arrow count of NaN not implemented yet"]
+fn test_count_with_skipna_false_counts_nan_as_a_value() {
+    use crate::{AggOptions, CountMode};
+    use arrow::array::{DictionaryArray, Float64Array, Int32Array};
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    let arrow = AggOptions::new().skipna(false);
+    let f = Series::from("f", vec![Some(1.0), Some(f64::NAN), None, Some(f64::NAN)]);
+    assert_eq!(f.count_with_options(CountMode::Valid, arrow), 3);
+    assert_eq!(f.count_with_options(CountMode::Null, arrow), 1);
+    assert_eq!(f.count_with_options(CountMode::All, arrow), 4);
+    assert_eq!(
+        f.count_with_options(CountMode::Valid, arrow),
+        f.count_non_null()
+    );
+    for mode in [CountMode::Valid, CountMode::Null, CountMode::All] {
+        assert_eq!(
+            f.count_with_options(mode, AggOptions::new()),
+            f.count_with(mode)
+        );
+    }
+    let g = Series::from("g", vec![Some(f32::NAN), None]);
+    assert_eq!(g.count_with_options(CountMode::Valid, arrow), 1);
+    let s = Series::from("s", vec![Some("a"), None]);
+    assert_eq!(s.count_with_options(CountMode::Null, arrow), 1);
+    let dict = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), Some(2), None]),
+        Arc::new(Float64Array::from(vec![Some(1.0), Some(f64::NAN), None])),
+    )
+    .unwrap();
+    let dict = Series::new("d", Arc::new(dict));
+    assert_eq!(dict.count_with_options(CountMode::Valid, arrow), 2);
+    assert_eq!(dict.count_with_options(CountMode::Null, arrow), 2);
+}

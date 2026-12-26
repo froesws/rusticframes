@@ -566,6 +566,13 @@ impl AggExpr {
         AggExpr::new(AggKind::Count(mode), Some(column), AggOptions::new())
     }
 
+    /// The values of `column` per group that `mode` counts, with
+    /// [`AggOptions`], as [`GroupedDataFrame::count_with_options`].
+    pub fn count_with_options(column: &str, mode: CountMode, options: AggOptions) -> AggExpr {
+        let _ = (column, mode, options);
+        todo!("M5: Arrow count of NaN")
+    }
+
     /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
     /// named `size`, like pandas' `groupby(...).size()`.
     pub fn size() -> AggExpr {
@@ -888,6 +895,27 @@ impl GroupedDataFrame {
         mode: CountMode,
     ) -> Result<DataFrame, RusticFramesError> {
         self.agg_one(AggExpr::count_with(column_name, mode))
+    }
+
+    /// Like [`GroupedDataFrame::count_with`], with [`AggOptions`].
+    ///
+    /// `count_with(c, m)` is `count_with_options(c, m, AggOptions::default())`.
+    /// With `skipna: false` NaN in a float column is a value, as in Arrow's
+    /// `count`: [`CountMode::Valid`] counts it and [`CountMode::Null`]
+    /// counts only nulls. Other dtypes have no NaN, so the option changes
+    /// nothing for them.
+    ///
+    /// # Errors
+    ///
+    /// As [`GroupedDataFrame::count`].
+    pub fn count_with_options(
+        &self,
+        column_name: &str,
+        mode: CountMode,
+        options: AggOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (column_name, mode, options);
+        todo!("M5: Arrow count of NaN")
     }
 
     /// Counts the rows of each group, nulls and NaN included, like pandas'

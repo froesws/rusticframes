@@ -556,3 +556,41 @@ fn test_count_matches_eager() {
             .explain()
     );
 }
+
+#[test]
+#[ignore = "M5: Arrow count of NaN not implemented yet"]
+fn test_count_with_options_matches_eager() {
+    use crate::CountMode;
+    let arrow = AggOptions::new().skipna(false);
+    for keys in KEYS {
+        for options in every_group_by_options() {
+            for c in COLUMNS {
+                for mode in [CountMode::Valid, CountMode::Null, CountMode::All] {
+                    check(
+                        |df| {
+                            df.lazy()
+                                .group_by_with(keys, options)
+                                .count_with_options(c, mode, arrow)
+                        },
+                        |df| {
+                            df.group_by_with(keys, options)?
+                                .count_with_options(c, mode, arrow)
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let g = fixture().lazy().group_by("s");
+    let lf = g.count_with_options("f64", CountMode::Null, arrow);
+    assert_eq!(
+        lf.explain(),
+        "AGGREGATE BY [s] [count(f64, skipna=false, mode=null)]\n  \
+         DATAFRAME [i32, i64, u8, f32, f64, s, b, d] (8 rows)\n"
+    );
+    assert_eq!(
+        lf.explain(),
+        g.agg(&[AggExpr::count_with_options("f64", CountMode::Null, arrow)])
+            .explain()
+    );
+}

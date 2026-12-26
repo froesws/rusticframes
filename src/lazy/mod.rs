@@ -1182,6 +1182,19 @@ impl LazyGroupBy {
         self.agg(&[AggExpr::count_with(column, mode)])
     }
 
+    /// The values of `column` per group that `mode` counts, with
+    /// [`AggOptions`], as
+    /// [`GroupedDataFrame::count_with_options`](crate::dataframe::groupby::GroupedDataFrame::count_with_options).
+    pub fn count_with_options(
+        &self,
+        column: &str,
+        mode: CountMode,
+        options: AggOptions,
+    ) -> LazyFrame {
+        let _ = (column, mode, options);
+        todo!("M5: Arrow count of NaN")
+    }
+
     /// Rows per group, as
     /// [`GroupedDataFrame::size`](crate::dataframe::groupby::GroupedDataFrame::size).
     pub fn size(&self) -> LazyFrame {

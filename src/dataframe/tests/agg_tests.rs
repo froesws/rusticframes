@@ -693,3 +693,89 @@ fn test_count_of_encoded_floats_skips_nan() {
         assert_eq!(out.row(0).unwrap(), ["1", "1", "4", "5"]);
     }
 }
+
+// Whether row `row` of `s` is null (Arrow's missing value; NaN is a value).
+fn null(s: &Series, row: usize) -> bool {
+    use arrow::array::Array;
+    s.data().is_null(row)
+}
+
+#[test]
+#[ignore = "M5: Arrow count of NaN not implemented yet"]
+fn test_count_with_skipna_false_counts_nan_as_a_value() {
+    let df = fixture();
+    let arrow = skipna(false);
+    for column in ["k", "kf"].into_iter().chain(VALUES) {
+        let s = df.column(column).unwrap().clone();
+        let df = with_indicator(&df, "\0valid", |r| !null(&s, r));
+        let df = with_indicator(&df, "\0null", |r| null(&s, r));
+        let df = with_indicator(&df, "\0row", |_| true);
+        let name = format!("{column}_count");
+        for options in all_group_by_options() {
+            for keys in [&["k"][..], &["kf"], &["k", "kf"]] {
+                let g = df.group_by_with(keys, options).unwrap();
+                for (mode, indicator) in MODES.into_iter().zip(["\0valid", "\0null", "\0row"]) {
+                    let want = g.agg(&[AggExpr::sum(indicator).alias(&name)]).unwrap();
+                    let got = g.count_with_options(column, mode, arrow).unwrap();
+                    assert_bit_identical(&got, &want);
+                    let agg = g
+                        .agg(&[AggExpr::count_with_options(column, mode, arrow)])
+                        .unwrap();
+                    assert_bit_identical(&agg, &got);
+                    // The default options are pandas': `count_with`.
+                    assert_bit_identical(
+                        &g.count_with_options(column, mode, skipna(true)).unwrap(),
+                        &g.count_with(column, mode).unwrap(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: Arrow count of NaN not implemented yet"]
+fn test_count_with_options_display_equality_and_errors() {
+    let arrow = skipna(false);
+    assert_eq!(
+        AggExpr::count_with_options("v", CountMode::Valid, arrow).to_string(),
+        "count(v, skipna=false)"
+    );
+    assert_eq!(
+        AggExpr::count_with_options("v", CountMode::Null, arrow)
+            .alias("n")
+            .to_string(),
+        "count(v, skipna=false, mode=null) AS n"
+    );
+    assert_eq!(
+        AggExpr::count_with_options("v", CountMode::All, AggOptions::new()).to_string(),
+        "count(v, mode=all)"
+    );
+    assert_eq!(
+        AggExpr::count_with_options("v", CountMode::Valid, AggOptions::new()),
+        AggExpr::count("v")
+    );
+    assert_ne!(
+        AggExpr::count_with_options("v", CountMode::Valid, arrow),
+        AggExpr::count("v")
+    );
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "a"]),
+        Series::from("v", vec![Some(1.0), Some(f64::NAN), None]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    let out = g
+        .agg(&[
+            AggExpr::count("v"),
+            AggExpr::count_with_options("v", CountMode::Valid, arrow).alias("arrow"),
+            AggExpr::count_with_options("v", CountMode::Null, arrow).alias("nulls"),
+        ])
+        .unwrap();
+    assert_eq!(out.row(0).unwrap(), ["a", "1", "2", "1"]);
+    errors_match(
+        &g.count_with_options("nope", CountMode::Valid, arrow)
+            .unwrap_err(),
+        &g.sum("nope").unwrap_err(),
+    );
+}
