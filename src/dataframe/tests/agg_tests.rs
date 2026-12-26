@@ -701,7 +701,6 @@ fn null(s: &Series, row: usize) -> bool {
 }
 
 #[test]
-#[ignore = "M5: Arrow count of NaN not implemented yet"]
 fn test_count_with_skipna_false_counts_nan_as_a_value() {
     let df = fixture();
     let arrow = skipna(false);
@@ -734,7 +733,6 @@ fn test_count_with_skipna_false_counts_nan_as_a_value() {
 }
 
 #[test]
-#[ignore = "M5: Arrow count of NaN not implemented yet"]
 fn test_count_with_options_display_equality_and_errors() {
     let arrow = skipna(false);
     assert_eq!(

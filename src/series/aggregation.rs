@@ -22,9 +22,11 @@ use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
 /// [`Series::std_with`], [`Series::var_with`],
-/// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with)
+/// [`Series::count_with_options`],
+/// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with),
+/// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with)
 /// and
-/// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with).
+/// [`GroupedDataFrame::count_with_options`](crate::dataframe::groupby::GroupedDataFrame::count_with_options).
 ///
 /// The default is pandas' behaviour: NaN values in float columns are
 /// skipped like nulls.
@@ -53,7 +55,8 @@ pub struct AggOptions {
     /// count for a mean, a standard deviation or a variance, so a column
     /// (or group) holding only NaN and nulls sums to `0.0` and has a NaN
     /// mean. When `false`, NaN is a value that propagates, as in Arrow: a
-    /// sum, mean, standard deviation or variance with any valid NaN is NaN.
+    /// sum, mean, standard deviation or variance with any valid NaN is NaN,
+    /// and a count takes NaN for a value instead of a missing one.
     /// Nulls are skipped either way.
     pub skipna: bool,
 }
@@ -89,7 +92,8 @@ impl AggOptions {
 /// A value is missing when it is null or, in a float column, NaN, as
 /// pandas' `isna` and the rest of this crate see it. The default,
 /// [`CountMode::Valid`], is pandas' `count`; the other modes are those of
-/// Arrow's `count` (`only_null`, `all`).
+/// Arrow's `count` (`only_null`, `all`). Arrow takes NaN for a value: the
+/// `count_with_options` methods with [`AggOptions::skipna`]`(false)` do too.
 ///
 /// # Examples
 ///
@@ -435,8 +439,33 @@ impl Series {
     /// ```
     #[must_use]
     pub fn count_with(&self, mode: CountMode) -> usize {
+        self.count_with_options(mode, AggOptions::new())
+    }
+
+    /// Like [`Series::count_with`], with [`AggOptions`]: with `skipna:
+    /// false` NaN in a float column is a value, as in Arrow's `count`, so
+    /// [`CountMode::Valid`] counts it and [`CountMode::Null`] counts only
+    /// nulls. `count_with(m)` is
+    /// `count_with_options(m, AggOptions::default())`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Series::count_with`]; never with `skipna: false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, CountMode, Series};
+    ///
+    /// let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN)]);
+    /// let arrow = AggOptions::new().skipna(false);
+    /// assert_eq!(s.count_with_options(CountMode::Valid, arrow), 2);
+    /// assert_eq!(s.count_with_options(CountMode::Null, arrow), 1);
+    /// ```
+    #[must_use]
+    pub fn count_with_options(&self, mode: CountMode, options: AggOptions) -> usize {
         let missing = || {
-            crate::utils::not_missing(self.data.as_ref())
+            crate::utils::not_missing(self.data.as_ref(), options.skipna)
                 .expect("decoding an encoded float column")
                 .map_or(0, |valid| valid.null_count())
         };
@@ -445,16 +474,6 @@ impl Series {
             CountMode::Null => missing(),
             CountMode::All => self.len(),
         }
-    }
-
-    /// Like [`Series::count_with`], with [`AggOptions`]: with `skipna:
-    /// false` NaN in a float column is a value, as in Arrow's `count`, so
-    /// [`CountMode::Valid`] counts it (as [`Series::count_non_null`]) and
-    /// [`CountMode::Null`] counts only nulls.
-    #[must_use]
-    pub fn count_with_options(&self, mode: CountMode, options: AggOptions) -> usize {
-        let _ = (mode, options);
-        todo!("M5: Arrow count of NaN")
     }
 
     /// Count of non-null elements, NaN included: Arrow's count of valid

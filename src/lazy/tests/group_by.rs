@@ -558,7 +558,6 @@ fn test_count_matches_eager() {
 }
 
 #[test]
-#[ignore = "M5: Arrow count of NaN not implemented yet"]
 fn test_count_with_options_matches_eager() {
     use crate::CountMode;
     let arrow = AggOptions::new().skipna(false);

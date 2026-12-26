@@ -1191,8 +1191,7 @@ impl LazyGroupBy {
         mode: CountMode,
         options: AggOptions,
     ) -> LazyFrame {
-        let _ = (column, mode, options);
-        todo!("M5: Arrow count of NaN")
+        self.agg(&[AggExpr::count_with_options(column, mode, options)])
     }
 
     /// Rows per group, as

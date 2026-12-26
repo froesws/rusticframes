@@ -36,7 +36,8 @@
 //! column's data type, skip NaN, and return null for groups without a valid
 //! value. `count` counts the values of a column that are not missing (null,
 //! or NaN in a float column), like pandas, Arrow and SQL, and `size` the
-//! rows of each group; both are `Int64`.
+//! rows of each group; both are `Int64`. With `skipna` `false`, `count`
+//! takes NaN for a value, as Arrow does.
 
 use super::keys::{Groups, combine_ids, dense_ids};
 
@@ -563,14 +564,13 @@ impl AggExpr {
     /// The values of `column` per group that `mode` counts, as
     /// [`GroupedDataFrame::count_with`].
     pub fn count_with(column: &str, mode: CountMode) -> AggExpr {
-        AggExpr::new(AggKind::Count(mode), Some(column), AggOptions::new())
+        AggExpr::count_with_options(column, mode, AggOptions::new())
     }
 
     /// The values of `column` per group that `mode` counts, with
     /// [`AggOptions`], as [`GroupedDataFrame::count_with_options`].
     pub fn count_with_options(column: &str, mode: CountMode, options: AggOptions) -> AggExpr {
-        let _ = (column, mode, options);
-        todo!("M5: Arrow count of NaN")
+        AggExpr::new(AggKind::Count(mode), Some(column), options)
     }
 
     /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
@@ -908,14 +908,30 @@ impl GroupedDataFrame {
     /// # Errors
     ///
     /// As [`GroupedDataFrame::count`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, CountMode, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["x", "x", "x"]);
+    /// let val = Series::from("val", vec![Some(1.0), None, Some(f64::NAN)]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// // pandas: NaN is missing.
+    /// assert_eq!(grouped.count("val").unwrap().row(0).unwrap(), ["x", "1"]);
+    /// // Arrow: NaN is a value.
+    /// let arrow = AggOptions::new().skipna(false);
+    /// let counts = grouped.count_with_options("val", CountMode::Valid, arrow).unwrap();
+    /// assert_eq!(counts.row(0).unwrap(), ["x", "2"]);
+    /// ```
     pub fn count_with_options(
         &self,
         column_name: &str,
         mode: CountMode,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (column_name, mode, options);
-        todo!("M5: Arrow count of NaN")
+        self.agg_one(AggExpr::count_with_options(column_name, mode, options))
     }
 
     /// Counts the rows of each group, nulls and NaN included, like pandas'

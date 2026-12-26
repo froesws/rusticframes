@@ -4144,7 +4144,6 @@ fn test_count_of_encoded_floats_skips_nan() {
 }
 
 #[test]
-#[ignore = "M5: Arrow count of NaN not implemented yet"]
 fn test_count_with_skipna_false_counts_nan_as_a_value() {
     use crate::{AggOptions, CountMode};
     use arrow::array::{DictionaryArray, Float64Array, Int32Array};

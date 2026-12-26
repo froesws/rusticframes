@@ -83,9 +83,11 @@ pub(crate) fn collect_mask(
 
 /// The rows of `arr` that hold a value: neither null nor, in a float
 /// column (dictionary or run-end encoded included), NaN, the missing values
-/// of pandas' `isna`. `None` when every row holds one.
+/// of pandas' `isna`. Without `skipna` NaN is a value, as in Arrow, and
+/// only nulls are missing. `None` when every row holds a value.
 pub(crate) fn not_missing(
     arr: &dyn Array,
+    skipna: bool,
 ) -> Result<Option<arrow::buffer::NullBuffer>, crate::RusticFramesError> {
     use arrow::array::{AsArray, PrimitiveArray};
     use arrow::buffer::{BooleanBuffer, NullBuffer};
@@ -98,6 +100,9 @@ pub(crate) fn not_missing(
         let not_nan = BooleanBuffer::collect_bool(values.len(), |i| !is_nan(values[i]));
         NullBuffer::union(a.nulls(), Some(&NullBuffer::new(not_nan))).filter(|n| n.null_count() > 0)
     }
+    if !skipna {
+        return Ok(arr.logical_nulls().filter(|n| n.null_count() > 0));
+    }
     let decoded = match arr.data_type() {
         DataType::Dictionary(_, values) => Some(values.as_ref()),
         DataType::RunEndEncoded(_, values) => Some(values.data_type()),
@@ -109,7 +114,7 @@ pub(crate) fn not_missing(
         DataType::Float64 => with_nan(arr.as_primitive::<Float64Type>(), f64::is_nan),
         _ => match decoded {
             Some(values @ (DataType::Float16 | DataType::Float32 | DataType::Float64)) => {
-                not_missing(arrow::compute::cast(arr, values)?.as_ref())?
+                not_missing(arrow::compute::cast(arr, values)?.as_ref(), skipna)?
             }
             _ => arr.logical_nulls().filter(|n| n.null_count() > 0),
         },

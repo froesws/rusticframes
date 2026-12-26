@@ -903,7 +903,6 @@ fn test_counts_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M5: Arrow count of NaN not implemented yet"]
 fn test_arrow_counts_stream_like_eager() {
     let arrow = AggOptions::new().skipna(false);
     let aggs: Vec<AggExpr> = ["f32", "f64", "i32", "s"]

@@ -98,7 +98,7 @@ impl GroupedDataFrame {
             AggKind::Count(mode) => {
                 let col = column()?;
                 let valid = || {
-                    crate::utils::not_missing(col.data().as_ref())
+                    crate::utils::not_missing(col.data().as_ref(), agg.options.skipna)
                         .map(|v| self.groups.valid_counts(v.as_ref()))
                 };
                 let counts = match mode {
