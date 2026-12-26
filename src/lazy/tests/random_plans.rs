@@ -33,7 +33,7 @@ use crate::dataframe::join::build::parts_probed;
 use crate::dtype::{is_float, is_integer, is_number};
 use crate::io::test_util::TempFile;
 use crate::lazy::execute::collect_in;
-use crate::lazy::stream::{morsels_run, sorted_morsels};
+use crate::lazy::stream::{morsels_run, sorted_morsels, top_k_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
 use crate::{
@@ -1144,5 +1144,36 @@ fn test_random_plans_stream_their_sorts() {
     assert!(
         6 * streamed >= sorts,
         "only {streamed} of {sorts} plans with a sort sorted morsels"
+    );
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_random_plans_stream_their_top_ks() {
+    // The same for top-k, with every rule (a head of a sort is a top-k
+    // too): many go through morsels; the others keep more rows than a
+    // tiny morsel has and have no filter or join below them, or select
+    // from the output of a step that needs its whole input.
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let (mut tops, mut streamed) = (0, 0);
+    for _ in 0..PLANS {
+        let Case {
+            lf, file: _file, ..
+        } = random_case(&mut rng);
+        let optimized = lf.explain_optimized_with(OptimizeOptions::default());
+        if !optimized.unwrap_or_default().contains("TOP_K") {
+            continue;
+        }
+        tops += 1;
+        let before = top_k_morsels();
+        for &morsels in &TINY {
+            let _ = collect_in(&lf.plan, OptimizeOptions::default(), morsels);
+        }
+        streamed += usize::from(top_k_morsels() > before);
+    }
+    // 118 of 276 at the time of writing.
+    assert!(
+        3 * streamed >= tops,
+        "only {streamed} of {tops} plans with a top-k selected in morsels"
     );
 }

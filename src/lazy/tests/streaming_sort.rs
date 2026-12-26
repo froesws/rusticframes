@@ -1,8 +1,9 @@
-//! Streamed sorts against whole steps (see `streaming`): a sort at the end
-//! of a pipeline sorts each morsel on its own, then merges the morsels by
-//! their keys, then by morsel and row, and must give the eager sort's rows
-//! in the eager sort's order (rows with equal keys in input order), with
-//! its errors, on every pool.
+//! Streamed sorts and top-k against whole steps (see `streaming`): a sort
+//! at the end of a pipeline sorts each morsel on its own, then merges the
+//! morsels by their keys, then by morsel and row, and must give the eager
+//! sort's rows in the eager sort's order (rows with equal keys in input
+//! order), with its errors, on every pool. A top-k selects the first rows
+//! of each morsel, then of those: the first rows of the eager sort.
 
 use super::fixture;
 use super::join::right_exprs;
@@ -10,7 +11,7 @@ use super::streaming::{
     assert_same_outcome, assert_streams_like_whole_steps, check, compare, forty_rows, overflowing,
     parquet_file,
 };
-use crate::lazy::stream::{Morsels, morsels_run, sorted_morsels};
+use crate::lazy::stream::{Morsels, morsels_run, sorted_morsels, top_k_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions, col, lit, read_parquet};
 
@@ -264,6 +265,202 @@ fn test_default_morsels_stream_large_sorts() {
                 .filter(keep())
                 .and_then(|f| f.sort_by_columns_with(by, options));
             assert_same_outcome(&whole, &eager, "whole steps against eager", false);
+        }
+    }
+}
+
+// ---- top-k ----
+
+/// [`check`], and that some morsel went through a streamed top-k.
+#[track_caller]
+fn check_top_k(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
+    let before = top_k_morsels();
+    check(lf, eager);
+    assert!(
+        top_k_morsels() > before,
+        "no top-k was streamed:\n{}",
+        lf.explain()
+    );
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_top_ks_stream_like_eager() {
+    // Ties straddle every `k`; some `k` keep fewer rows than a morsel has,
+    // others more, or all of them.
+    let df = forty_rows();
+    for by in SORT_KEYS {
+        for options in every_sort_options() {
+            for k in [0, 2, 5, 41] {
+                check_top_k(
+                    &df.lazy().filter(keep_all()).top_k_with(by, k, options),
+                    df.filter(keep_all())
+                        .and_then(|f| f.top_k_with(by, k, options)),
+                );
+            }
+        }
+    }
+    // The head of a sort, which the optimizer turns into a top-k.
+    let keep = || col("i32").gt(lit(0)).or(col("s").eq(lit("b")));
+    for by in SORT_KEYS {
+        check_top_k(
+            &df.lazy().filter(keep()).sort_by_columns(by).head(4),
+            df.filter(keep())
+                .and_then(|f| f.sort_by_columns(by))
+                .map(|f| f.head(4)),
+        );
+    }
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_top_ks_without_a_filter_stream_like_eager() {
+    // A top-k keeps fewer rows than most morsels have: it streams over the
+    // source's morsels, which are not copied.
+    let df = forty_rows();
+    for by in SORT_KEYS {
+        for k in [0, 1, 2] {
+            check_top_k(&df.lazy().top_k(by, k), df.top_k(by, k));
+        }
+    }
+    // And more: it runs whole.
+    compare(
+        &df.lazy().top_k(&[("i32", true)], 3),
+        df.top_k(&[("i32", true)], 3),
+    );
+    for df in [fixture().head(1), fixture().head(0)] {
+        compare(
+            &df.lazy().top_k(&[("f64", true)], 1),
+            df.top_k(&[("f64", true)], 1),
+        );
+    }
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_top_ks_after_chains_and_joins_stream_like_eager() {
+    let df = forty_rows();
+    let right = fixture().select(right_exprs()).unwrap();
+    for k in [1, 7, 100] {
+        let by: &[(&str, bool)] = &[("s", false), ("i32", true)];
+        let lf = df
+            .lazy()
+            .join_left(&right.lazy(), "i32", "i32")
+            .top_k(by, k);
+        let eager = df
+            .join_left(&right, "i32", "i32")
+            .and_then(|f| f.top_k(by, k));
+        check_top_k(&lf, eager);
+        // A pipeline over the selected rows.
+        check_top_k(
+            &df.lazy()
+                .filter(keep_all())
+                .with_columns([(col("i64") * lit(2)).alias("twice")])
+                .top_k(&[("twice", false)], k)
+                .filter(col("b")),
+            df.filter(keep_all())
+                .and_then(|f| f.with_columns([(col("i64") * lit(2)).alias("twice")]))
+                .and_then(|f| f.top_k(&[("twice", false)], k))
+                .and_then(|f| f.filter(col("b"))),
+        );
+    }
+}
+
+#[test]
+fn test_streamed_top_k_errors_are_the_eager_ones() {
+    let df = overflowing();
+    let all = || col("c").gt(lit(0));
+    let up = || [(col("a") + lit(1)).alias("up")];
+    check(
+        &df.lazy()
+            .filter(all())
+            .with_columns(up())
+            .top_k(&[("up", true)], 2),
+        df.filter(all())
+            .and_then(|f| f.with_columns(up()))
+            .and_then(|f| f.top_k(&[("up", true)], 2)),
+    );
+    let df = forty_rows();
+    for by in [&[("i32", true), ("nope", true)][..], &[]] {
+        let lf = df.lazy().top_k(by, 2);
+        let eager = df.top_k(by, 2);
+        assert!(eager.is_err());
+        compare(&lf, eager);
+    }
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_top_ks_over_parquet_scans_stream_like_eager() {
+    let written = forty_rows();
+    let file = parquet_file(&written, 7, true);
+    let path = file.path.to_str().unwrap();
+    let eager = read_parquet(path).unwrap();
+    for by in SORT_KEYS {
+        check_top_k(
+            &scan_parquet(path).unwrap().filter(keep_all()).top_k(by, 3),
+            eager.filter(keep_all()).and_then(|f| f.top_k(by, 3)),
+        );
+        check_top_k(
+            &scan_parquet(path).unwrap().top_k(by, 1),
+            eager.top_k(by, 1),
+        );
+    }
+}
+
+#[test]
+#[ignore = "M4: streamed top-k not implemented yet"]
+fn test_default_morsels_stream_large_top_ks() {
+    // 240,000 rows in four morsels, with and without a filter; `k` below
+    // and above a morsel's rows.
+    let n = 240_000;
+    let df = many_ties(n);
+    let keep = || (col("id") % lit(7)).neq(lit(3));
+    let file = parquet_file(&df, 40_000, false);
+    let sources = [
+        df.lazy(),
+        scan_parquet(file.path.to_str().unwrap()).unwrap(),
+    ];
+    let o = SortOptions::new();
+    type Keys = &'static [(&'static str, bool)];
+    let tops: [(Keys, usize, SortOptions); 2] = [
+        (&[("v", false), ("k", true)], 1_000, o.nan_is_null(false)),
+        (&[("s", false), ("k", true)], 100_000, o.nulls_last(false)),
+    ];
+    for source in &sources {
+        for (by, k, options) in tops {
+            for filtered in [false, true] {
+                let lf = match filtered {
+                    true => source.filter(keep()),
+                    false => source.clone(),
+                };
+                let lf = lf.top_k_with(by, k, options);
+                let (morsels, selected) = (morsels_run(), top_k_morsels());
+                let whole = assert_streams_like_whole_steps(
+                    &lf,
+                    OptimizeOptions::default(),
+                    &[Morsels::DEFAULT],
+                );
+                let eager = match filtered {
+                    true => df.filter(keep()),
+                    false => Ok(df.clone()),
+                }
+                .and_then(|f| f.top_k_with(by, k, options));
+                assert_same_outcome(&whole, &eager, "whole steps against eager", false);
+                // Without a filter, a `k` above a morsel's rows runs whole.
+                if filtered || k < 65_536 {
+                    assert!(
+                        morsels_run() >= morsels + 4,
+                        "not streamed:\n{}",
+                        lf.explain()
+                    );
+                    assert!(
+                        top_k_morsels() >= selected + 4,
+                        "no top-k:\n{}",
+                        lf.explain()
+                    );
+                }
+            }
         }
     }
 }

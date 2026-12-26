@@ -1023,3 +1023,10 @@ static SORTED_MORSELS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 pub(super) fn sorted_morsels() -> usize {
     SORTED_MORSELS.load(Ordering::Relaxed)
 }
+
+/// Morsels that went through a streamed top-k so far, in the process (see
+/// [`MORSELS_RUN`]).
+#[cfg(test)]
+pub(super) fn top_k_morsels() -> usize {
+    todo!("M4: streamed top-k")
+}
