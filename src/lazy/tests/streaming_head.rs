@@ -19,7 +19,6 @@ use crate::{DataFrame, RusticFramesError, Series, col, lit, read_parquet};
 const HEADS: [usize; 6] = [0, 1, 3, 7, 40, 41];
 
 #[test]
-#[ignore = "M4: early stop of head not implemented yet"]
 fn test_heads_stream_like_eager() {
     let df = forty_rows();
     let keep = || col("i32").gt(lit(0)).or(col("s").eq(lit("b")));
@@ -158,7 +157,6 @@ fn corrupt_file(overflow: bool) -> (crate::io::test_util::TempFile, DataFrame) {
 }
 
 #[test]
-#[ignore = "M4: early stop of head not implemented yet"]
 fn test_a_head_stops_reading_a_parquet_scan_once_it_has_its_rows() {
     let (file, written) = corrupt_file(false);
     let path = file.path.to_str().unwrap();

@@ -6,11 +6,13 @@
 //! copies of the sources, so a plan's schema, its errors and its results
 //! all come from the same eager code. With streaming on, `collect` runs
 //! each chain of filters, `select`s, `with_columns` and joins (over their
-//! left input), and each group-by, sort or top-k with the chain under it,
-//! as a pipeline over morsels of its input (see [`stream`](super::stream)),
-//! which still calls `apply`, once per morsel and step, aggregates, sorts
-//! or selects each morsel's rows with the eager code, and joins each with
-//! a table built once on the join's right input.
+//! left input), and each group-by, sort, top-k or head with the chain
+//! under it, as a pipeline over morsels of its input (see
+//! [`stream`](super::stream)), which still calls `apply`, once per morsel
+//! and step, aggregates, sorts or selects each morsel's rows with the
+//! eager code, and joins each with a table built once on the join's right
+//! input. A head stops once it has its rows when no step under it can
+//! fail on values.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
@@ -133,6 +135,7 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
                     LogicalPlan::Aggregate { input, .. } => (End::Aggregate(node), &**input),
                     LogicalPlan::Sort { input, .. } => (End::Sort(node), &**input),
                     LogicalPlan::TopK { input, .. } => (End::TopK(node), &**input),
+                    LogicalPlan::Head { input, .. } => (End::Head { node, early: true }, &**input),
                     _ => (End::Collect, node),
                 };
                 let (ops, source) = pipeline(top);
@@ -209,12 +212,15 @@ fn each(
 }
 
 // Whether a pipeline ends at `node`: a pipeline step or a join (the last
-// of a chain collected in order), a group-by, a sort or a top-k.
+// of a chain collected in order), a group-by, a sort, a top-k or a head.
 fn ends_pipeline(node: &LogicalPlan) -> bool {
     in_pipeline(node)
         || matches!(
             node,
-            LogicalPlan::Aggregate { .. } | LogicalPlan::Sort { .. } | LogicalPlan::TopK { .. }
+            LogicalPlan::Aggregate { .. }
+                | LogicalPlan::Sort { .. }
+                | LogicalPlan::TopK { .. }
+                | LogicalPlan::Head { .. }
         )
 }
 

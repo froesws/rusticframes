@@ -1,6 +1,6 @@
 //! The streaming executor: a chain of filters, `select`s, `with_columns`
-//! and joins over one source, and a group-by, a sort or a top-k after it,
-//! run as a pipeline over morsels.
+//! and joins over one source, and a group-by, a sort, a top-k or a head
+//! after it, run as a pipeline over morsels.
 //!
 //! A pipeline's source is a Parquet scan, decoded a chunk of row groups at
 //! a time, or a frame in memory (a `DataFrame` source or the result of a
@@ -14,10 +14,17 @@
 //! the eager join's order; an outer join's unmatched right rows come
 //! after every morsel's, as in the eager join.
 //!
-//! A pipeline ends in one of four ways ([`End`]). Its morsels' rows are
+//! A pipeline ends in one of five ways ([`End`]). Its morsels' rows are
 //! stacked in morsel order by a [`Collector`]: the result is the eager
 //! chain's bit for bit, whatever the thread count or the order in which
-//! morsels finish. Or, when the chain ends in a sort, each morsel's rows
+//! morsels finish. A head stacks only the first rows it keeps, and when
+//! no step of the chain can fail on values (and at most one is a join,
+//! whose left input cannot reach the eager join's row limit), it stops
+//! once the morsels of a window give them: the windows after it are not
+//! run, and those of a Parquet scan not read (but the next one, read while
+//! the window runs, whose errors are then ignored). So a corrupt page
+//! past the rows a head needs may not fail the query. When a step can
+//! fail, every morsel runs, for the eager error. Or, when the chain ends in a sort, each morsel's rows
 //! are sorted on its task by the eager sort, stacked in morsel order, and
 //! merged by their keys, then by position (`merge_sorted_runs`): rows with
 //! equal keys keep their morsel's order, and a morsel's rows come after an
@@ -61,9 +68,10 @@
 //! left input: a plan with a join that fails is run again without
 //! streaming (`execute::collect_in`).
 //!
-//! A chain that ends in a group-by always streams, and one that ends in a
-//! top-k does when `k` is below a morsel's rows. Other chains, a sort's
-//! included, stream only with a filter or a join: without one every row
+//! A chain that ends in a group-by always streams, one that ends in a
+//! top-k does when `k` is below a morsel's rows, and one that ends in a
+//! head that stops early does over a Parquet scan, or with some step.
+//! Other chains, a sort's included, stream only with a filter or a join: without one every row
 //! goes through, and the eager steps share the columns they do not change
 //! (a `select` of columns, the columns `with_columns` keeps) where
 //! collecting morsels would copy them.
@@ -74,8 +82,8 @@
 //! the next window is read and the results of the last one are appended;
 //! without it the same code runs on the calling thread.
 
-use super::execute::{apply, pairs, strs};
-use super::optimize::analysis::column_refs;
+use super::execute::{apply, pairs, strs, zero_rows};
+use super::optimize::analysis::{column_refs, node_may_fail};
 use super::plan::LogicalPlan;
 use super::sink::Collector;
 use crate::dataframe::groupby::{merge, partial};
@@ -163,15 +171,22 @@ pub(super) enum End<'a> {
     Sort(&'a LogicalPlan),
     /// The first rows of their sort by this `TopK` node.
     TopK(&'a LogicalPlan),
+    /// Their first rows, as many as this `Head` node keeps. With `early`
+    /// (as `execute` builds it), the pipeline stops once its first morsels
+    /// have given them, where [`End::settled`] and [`End::sized`] find
+    /// that this cannot hide an error.
+    Head { node: &'a LogicalPlan, early: bool },
 }
 
 impl End<'_> {
-    // Whether a pipeline of `ops` ending here, over morsels of `rows` rows,
-    // streams. Without a filter or a join a chain keeps every row, and
-    // collecting its morsels would copy the columns that the eager steps
-    // share (a sort takes its rows from the collected ones); a group-by
-    // never keeps its rows, and a top-k keeps at most `k` of a morsel's.
-    fn streams(self, ops: &[Op], rows: usize) -> bool {
+    // Whether a pipeline of `ops` ending here, over morsels of `rows` rows
+    // of a Parquet scan (`scan`) or a frame, streams. Without a filter or
+    // a join a chain keeps every row, and collecting its morsels would copy
+    // the columns that the eager steps share (a sort takes its rows from
+    // the collected ones); a group-by never keeps its rows, a top-k keeps
+    // at most `k` of a morsel's, and a head that stops early runs its
+    // steps, and reads its scan, only for its first morsels.
+    fn streams(self, ops: &[Op], rows: usize, scan: bool) -> bool {
         let filters = || {
             ops.iter()
                 .any(|op| matches!(op, Op::Step(LogicalPlan::Filter { .. }) | Op::Probe { .. }))
@@ -185,8 +200,64 @@ impl End<'_> {
                 };
                 *k < rows || filters()
             }
+            End::Head { early, .. } => (early && (scan || !ops.is_empty())) || filters(),
         }
     }
+
+    // This end over `ops`, whose input has the columns of `zero` (zero
+    // rows; `None`: unknown): a head stops early only if no op can fail on
+    // values, so that the rows after its own could give no error, and at
+    // most one is a join (see `sized`).
+    fn settled(self, ops: &[Op], zero: Option<&DataFrame>) -> Self {
+        let End::Head { node, early: true } = self else {
+            return self;
+        };
+        let joins = ops
+            .iter()
+            .filter(|op| matches!(op, Op::Probe { .. }))
+            .count();
+        let early = joins <= 1 && zero.is_some_and(|zero| !may_fail(ops, zero));
+        End::Head { node, early }
+    }
+
+    // This end over `ops` and a source of `rows` rows: a head stops early
+    // only if the eager join among `ops`, if any, cannot fail on the
+    // number of its rows (its left input has at most the source's rows).
+    fn sized(self, ops: &[Op], rows: usize) -> Self {
+        match self {
+            End::Head { node, early: true } => {
+                let fits = ops.iter().all(|op| match op {
+                    Op::Probe { right, .. } => {
+                        rows.saturating_add(right.shape().0) < u32::MAX as usize
+                    }
+                    Op::Step(_) => true,
+                });
+                End::Head { node, early: fits }
+            }
+            end => end,
+        }
+    }
+}
+
+// Whether any of `ops`, over an input with the columns of `zero` (zero
+// rows), can fail on values (`node_may_fail`, over the zero-row results
+// of its inputs).
+fn may_fail(ops: &[Op], zero: &DataFrame) -> bool {
+    let mut rows = zero.clone();
+    for op in ops {
+        let (node, inputs) = match *op {
+            Op::Step(node) => (node, vec![rows]),
+            Op::Probe { node, right, .. } => (node, vec![rows, right.head(0)]),
+        };
+        if node_may_fail(node, &inputs.iter().collect::<Vec<_>>()) {
+            return true;
+        }
+        rows = match apply(node, inputs) {
+            Ok(rows) => rows,
+            Err(_) => return true,
+        };
+    }
+    false
 }
 
 /// Where a pipeline's morsels come from.
@@ -338,7 +409,10 @@ fn over_loaded(
 /// `end`: the eager chain's result or error.
 fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outcome {
     let ranges = morsel_ranges(input.shape().0, morsels.rows);
-    if ranges.len() > 1 && end.streams(ops, morsels.rows) {
+    let end = end
+        .settled(ops, Some(&input.head(0)))
+        .sized(ops, input.shape().0);
+    if ranges.len() > 1 && end.streams(ops, morsels.rows, false) {
         let window = (morsels.chunk_rows / morsels.rows).max(1);
         let windows: Vec<&[Range<usize>]> = ranges.chunks(window).collect();
         let load = |w: usize| {
@@ -375,7 +449,8 @@ fn over_scan(
     let projection = projection.as_deref();
     let eager =
         || Outcome::Done(read_scan(path, schema, projection).and_then(|df| eagerly(df, ops, end)));
-    if !end.streams(ops, morsels.rows) {
+    let end = end.settled(ops, zero_rows(scan, Vec::new()).ok().as_ref());
+    if !end.streams(ops, morsels.rows, true) {
         return eager();
     }
     // The checks `read_scan` makes first (the file opens, its schema has
@@ -390,6 +465,7 @@ fn over_scan(
     if chunks.rows() <= morsels.rows || chunks.schema().fields().is_empty() {
         return eager();
     }
+    let end = end.sized(ops, chunks.rows());
     let filtered = ReadFilter::new(&chunks, ops, morsels.rows);
     let read: Vec<Mutex<Option<Vec<DataFrame>>>> =
         read.into_iter().map(|w| Mutex::new(Some(w))).collect();
@@ -662,7 +738,9 @@ fn eagerly(input: DataFrame, ops: &[Op], end: End) -> Result<DataFrame, RusticFr
     })?;
     match end {
         End::Collect => Ok(rows),
-        End::Aggregate(node) | End::Sort(node) | End::TopK(node) => apply(node, vec![rows]),
+        End::Aggregate(node) | End::Sort(node) | End::TopK(node) | End::Head { node, .. } => {
+            apply(node, vec![rows])
+        }
     }
 }
 
@@ -762,6 +840,7 @@ fn drive<'a>(
                 ops,
                 |df, _| Some(df),
                 |frames| collect(&mut sink, frames, rows),
+                |_| false,
             )?;
             match pumped {
                 Pumped::Done => return Some(Outcome::Done(Ok(sink?.finish()?))),
@@ -783,10 +862,17 @@ fn drive<'a>(
                 partial(&df, &keys, *options, aggs, TABLE_ROOM * rows).ok()
             };
             let mut parts = Vec::new();
-            let pumped = pump(windows, load, ops, partial, |done| {
-                parts.extend(done);
-                true
-            })?;
+            let pumped = pump(
+                windows,
+                load,
+                ops,
+                partial,
+                |done| {
+                    parts.extend(done);
+                    true
+                },
+                |_| false,
+            )?;
             match pumped {
                 Pumped::Done => {
                     return Some(Outcome::Done(
@@ -809,10 +895,17 @@ fn drive<'a>(
             };
             let mut sink: Option<Collector> = None;
             let mut runs: Vec<usize> = Vec::new();
-            let pumped = pump(windows, load, ops, sorted, |done| {
-                runs.extend(done.iter().map(|df| df.shape().0));
-                collect(&mut sink, done, rows)
-            })?;
+            let pumped = pump(
+                windows,
+                load,
+                ops,
+                sorted,
+                |done| {
+                    runs.extend(done.iter().map(|df| df.shape().0));
+                    collect(&mut sink, done, rows)
+                },
+                |_| false,
+            )?;
             match pumped {
                 Pumped::Done => {
                     let sorted = sink?.finish()?;
@@ -842,11 +935,18 @@ fn drive<'a>(
             };
             let mut sink: Option<Collector> = None;
             let mut seen = 0usize;
-            let pumped = pump(windows, load, ops, selected, |done| {
-                let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
-                seen += counts.iter().sum::<usize>();
-                collect(&mut sink, frames, k.min(rows))
-            })?;
+            let pumped = pump(
+                windows,
+                load,
+                ops,
+                selected,
+                |done| {
+                    let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
+                    seen += counts.iter().sum::<usize>();
+                    collect(&mut sink, frames, k.min(rows))
+                },
+                |_| false,
+            )?;
             match pumped {
                 Pumped::Done => {
                     // The eager top-k fails on more rows than `u32` indexes.
@@ -854,6 +954,40 @@ fn drive<'a>(
                     let top = sink?.finish()?.top_k_with(&by, k, *options).ok()?;
                     return Some(Outcome::Done(Ok(top)));
                 }
+                held => held,
+            }
+        }
+        End::Head { node, early } => {
+            let LogicalPlan::Head { n, .. } = node else {
+                unreachable!("a head pipeline ends in a `Head` node")
+            };
+            let n = *n;
+            // The rows still wanted, and the rows the morsels gave so far.
+            let (mut wanted, mut given) = (n, 0usize);
+            let mut sink: Option<Collector> = None;
+            let pumped = pump(
+                windows,
+                load,
+                ops,
+                |df, _| Some(df),
+                |frames| {
+                    let first: Vec<DataFrame> = frames
+                        .into_iter()
+                        .map(|df| {
+                            let first = df.head(wanted);
+                            wanted -= first.shape().0;
+                            first
+                        })
+                        .collect();
+                    collect(&mut sink, first, n.min(rows))
+                },
+                |frames| {
+                    given += frames.iter().map(|df| df.shape().0).sum::<usize>();
+                    early && given >= n
+                },
+            )?;
+            match pumped {
+                Pumped::Done => return Some(Outcome::Done(Ok(sink?.finish()?))),
                 held => held,
             }
         }
@@ -896,13 +1030,17 @@ enum Ran<P> {
 // until they are enough to (they then go on, before the next window), or
 // until the source ends (`Pumped::Held`). `None` as soon as a window
 // cannot be loaded, a morsel or its part fails, or `append` returns
-// `false`.
+// `false`. Once `enough`, given each window's parts in order, returns
+// `true`, those parts are the last appended: the windows after them are
+// not run (the next one has been loaded, or failed to be, meanwhile), and
+// the unmatched rows not joined.
 fn pump<'a, P: Send>(
     windows: usize,
     load: impl Fn(usize) -> Option<Window<'a>> + Sync,
     ops: &[Op],
     part: impl Fn(DataFrame, usize) -> Option<P> + Sync,
     mut append: impl FnMut(Vec<P>) -> bool + Send,
+    mut enough: impl FnMut(&[P]) -> bool,
 ) -> Option<Pumped> {
     let failed = AtomicBool::new(false);
     let mut done: Vec<P> = Vec::new();
@@ -938,6 +1076,12 @@ fn pump<'a, P: Send>(
         if !appended {
             return None;
         }
+        let ran = match ran {
+            Some(Ran::Parts(parts)) if enough(&parts) => {
+                return append(parts).then_some(Pumped::Done);
+            }
+            ran => ran,
+        };
         if more {
             ready.push_back(ahead?);
             loaded += 1;
