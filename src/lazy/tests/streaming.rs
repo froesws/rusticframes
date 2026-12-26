@@ -879,7 +879,6 @@ fn every_count() -> Vec<AggExpr> {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_counts_stream_like_eager() {
     for (keys, options) in group_bys() {
         check_inputs(
@@ -904,7 +903,6 @@ fn test_counts_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_default_morsels_stream_large_counts() {
     // 150,000 rows in three morsels: few groups, many, and one per row, so
     // the merge also finishes on several threads.

@@ -81,6 +81,41 @@ pub(crate) fn collect_mask(
     arrow::buffer::BooleanBuffer::new(arrow::buffer::Buffer::from_vec(words), 0, len)
 }
 
+/// The rows of `arr` that hold a value: neither null nor, in a float
+/// column (dictionary or run-end encoded included), NaN, the missing values
+/// of pandas' `isna`. `None` when every row holds one.
+pub(crate) fn not_missing(
+    arr: &dyn Array,
+) -> Result<Option<arrow::buffer::NullBuffer>, crate::RusticFramesError> {
+    use arrow::array::{AsArray, PrimitiveArray};
+    use arrow::buffer::{BooleanBuffer, NullBuffer};
+    use arrow::datatypes::{ArrowPrimitiveType, DataType, Float16Type, Float32Type, Float64Type};
+    fn with_nan<T: ArrowPrimitiveType>(
+        a: &PrimitiveArray<T>,
+        is_nan: fn(T::Native) -> bool,
+    ) -> Option<NullBuffer> {
+        let values = a.values();
+        let not_nan = BooleanBuffer::collect_bool(values.len(), |i| !is_nan(values[i]));
+        NullBuffer::union(a.nulls(), Some(&NullBuffer::new(not_nan))).filter(|n| n.null_count() > 0)
+    }
+    let decoded = match arr.data_type() {
+        DataType::Dictionary(_, values) => Some(values.as_ref()),
+        DataType::RunEndEncoded(_, values) => Some(values.data_type()),
+        _ => None,
+    };
+    Ok(match arr.data_type() {
+        DataType::Float16 => with_nan(arr.as_primitive::<Float16Type>(), |v| v.is_nan()),
+        DataType::Float32 => with_nan(arr.as_primitive::<Float32Type>(), f32::is_nan),
+        DataType::Float64 => with_nan(arr.as_primitive::<Float64Type>(), f64::is_nan),
+        _ => match decoded {
+            Some(values @ (DataType::Float16 | DataType::Float32 | DataType::Float64)) => {
+                not_missing(arrow::compute::cast(arr, values)?.as_ref())?
+            }
+            _ => arr.logical_nulls().filter(|n| n.null_count() > 0),
+        },
+    })
+}
+
 /// Selects rows from an array by index using the Arrow `take` kernel.
 /// Null index slots produce null values; out-of-bounds indices are an error.
 pub(crate) fn take_rows(

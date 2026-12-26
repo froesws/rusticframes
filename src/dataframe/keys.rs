@@ -123,6 +123,21 @@ impl Groups {
         self.firsts.len()
     }
 
+    // Rows of each group that are valid in `valid`: all of them when it is
+    // `None`.
+    pub(crate) fn valid_counts(&self, valid: Option<&arrow::buffer::NullBuffer>) -> Vec<usize> {
+        let Some(valid) = valid else {
+            return self.counts.clone();
+        };
+        let mut counts = vec![0usize; self.len()];
+        for (row, &id) in self.ids.iter().enumerate() {
+            if id != NO_GROUP && valid.is_valid(row) {
+                counts[id as usize] += 1;
+            }
+        }
+        counts
+    }
+
     // Calls `f(group, row)` for every row that belongs to a group and holds
     // a valid value in `arr`, in row order.
     #[inline(always)]

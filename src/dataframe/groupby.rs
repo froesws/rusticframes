@@ -34,7 +34,9 @@
 //! and `mean` skip NaN values like nulls, as pandas does, unless
 //! [`AggOptions::skipna`] is `false`. `min` and `max` keep the aggregated
 //! column's data type, skip NaN, and return null for groups without a valid
-//! value.
+//! value. `count` counts the values of a column that are not missing (null,
+//! or NaN in a float column), like pandas, Arrow and SQL, and `size` the
+//! rows of each group; both are `Int64`.
 
 use super::keys::{Groups, combine_ids, dense_ids};
 
@@ -475,6 +477,7 @@ pub struct GroupedDataFrame {
 // What an `AggExpr` computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AggKind {
+    Count(CountMode),
     Size,
     Sum,
     Mean,
@@ -485,6 +488,7 @@ pub(crate) enum AggKind {
 impl AggKind {
     fn name(self) -> &'static str {
         match self {
+            AggKind::Count(_) => "count",
             AggKind::Size => "size",
             AggKind::Sum => "sum",
             AggKind::Mean => "mean",
@@ -509,13 +513,15 @@ impl AggKind {
 /// # Examples
 ///
 /// ```
-/// use rusticframes::{AggExpr, AggOptions};
+/// use rusticframes::{AggExpr, AggOptions, CountMode};
 ///
 /// assert_eq!(AggExpr::sum("v").to_string(), "sum(v)");
 /// let arrow = AggExpr::sum_with("v", AggOptions::new().skipna(false));
 /// assert_eq!(arrow.to_string(), "sum(v, skipna=false)");
 /// assert_eq!(AggExpr::mean("q").alias("avg_qty").to_string(), "mean(q) AS avg_qty");
 /// assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
+/// assert_eq!(AggExpr::count("v").to_string(), "count(v)");
+/// assert_eq!(AggExpr::count_with("v", CountMode::Null).to_string(), "count(v, mode=null)");
 /// ```
 ///
 /// It is `Eq` and `Hash`, like the options structs, so aggregates can be
@@ -551,15 +557,13 @@ impl AggExpr {
     /// The non-missing values of `column` per group, as
     /// [`GroupedDataFrame::count`]: an `Int64` column named `column_count`.
     pub fn count(column: &str) -> AggExpr {
-        let _ = column;
-        todo!("M5: count of non-null values")
+        AggExpr::count_with(column, CountMode::Valid)
     }
 
     /// The values of `column` per group that `mode` counts, as
     /// [`GroupedDataFrame::count_with`].
     pub fn count_with(column: &str, mode: CountMode) -> AggExpr {
-        let _ = (column, mode);
-        todo!("M5: count of non-null values")
+        AggExpr::new(AggKind::Count(mode), Some(column), AggOptions::new())
     }
 
     /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
@@ -632,6 +636,11 @@ impl fmt::Display for AggExpr {
         }
         if self.options.skipna != AggOptions::new().skipna {
             write!(f, ", skipna={}", self.options.skipna)?;
+        }
+        match self.kind {
+            AggKind::Count(CountMode::Null) => f.write_str(", mode=null")?,
+            AggKind::Count(CountMode::All) => f.write_str(", mode=all")?,
+            _ => {}
         }
         f.write_str(")")?;
         if let Some(alias) = &self.alias {
@@ -826,9 +835,24 @@ impl GroupedDataFrame {
     ///
     /// [`RusticFramesError::ColumnNotFound`] when there is no column
     /// `column_name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["x", "x", "x", "y"]);
+    /// let val = Series::from("val", vec![Some(1.0), None, Some(f64::NAN), Some(2.0)]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let counts = grouped.count("val").unwrap();
+    /// assert_eq!(counts.column_names(), ["cat", "val_count"]);
+    /// assert_eq!(counts.row(0).unwrap(), ["x", "1"]); // null and NaN are missing
+    /// assert_eq!(counts.row(1).unwrap(), ["y", "1"]);
+    /// assert_eq!(grouped.size().unwrap().row(0).unwrap(), ["x", "3"]);
+    /// ```
     pub fn count(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
-        let _ = column_name;
-        todo!("M5: count of non-null values")
+        self.count_with(column_name, CountMode::Valid)
     }
 
     /// Like [`GroupedDataFrame::count`], counting what `mode` says: the
@@ -836,16 +860,34 @@ impl GroupedDataFrame {
     /// missing ones ([`CountMode::Null`]: nulls, and NaN in float columns)
     /// or every row ([`CountMode::All`]).
     ///
+    /// The missing values are counted whatever the group-by's
+    /// [`GroupByOptions::nan_is_null`], which is about keys. The column keeps
+    /// the name `<column>_count` in every mode.
+    ///
     /// # Errors
     ///
     /// As [`GroupedDataFrame::count`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{CountMode, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["x", "x", "x"]);
+    /// let val = Series::from("val", vec![Some(1.0), None, Some(f64::NAN)]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// let missing = grouped.count_with("val", CountMode::Null).unwrap();
+    /// assert_eq!(missing.row(0).unwrap(), ["x", "2"]);
+    /// let all = grouped.count_with("val", CountMode::All).unwrap();
+    /// assert_eq!(all.row(0).unwrap(), ["x", "3"]);
+    /// ```
     pub fn count_with(
         &self,
         column_name: &str,
         mode: CountMode,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (column_name, mode);
-        todo!("M5: count of non-null values")
+        self.agg_one(AggExpr::count_with(column_name, mode))
     }
 
     /// Counts the rows of each group, nulls and NaN included, like pandas'

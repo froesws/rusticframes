@@ -212,7 +212,6 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_needs_its_column() {
     let df = df();
     assert_pruned(

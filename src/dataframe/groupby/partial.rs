@@ -23,8 +23,8 @@
 //! frame, which gives the right result or error.
 
 use super::{
-    AggExpr, AggKind, DataFrame, GroupByOptions, GroupedDataFrame, RusticFramesError, Series,
-    group_arg_extremes, group_sum_counts, group_sums, group_sums_exact,
+    AggExpr, AggKind, CountMode, DataFrame, GroupByOptions, GroupedDataFrame, RusticFramesError,
+    Series, group_arg_extremes, group_sum_counts, group_sums, group_sums_exact,
 };
 use crate::dtype::{unsupported, with_primitive_type};
 use arrow::array::{
@@ -46,7 +46,8 @@ pub(crate) struct Partial {
 // What a part keeps of one aggregate, per group.
 #[derive(Debug, Clone)]
 pub(super) enum State {
-    // `size`, or the exact sum of an integer column: `Int64` or `UInt64`.
+    // `count`, `size`, or the exact sum of an integer column: `Int64` or
+    // `UInt64`.
     Exact(ArrayRef),
     // The `f64` sum of a float column, `Float32` when `narrow`.
     FloatSum { sums: ArrayRef, narrow: bool },
@@ -94,6 +95,22 @@ impl GroupedDataFrame {
                 .column(agg.column.as_deref().unwrap_or_default())
         };
         Ok(match agg.kind {
+            AggKind::Count(mode) => {
+                let col = column()?;
+                let valid = || {
+                    crate::utils::not_missing(col.data().as_ref())
+                        .map(|v| self.groups.valid_counts(v.as_ref()))
+                };
+                let counts = match mode {
+                    CountMode::Valid => valid()?,
+                    CountMode::Null => (self.groups.counts.iter().zip(valid()?))
+                        .map(|(&rows, valid)| rows - valid)
+                        .collect(),
+                    CountMode::All => self.groups.counts.clone(),
+                };
+                let counts: Vec<i64> = counts.into_iter().map(|c| c as i64).collect();
+                State::Exact(Arc::new(Int64Array::from(counts)))
+            }
             AggKind::Size => {
                 let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
                 State::Exact(Arc::new(Int64Array::from(counts)))

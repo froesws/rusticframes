@@ -492,7 +492,6 @@ fn test_size_matches_eager() {
 const COLUMNS: [&str; 8] = ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"];
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_matches_eager() {
     use crate::CountMode;
     for keys in KEYS {

@@ -515,7 +515,6 @@ fn with_indicator(df: &DataFrame, name: &str, counted: impl Fn(usize) -> bool) -
 const MODES: [CountMode; 3] = [CountMode::Valid, CountMode::Null, CountMode::All];
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_counts_what_its_mode_says() {
     let df = fixture();
     for column in ["k", "kf"].into_iter().chain(VALUES) {
@@ -554,7 +553,6 @@ fn test_count_counts_what_its_mode_says() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_skips_nulls_and_nan_like_pandas() {
     // pandas: df.groupby("k").agg(v=("v", "count"), s=("s", "count"), n=("v", "size"))
     let df = DataFrame::new(vec![
@@ -589,7 +587,6 @@ fn test_count_skips_nulls_and_nan_like_pandas() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_names_display_and_equality() {
     let df = DataFrame::new(vec![
         Series::from("v_count", vec![1i32, 1, 2]),
@@ -636,7 +633,6 @@ fn test_count_names_display_and_equality() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_errors_like_the_other_aggregates() {
     let df = fixture();
     let g = df.group_by("k").unwrap();
@@ -664,7 +660,6 @@ fn test_count_errors_like_the_other_aggregates() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_of_encoded_floats_skips_nan() {
     // Dictionary and run-end encoded floats: a NaN value is missing too.
     use arrow::array::{DictionaryArray, Float64Array, Int32Array, RunArray};

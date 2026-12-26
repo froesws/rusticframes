@@ -89,6 +89,29 @@ impl AggOptions {
 /// pandas' `isna` and the rest of this crate see it. The default,
 /// [`CountMode::Valid`], is pandas' `count`; the other modes are those of
 /// Arrow's `count` (`only_null`, `all`).
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{AggExpr, CountMode, DataFrame, Series};
+///
+/// let df = DataFrame::new(vec![
+///     Series::from("k", vec!["a", "a", "a"]),
+///     Series::from("v", vec![Some(1.5), None, Some(f64::NAN)]),
+/// ])
+/// .unwrap();
+/// let out = df
+///     .group_by("k")
+///     .unwrap()
+///     .agg(&[
+///         AggExpr::count("v"),
+///         AggExpr::count_with("v", CountMode::Null).alias("missing"),
+///         AggExpr::count_with("v", CountMode::All).alias("rows"),
+///     ])
+///     .unwrap();
+/// assert_eq!(out.row(0).unwrap(), ["a", "1", "2", "3"]);
+/// assert_eq!(CountMode::default(), CountMode::Valid);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CountMode {

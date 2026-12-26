@@ -1157,16 +1157,29 @@ impl LazyGroupBy {
 
     /// The non-missing values of `column` per group, as
     /// [`GroupedDataFrame::count`](crate::dataframe::groupby::GroupedDataFrame::count).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let df = DataFrame::new(vec![
+    ///     Series::from("k", vec!["a", "b", "a"]),
+    ///     Series::from("q", vec![Some(1.0), Some(2.0), None]),
+    /// ])
+    /// .unwrap();
+    /// let lf = df.lazy().group_by("k").count("q");
+    /// assert_eq!(lf.explain(), "AGGREGATE BY [k] [count(q)]\n  DATAFRAME [k, q] (3 rows)\n");
+    /// assert_eq!(lf.collect().unwrap().row(0).unwrap(), ["a", "1"]);
+    /// ```
     pub fn count(&self, column: &str) -> LazyFrame {
-        let _ = column;
-        todo!("M5: count of non-null values")
+        self.agg(&[AggExpr::count(column)])
     }
 
     /// The values of `column` per group that `mode` counts, as
     /// [`GroupedDataFrame::count_with`](crate::dataframe::groupby::GroupedDataFrame::count_with).
     pub fn count_with(&self, column: &str, mode: CountMode) -> LazyFrame {
-        let _ = (column, mode);
-        todo!("M5: count of non-null values")
+        self.agg(&[AggExpr::count_with(column, mode)])
     }
 
     /// Rows per group, as

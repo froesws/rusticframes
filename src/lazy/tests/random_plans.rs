@@ -1002,7 +1002,6 @@ fn random_case(rng: &mut StdRng) -> Case {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_match_eager() {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut valid = 0;
@@ -1063,7 +1062,6 @@ fn test_random_plans_match_eager() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_like_whole_steps() {
     // The same plans, streamed in tiny morsels on every pool, with every
     // rule and with none, against each plan run with whole steps.
@@ -1096,7 +1094,6 @@ fn test_random_plans_stream_like_whole_steps() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_joins() {
     // The plans of `test_random_plans_stream_like_whole_steps`: many of
     // their joins stream (probe their build with parts of their left
@@ -1126,7 +1123,6 @@ fn test_random_plans_stream_their_joins() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_sorts() {
     // The plans of `test_random_plans_stream_like_whole_steps`: some of
     // their sorts stream (sort morsels on their own), as checked there
@@ -1157,7 +1153,6 @@ fn test_random_plans_stream_their_sorts() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_top_ks() {
     // The same for top-k, with every rule (a head of a sort is a top-k
     // too): many go through morsels; the others keep more rows than a
