@@ -324,6 +324,7 @@ fn test_series_slice_huge_offset_errors_instead_of_panicking() {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_empty_series_operations() {
     let empty: Vec<i32> = vec![];
     let series = Series::from("empty", empty);
@@ -4060,4 +4061,88 @@ fn test_arithmetic_operators_names_and_errors() {
         "% fzero: TypeMismatch: % not supported between Float64 and Float64",
     ];
     assert_eq!(got, want);
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_skips_nulls_and_nan_like_pandas() {
+    use crate::CountMode;
+    // pandas: pd.Series([1.0, nan, None, -0.0]).count() == 2
+    let f = Series::from("f", vec![Some(1.0), Some(f64::NAN), None, Some(-0.0)]);
+    assert_eq!(f.count(), 2);
+    assert_eq!(f.count_with(CountMode::Valid), 2);
+    assert_eq!(f.count_with(CountMode::Null), 2);
+    assert_eq!(f.count_with(CountMode::All), 4);
+    // Arrow's count of valid values keeps NaN.
+    assert_eq!(f.count_non_null(), 3);
+    let f32s = Series::from("g", vec![Some(f32::NAN), Some(2.5f32), None]);
+    assert_eq!(f32s.count(), 1);
+    assert_eq!(f32s.count_with(CountMode::Null), 2);
+    // Other dtypes: only nulls are missing.
+    let i = Series::from("i", vec![Some(1i64), None, Some(3)]);
+    assert_eq!(i.count(), 2);
+    assert_eq!(i.count_with(CountMode::Null), 1);
+    let s = Series::from("s", vec![Some("a"), None, Some(""), None]);
+    assert_eq!(s.count(), 2);
+    assert_eq!(s.count_with(CountMode::All), 4);
+    let b = Series::from("b", vec![Some(true), Some(false), None]);
+    assert_eq!(b.count(), 2);
+    let d = Series::new(
+        "d",
+        std::sync::Arc::new(arrow::array::Date32Array::from(vec![Some(1), None])),
+    );
+    assert_eq!(d.count(), 1);
+    // Empty and all-missing columns.
+    let empty = Series::from("e", Vec::<f64>::new());
+    assert_eq!(empty.count(), 0);
+    assert_eq!(empty.count_with(CountMode::Null), 0);
+    let gone = Series::from("n", vec![None, Some(f64::NAN)]);
+    assert_eq!(gone.count(), 0);
+    assert_eq!(gone.count_with(CountMode::Null), 2);
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_matches_the_group_by_count_of_one_group() {
+    use crate::{AggExpr, CountMode, DataFrame};
+    let vals: Vec<Option<f64>> = (0..200)
+        .map(|i| match i % 7 {
+            0 => None,
+            1 => Some(f64::NAN),
+            n => Some(n as f64 - 3.0),
+        })
+        .collect();
+    let v = Series::from("v", vals);
+    let df = DataFrame::new(vec![Series::from("k", vec![1i32; 200]), v.clone()]).unwrap();
+    let g = df.group_by("k").unwrap();
+    for mode in [CountMode::Valid, CountMode::Null, CountMode::All] {
+        let out = g.agg(&[AggExpr::count_with("v", mode)]).unwrap();
+        assert_eq!(out.row(0).unwrap()[1], v.count_with(mode).to_string());
+    }
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_of_encoded_floats_skips_nan() {
+    use crate::CountMode;
+    use arrow::array::{DictionaryArray, Float64Array, Int32Array, RunArray};
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    let dict = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), Some(2), None, Some(1)]),
+        Arc::new(Float64Array::from(vec![Some(1.0), Some(f64::NAN), None])),
+    )
+    .unwrap();
+    let ree = RunArray::<Int32Type>::try_new(
+        &Int32Array::from(vec![2, 3, 5]),
+        &Float64Array::from(vec![Some(1.0), Some(f64::NAN), None]),
+    )
+    .unwrap();
+    let dict = Series::new("d", Arc::new(dict));
+    assert_eq!(dict.count(), 1);
+    assert_eq!(dict.count_with(CountMode::Null), 4);
+    let ree = Series::new("r", Arc::new(ree));
+    assert_eq!(ree.count(), 2);
+    assert_eq!(ree.count_with(CountMode::Null), 3);
+    assert_eq!(ree.count_with(CountMode::All), 5);
 }

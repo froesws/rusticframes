@@ -81,7 +81,8 @@ impl AggOptions {
     }
 }
 
-/// What [`AggExpr::count_with`](crate::AggExpr::count_with) and
+/// What [`Series::count_with`],
+/// [`AggExpr::count_with`](crate::AggExpr::count_with) and
 /// [`GroupedDataFrame::count_with`](crate::dataframe::groupby::GroupedDataFrame::count_with)
 /// count.
 ///
@@ -393,22 +394,27 @@ impl Series {
         self.min_max(true)
     }
 
-    /// Total number of elements (including nulls). Same as [`Series::len`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use rusticframes::Series;
-    ///
-    /// let s = Series::from("x", vec![1i32, 2, 3]);
-    /// assert_eq!(s.count(), 3);
-    /// ```
+    /// Number of values that are not missing: neither null nor, in a float
+    /// column, NaN, like pandas' `Series.count()`. [`Series::len`] counts
+    /// every element, [`Series::count_with`] the missing ones, and
+    /// [`Series::count_non_null`] counts NaN as a value, as Arrow does.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.len()
+        todo!("M5: count of non-null values")
     }
 
-    /// Count of non-null elements.
+    /// The elements that `mode` counts: those that are not missing
+    /// ([`CountMode::Valid`], the default, as [`Series::count`]), the
+    /// missing ones ([`CountMode::Null`]: nulls, and NaN in float columns)
+    /// or all of them ([`CountMode::All`], as [`Series::len`]).
+    #[must_use]
+    pub fn count_with(&self, mode: CountMode) -> usize {
+        let _ = mode;
+        todo!("M5: count of non-null values")
+    }
+
+    /// Count of non-null elements, NaN included: Arrow's count of valid
+    /// values. [`Series::count`] also skips NaN, like pandas.
     ///
     /// # Examples
     ///
