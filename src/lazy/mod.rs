@@ -305,7 +305,10 @@
 //! or `Binary` column over its whole output, and Arrow's take fails past
 //! 2 GiB of text; the streamed join takes the rows of each slice
 //! separately. This happens when the join feeds a group-by (nothing
-//! collects its rows) or when a filter after the join keeps under 2 GiB.
+//! collects its rows), a head that stops early or a streamed top-k (they
+//! keep only the first or top rows), or when a filter after the join keeps
+//! under 2 GiB. A streamed sort collects all its rows, so it falls back to
+//! eager and gets the eager error.
 //! With no filter, in a chain that ends in collect, the collect buffer
 //! fails and the chain runs again without streaming, so the error is the
 //! eager one.

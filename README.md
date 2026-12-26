@@ -623,9 +623,12 @@ offsets when read whole, but streamed it is decoded a chunk at a time. And
 the eager join takes every `Utf8` or `Binary` column over its whole output,
 which fails with `OffsetOverflowError` past 2 GiB of text, while a streamed
 join takes the rows of each slice separately: it succeeds when the join
-feeds a group-by or a filter after it keeps under 2 GiB (with no filter, in
-a chain that ends in `collect()`, the collect buffer fails and the chain
-runs again without streaming, so the error is the eager one).
+feeds a group-by, an early-stopping `head` or a streamed `top_k` (which keep
+only the first or top rows), or a filter after it keeps under 2 GiB (with no
+filter, in a chain that ends in `collect()`, the collect buffer fails and the
+chain runs again without streaming, so the error is the eager one; a streamed
+sort collects every row of its input, so it falls back to eager and gets the
+eager error).
 
 **Plans are checked before they run.** `collect()` first validates the
 whole plan as built (unknown columns, type errors, duplicate names) on
@@ -652,10 +655,12 @@ Not yet in this release:
   the eager join builds on the smaller side. A `sort` over a chain with a
   filter or a join sorts each slice on its own task and merges the sorted
   slices by their keys, then by position, so its result is the eager
-  stable sort's. A `top_k` streams when `k` is below a slice's rows or the
-  chain has a filter or a join: each slice keeps at most `k` rows, and the
-  top-k of those is the result, again the eager one (ties by position).
-  A `head(n)` stops reading slices once it has `n` rows, only when no step
+  stable sort's; it holds at most what the eager sort would. A `top_k` streams when `k` is below a slice's rows or the
+  chain has a filter or a join: each slice keeps at most `k` rows (all of its rows when `k` is not below
+  them), and the top-k of those is the result, again the eager one (ties by
+  position).
+  A `head(n)` stops after the window of slices that completes its `n` rows (up
+  to 16 slices, or a Parquet chunk), only when no step
   below it can fail on values, at most one step is a join, and that join
   cannot reach the eager join's `u32` row limit; otherwise every slice runs
   and the error is the eager one. A corrupt Parquet page past the rows a
