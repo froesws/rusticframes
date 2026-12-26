@@ -156,7 +156,8 @@ impl GroupedDataFrame {
 /// digits of float sums and means (see the [module documentation](self)).
 /// An error means that the parts cannot be merged (an integer sum leaves
 /// its type, or the partials do not match): aggregate the whole frame for
-/// its result or error.
+/// its result or error. With `rayon`, when several aggregates fail in the
+/// finish, which of their errors is returned is unspecified.
 pub(crate) fn merge(
     parts: &[Partial],
     keys: &[&str],
