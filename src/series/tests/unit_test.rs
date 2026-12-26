@@ -4214,7 +4214,6 @@ fn test_count_of_doubly_encoded_floats_skips_nan() {
 }
 
 #[test]
-#[ignore = "M5: count_non_null of encoded columns not fixed yet"]
 fn test_count_non_null_sees_the_nulls_of_encoded_and_null_columns() {
     use arrow::array::{
         ArrayRef, DictionaryArray, Float64Array, Int32Array, NullArray, RunArray, StringArray,

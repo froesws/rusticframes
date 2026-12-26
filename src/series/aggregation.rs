@@ -17,7 +17,6 @@ use crate::kernels::agg::{self, IntSum};
 use crate::kernels::simd_level;
 use crate::scalar::ScalarValue;
 use crate::series::Series;
-use arrow::array::Array;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
@@ -467,7 +466,10 @@ impl Series {
     }
 
     /// Count of non-null elements, NaN included: Arrow's count of valid
-    /// values. [`Series::count`] also skips NaN, like pandas.
+    /// values, the same as [`Series::count_with_options`] with
+    /// [`CountMode::Valid`] and `skipna(false)`. The nulls in the values of
+    /// a dictionary or run-end encoded column are nulls too.
+    /// [`Series::count`] also skips NaN, like pandas.
     ///
     /// # Examples
     ///
@@ -479,7 +481,7 @@ impl Series {
     /// ```
     #[must_use]
     pub fn count_non_null(&self) -> usize {
-        self.len() - self.data.null_count()
+        self.count_with_options(CountMode::Valid, AggOptions::new().skipna(false))
     }
 
     /// Sample standard deviation (n-1 divisor). NaN values in float columns
