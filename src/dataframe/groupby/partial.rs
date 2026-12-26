@@ -181,18 +181,22 @@ pub(crate) fn merge(
     // frame's would be (see `keys::dense_ids`), not only when the partials'
     // keys are dense enough on their own.
     let rows = parts.iter().map(|p| p.rows).sum();
-    let grouped = DataFrame::new(key_columns)?.grouped(keys, options, rows)?;
+    let partials = DataFrame::new(key_columns)?;
+    #[cfg(feature = "rayon")]
+    let partial_rows = partials.shape().0;
+    let grouped = partials.grouped(keys, options, rows)?;
     let names = grouped.agg_names(aggs)?;
     // Each aggregate is finished on its own, so they can run on several
     // threads: every one sums its groups in the parts' order whatever the
-    // schedule, and the columns keep the aggregates' order.
+    // schedule, and the columns keep the aggregates' order. The work of
+    // each scales with the partial groups, not with the input rows.
     let finish = |(j, (agg, name)): (usize, (&AggExpr, &String))| {
         let states: Vec<&State> = parts.iter().map(|p| &p.states[j]).collect();
         State::concat(&states)?.finish(&grouped, agg, name)
     };
     let jobs: Vec<_> = aggs.iter().zip(&names).enumerate().collect();
     #[cfg(feature = "rayon")]
-    let columns = if jobs.len() > 1 && rows >= crate::utils::PAR_MIN_LEN {
+    let columns = if jobs.len() > 1 && partial_rows >= crate::utils::PAR_MIN_LEN {
         use rayon::prelude::*;
         jobs.into_par_iter()
             .map(finish)
