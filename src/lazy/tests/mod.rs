@@ -24,6 +24,7 @@ mod select;
 mod sort;
 mod streaming;
 mod streaming_join;
+mod streaming_sort;
 mod top_k;
 mod top_k_rewrite;
 

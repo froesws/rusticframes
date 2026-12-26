@@ -1073,3 +1073,85 @@ int_sort_tests!(
     test_sort_uint32: u32,
     test_sort_uint64: u64,
 );
+
+// `df` cut into consecutive runs of the given lengths, each sorted by `by`
+// with `options`, end to end, with the runs' lengths.
+fn sorted_runs(
+    df: &DataFrame,
+    lens: &[usize],
+    by: &[(&str, bool)],
+    options: SortOptions,
+) -> (DataFrame, Vec<usize>) {
+    let mut start = 0;
+    let runs: Vec<DataFrame> = lens
+        .iter()
+        .map(|&len| {
+            let run = df.take_indices(&(start..start + len).collect::<Vec<_>>());
+            start += len;
+            run.unwrap().sort_by_columns_with(by, options).unwrap()
+        })
+        .collect();
+    (DataFrame::concat(&runs).unwrap(), lens.to_vec())
+}
+
+#[test]
+#[ignore = "M4: streamed sort not implemented yet"]
+fn test_merged_sorted_runs_are_the_whole_sort() {
+    // Few distinct keys, nulls, NaN and -0.0: most rows tie with rows of
+    // other runs, which must come in input order. The large frame is
+    // merged in parts cut inside runs of equal keys.
+    for (n, seed) in [(300, 7), (140_000, 11)] {
+        let mut rng = Lcg(seed);
+        let df = DataFrame::new(vec![
+            Series::from("i", gen_ints(&mut rng, n, 5)),
+            Series::from("f", gen_floats(&mut rng, n)),
+            Series::from("s", gen_strings(&mut rng, n)),
+            Series::from("b", gen_bools(&mut rng, n)),
+            id_column(n),
+        ])
+        .unwrap();
+        // Runs of every length, an empty one, and the whole frame as one.
+        let mut lens = Vec::new();
+        let mut left = n;
+        while left > 0 {
+            let len = (rng.next() as usize % (n / 3 + 2)).min(left);
+            lens.push(len);
+            left -= len;
+        }
+        let o = SortOptions::new();
+        let keys: [(&[(&str, bool)], SortOptions); 5] = [
+            (&[("i", true)], o),
+            (&[("f", false)], o.nan_is_null(false)),
+            (&[("s", true), ("f", true)], o.nulls_last(false)),
+            (&[("b", false), ("i", false), ("s", true)], o),
+            (
+                &[("f", true), ("b", true)],
+                o.nulls_last(false).nan_is_null(false),
+            ),
+        ];
+        for cut in [lens.clone(), vec![n]] {
+            for (by, options) in keys {
+                let (runs, lens) = sorted_runs(&df, &cut, by, options);
+                let merged = runs.merge_sorted_runs(by, options, &lens).unwrap();
+                let whole = df.sort_by_columns_with(by, options).unwrap();
+                assert_eq!(merged, whole, "{by:?} {options:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M4: streamed sort not implemented yet"]
+fn test_merged_sorted_runs_fail_as_the_sort_does() {
+    let df = DataFrame::new(vec![
+        Series::from("a", vec![2i32, 1]),
+        unsupported_column("u"),
+        id_column(2),
+    ])
+    .unwrap();
+    for by in [&[][..], &[("nope", true)], &[("a", true), ("u", true)]] {
+        let merged = df.merge_sorted_runs(by, SortOptions::new(), &[1, 1]);
+        let sorted = df.sort_by_columns_with(by, SortOptions::new());
+        assert_eq!(format!("{merged:?}"), format!("{sorted:?}"));
+    }
+}

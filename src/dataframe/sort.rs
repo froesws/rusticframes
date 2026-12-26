@@ -731,4 +731,21 @@ impl DataFrame {
         let indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
         self.take_indices(&indices)
     }
+
+    /// [`DataFrame::sort_by_columns_with`]`(by, options)` of the rows these
+    /// `runs` were sorted from, with its errors: `self` holds the runs end
+    /// to end, `runs` gives their lengths, and each run is the sort (by
+    /// `by`, with `options`) of consecutive rows, the first rows first. The
+    /// runs are merged by the keys, then by position, which puts rows with
+    /// equal keys in the order of the rows they came from: the order of the
+    /// stable sort of all those rows.
+    #[cfg_attr(not(test), allow(dead_code, reason = "M4: used by the next commit"))]
+    pub(crate) fn merge_sorted_runs(
+        &self,
+        _by: &[(&str, bool)],
+        _options: SortOptions,
+        _runs: &[usize],
+    ) -> Result<DataFrame, RusticFramesError> {
+        todo!("M4: merge sorted runs")
+    }
 }

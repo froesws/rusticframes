@@ -979,3 +979,10 @@ static MORSELS_RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 pub(super) fn morsels_run() -> usize {
     MORSELS_RUN.load(Ordering::Relaxed)
 }
+
+/// Morsels sorted on their own so far by every streamed sort in the
+/// process (see [`MORSELS_RUN`]).
+#[cfg(test)]
+pub(super) fn sorted_morsels() -> usize {
+    todo!("M4: streamed sort")
+}

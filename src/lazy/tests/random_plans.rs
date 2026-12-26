@@ -33,7 +33,7 @@ use crate::dataframe::join::build::parts_probed;
 use crate::dtype::{is_float, is_integer, is_number};
 use crate::io::test_util::TempFile;
 use crate::lazy::execute::collect_in;
-use crate::lazy::stream::morsels_run;
+use crate::lazy::stream::{morsels_run, sorted_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
 use crate::{
@@ -1114,5 +1114,36 @@ fn test_random_plans_stream_their_joins() {
     assert!(
         2 * probed >= joins,
         "only {probed} of {joins} plans with a join probed parts"
+    );
+}
+
+#[test]
+#[ignore = "M4: streamed sort not implemented yet"]
+fn test_random_plans_stream_their_sorts() {
+    // The plans of `test_random_plans_stream_like_whole_steps`: some of
+    // their sorts stream (sort morsels on their own), as checked there
+    // against whole steps; the others sort the output of a step that
+    // needs its whole input, or of a chain without a filter or a join.
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let (mut sorts, mut streamed) = (0, 0);
+    for _ in 0..PLANS {
+        let Case {
+            lf, file: _file, ..
+        } = random_case(&mut rng);
+        if !lf.explain().to_string().contains("SORT BY") {
+            continue;
+        }
+        sorts += 1;
+        let before = sorted_morsels();
+        for &morsels in &TINY {
+            let _ = collect_in(&lf.plan, OptimizeOptions::none(), morsels);
+        }
+        streamed += usize::from(sorted_morsels() > before);
+    }
+    // 57 of 316 at the time of writing: most sorts come right after the
+    // source or another step.
+    assert!(
+        6 * streamed >= sorts,
+        "only {streamed} of {sorts} plans with a sort sorted morsels"
     );
 }
