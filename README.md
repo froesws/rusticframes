@@ -146,7 +146,10 @@ column, or one with only nulls and NaN, is 0; `mean()` is then `NaN`, and
 `mean_with`, `std_with` and `var_with` take an `AggOptions`:
 `AggOptions::new().skipna(false)` lets NaN propagate instead, as in Arrow.
 `sum`/`mean`/`std`/`var` accept every integer width, `Float32` and
-`Float64`.
+`Float64`. `count()` counts the values that are not missing (null, or NaN
+in a float column), like pandas' `count`, for any dtype;
+`count_with(CountMode::Null)` counts the missing ones and
+`count_with(CountMode::All)` every element, like `len()`.
 
 ```rust
 let s = Series::from("vals", vec![10i32, 20, 30, 40]);
@@ -155,15 +158,17 @@ s.sum().unwrap();                               // ScalarValue::Int64(100), exac
 s.mean().unwrap();                              // 25.0
 s.min().unwrap();                               // ScalarValue::Int32(10), the column's type
 s.max().unwrap();                               // ScalarValue::Int32(40) (ScalarValue::Null if empty)
-s.count();                                      // 4
-s.count_non_null();                              // 4
+s.count();                                      // 4, the values that are not missing
+s.count_non_null();                             // 4, like count() but NaN counts as a value (Arrow)
 s.std().unwrap();                               // sample std dev (NaN if < 2 values)
 s.var().unwrap();                               // sample variance (NaN if < 2 values)
 
-use rusticframes::AggOptions;
+use rusticframes::{AggOptions, CountMode};
 let f = Series::from("f", vec![1.0, f64::NAN, 3.0]);
 f.sum().unwrap();                               // ScalarValue::Float64(4.0), NaN skipped
 f.sum_with(AggOptions::new().skipna(false)).unwrap(); // ScalarValue::Float64(NaN)
+f.count();                                      // 2, NaN is missing
+f.count_with(CountMode::Null);                  // 1
 ```
 
 ## DataFrame — Tabular Data
@@ -307,7 +312,8 @@ let mixed = df.shuffle().unwrap();  // rows randomly reordered, values stay toge
 ```rust
 let grouped = df.group_by("position").unwrap();
 
-let counts  = grouped.count().unwrap();            // count per group (Int64)
+let sizes   = grouped.size().unwrap();             // rows per group (Int64)
+let counts  = grouped.count("salary").unwrap();    // non-missing salaries per group (Int64)
 let sum     = grouped.sum("yield").unwrap();       // sum of yield per group
 let avg     = grouped.mean("salary").unwrap();     // mean salary per group
 let hi      = grouped.max("salary").unwrap();      // max salary per group
@@ -319,15 +325,16 @@ let summary = grouped
     .agg(&[
         AggExpr::mean("salary").alias("avg_salary"),
         AggExpr::max("salary"),
-        AggExpr::count(),
+        AggExpr::count("salary"),
+        AggExpr::size(),
     ])
     .unwrap();
-// columns: position, avg_salary, salary_max, count
+// columns: position, avg_salary, salary_max, salary_count, size
 ```
 
-`AggExpr` has `count`, `sum`, `sum_with`, `mean`, `mean_with`, `min` and `max`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
+`AggExpr` has `count`, `count_with`, `size`, `sum`, `sum_with`, `mean`, `mean_with`, `min` and `max`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
 
-Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count` counts the rows of each group. The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are null. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count(c)` counts the values of `c` in each group that are not missing (null, or NaN in a float column), like pandas' `count` and SQL's `count(c)`, as an `Int64` column `c_count`; `count_with(c, CountMode::Null)` counts the missing ones and `count_with(c, CountMode::All)` every row, and `size()` counts the rows of each group (`Int64` column `size`, like pandas' `size`). The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are null. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
 
 Rows with a missing key (null, or NaN in a float column) form a last group keyed by null, like pandas `dropna=False`; `group_by_with(&["k"], GroupByOptions::new().dropna(true))` drops them instead, and `GroupByOptions::new().nan_is_null(false)` makes NaN a key of its own. `group_by_columns(&["a", "b"])` groups by several columns.
 
@@ -412,19 +419,19 @@ let query = lineitem
     .with_columns([revenue])
     .join_inner(&orders.lazy(), "l_orderkey", "o_orderkey")
     .group_by("o_priority")
-    .agg(&[AggExpr::sum("revenue").alias("total"), AggExpr::count()])
+    .agg(&[AggExpr::sum("revenue").alias("total"), AggExpr::size()])
     .top_k(&[("total", false)], 10);
 
-let schema = query.schema().unwrap(); // o_priority: Utf8, total: Float64, count: Int64
+let schema = query.schema().unwrap(); // o_priority: Utf8, total: Float64, size: Int64
 let result = query.collect().unwrap(); // 1-URGENT 194 3, 2-HIGH 47.5 1
 ```
 
 The plan steps are `filter`, `select`, `with_columns`, `group_by` /
 `group_by_columns` / `group_by_with` followed by `agg([...])` or
-`count`/`sum`/`mean`/`min`/`max` (and `sum_with`/`mean_with`), `sort_by*`,
-`sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/
-`join_outer` families (`_on` for several keys, `_with` for `JoinOptions`),
-and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
+`count`/`size`/`sum`/`mean`/`min`/`max` (and `count_with`/`sum_with`/
+`mean_with`), `sort_by*`, `sort_by_columns*`, `top_k*`, `head`, the
+`join_inner`/`join_left`/`join_outer` families (`_on` for several keys,
+`_with` for `JoinOptions`), and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
 names and dtypes without reading any data.
 
 `explain()` prints the plan as built, one node per line with its inputs
@@ -432,7 +439,7 @@ indented below it. For the query above:
 
 ```text
 TOP_K 10 BY [total DESC]
-  AGGREGATE BY [o_priority] [sum(revenue) AS total, count()]
+  AGGREGATE BY [o_priority] [sum(revenue) AS total, size()]
     JOIN INNER ON [l_orderkey = o_orderkey]
       WITH_COLUMNS [l_price * (1.0 - l_discount) AS revenue]
         FILTER l_shipmode != 'AIR'
