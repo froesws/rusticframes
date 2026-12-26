@@ -649,10 +649,24 @@ Not yet in this release:
   a table of it once, and joins each slice of its left input, in the eager
   join's row order; when its right input has more than twice as many rows
   as the rows that reach it, it joins them whole once the source ends, as
-  the eager join builds on the smaller side. Sorts, top-k, `head` and
-  `concat` do not stream: they run as eager breakers over their whole
-  collected input, and a chain without a filter or a join that does not end
-  in a group-by runs step by step, as the eager API does.
+  the eager join builds on the smaller side. A `sort` over a chain with a
+  filter or a join sorts each slice on its own task and merges the sorted
+  slices by their keys, then by position, so its result is the eager
+  stable sort's. A `top_k` streams when `k` is below a slice's rows or the
+  chain has a filter or a join: each slice keeps at most `k` rows, and the
+  top-k of those is the result, again the eager one (ties by position).
+  A `head(n)` stops reading slices once it has `n` rows, only when no step
+  below it can fail on values, at most one step is a join, and that join
+  cannot reach the eager join's `u32` row limit; otherwise every slice runs
+  and the error is the eager one. A corrupt Parquet page past the rows a
+  `head` needs may therefore not fail the query, where whole steps would.
+  `concat` does not stream (measured: no faster on 22 threads, 38% slower
+  on 1 thread): it runs as an eager breaker over its whole collected input,
+  and a chain without a filter or a join that does not end in a group-by
+  runs step by step, as the eager API does. Over 6,000,000 rows (22
+  threads) a filter then a sort by an `i64` went from 600 to 275 ms, a
+  filter then the top 10 from 141 to 35 ms, and `with_columns` then
+  `head(10)` from 10.8 to 1.7 ms; TPC-H is unchanged.
 - **Filtering inside the Parquet reader only for long runs**: a streamed
   filter right above `SCAN PARQUET` decodes its own columns first and the
   others only for the rows it keeps once it has dropped most rows of a
