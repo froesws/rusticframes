@@ -4212,3 +4212,39 @@ fn test_count_of_doubly_encoded_floats_skips_nan() {
         assert_eq!(tail.count_with(CountMode::Null), 3, "{dtype}");
     }
 }
+
+#[test]
+#[ignore = "M5: count_non_null of encoded columns not fixed yet"]
+fn test_count_non_null_sees_the_nulls_of_encoded_and_null_columns() {
+    use arrow::array::{
+        ArrayRef, DictionaryArray, Float64Array, Int32Array, NullArray, RunArray, StringArray,
+    };
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    let count = |data: ArrayRef| Series::new("x", data).count_non_null();
+    // 1.0, NaN, null in the values, null in the keys: NaN is a value.
+    let floats = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), Some(2), None]),
+        Arc::new(Float64Array::from(vec![Some(1.0), Some(f64::NAN), None])),
+    )
+    .unwrap();
+    assert_eq!(count(Arc::new(floats)), 2);
+    // "a", null, null, "a", the nulls in the values.
+    let strings = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![0, 1, 1, 0]),
+        Arc::new(StringArray::from(vec![Some("a"), None])),
+    )
+    .unwrap();
+    assert_eq!(count(Arc::new(strings)), 2);
+    // Runs: 1.0, 1.0, null, null, null, NaN.
+    let runs = RunArray::<Int32Type>::try_new(
+        &Int32Array::from(vec![2, 5, 6]),
+        &Float64Array::from(vec![Some(1.0), None, Some(f64::NAN)]),
+    )
+    .unwrap();
+    let runs: ArrayRef = Arc::new(runs);
+    assert_eq!(count(runs.slice(1, 3)), 1);
+    assert_eq!(count(runs), 3);
+    // Every row of a Null column is null.
+    assert_eq!(count(Arc::new(NullArray::new(4))), 0);
+}
