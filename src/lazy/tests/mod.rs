@@ -23,6 +23,7 @@ mod scan_parquet;
 mod select;
 mod sort;
 mod streaming;
+mod streaming_head;
 mod streaming_join;
 mod streaming_sort;
 mod top_k;
