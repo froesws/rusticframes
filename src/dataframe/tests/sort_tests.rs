@@ -1155,7 +1155,6 @@ fn test_merged_sorted_runs_fail_as_the_sort_does() {
 }
 
 #[test]
-#[ignore = "M4: merge of short runs not implemented yet"]
 fn test_merged_short_runs_are_the_whole_sort() {
     // Enough rows to be merged in several parts, in runs shorter than the
     // spacing of the rows sampled to cut the parts.

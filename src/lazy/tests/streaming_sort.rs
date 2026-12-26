@@ -461,7 +461,6 @@ fn test_default_morsels_stream_large_top_ks() {
 }
 
 #[test]
-#[ignore = "M4: merge of short runs not implemented yet"]
 fn test_sort_of_a_selective_filter_streams_like_eager() {
     // Each morsel keeps a few thousand rows, fewer than the spacing of the
     // rows sampled to cut the merge into parts, and all together enough

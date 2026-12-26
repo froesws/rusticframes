@@ -804,8 +804,20 @@ fn merge_runs(runs: &[&[u32]], total: &(impl Fn(u32, u32) -> Ordering + Sync)) -
     let step = (MERGE_PART / MERGE_SAMPLES).max(1);
     let mut samples: Vec<u32> = runs
         .iter()
-        .flat_map(|run| run.iter().skip(step - 1).step_by(step).copied())
+        .flat_map(|run| {
+            // A run shorter than a step still gives its middle row.
+            let first = if run.len() < step {
+                run.len() / 2
+            } else {
+                step - 1
+            };
+            run.iter().skip(first).step_by(step).copied()
+        })
         .collect();
+    // Parts need a splitter each; with too few samples, merge in one.
+    if samples.len() < parts {
+        return merge_slices(runs.to_vec(), total);
+    }
     samples.sort_unstable_by(|&a, &b| total(a, b));
     let splitters: Vec<u32> = (1..parts)
         .map(|j| samples[j * samples.len() / parts])
