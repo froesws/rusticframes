@@ -113,10 +113,10 @@ fn test_a_filter_on_a_group_key_runs_before_the_group_by() {
         &format!("AGGREGATE BY [c] [mean(b)]\n  FILTER c == 'x'\n    {DF}\n"),
     );
     // Through a group-by and a concat of two of them.
-    let grouped = df.lazy().group_by("a").count();
+    let grouped = df.lazy().group_by("a").size();
     let q = col("a").gt(lit(1));
-    let eager_grouped = df.group_by("a").and_then(|g| g.count()).unwrap();
-    let once = format!("AGGREGATE BY [a] [count()]\n    FILTER a > 1\n      {DF}\n");
+    let eager_grouped = df.group_by("a").and_then(|g| g.size()).unwrap();
+    let once = format!("AGGREGATE BY [a] [size()]\n    FILTER a > 1\n      {DF}\n");
     assert_pushed(
         &LazyFrame::concat(&[grouped.clone(), grouped]).filter(q.clone()),
         DataFrame::concat(&[eager_grouped.clone(), eager_grouped]).and_then(|d| d.filter(q)),
@@ -139,16 +139,16 @@ fn test_the_null_key_group_is_kept_or_dropped_the_same_way() {
             let lf = df
                 .lazy()
                 .group_by_with(&[key], options)
-                .count()
+                .size()
                 .filter(p.clone());
             let eager = df
                 .group_by_with(&[key], options)
-                .and_then(|g| g.count())
+                .and_then(|g| g.size())
                 .and_then(|d| d.filter(p.clone()));
             assert_pushed(
                 &lf,
                 eager,
-                &format!("AGGREGATE BY [{key}] [count()]{suffix}\n  FILTER {p}\n    {DF}\n"),
+                &format!("AGGREGATE BY [{key}] [size()]{suffix}\n  FILTER {p}\n    {DF}\n"),
             );
         }
     }
@@ -159,7 +159,7 @@ fn test_a_filter_on_some_keys_of_a_multi_key_group_by_passes() {
     let df = df();
     let aggs = [
         AggExpr::mean("b").alias("m"),
-        AggExpr::count(),
+        AggExpr::size(),
         AggExpr::max("b"),
     ];
     let p = col("c").eq(lit("x")) & col("d").is_not_null();
@@ -179,7 +179,7 @@ fn test_a_filter_on_some_keys_of_a_multi_key_group_by_passes() {
         &lf,
         eager,
         &format!(
-            "AGGREGATE BY [c, d, a] [mean(b) AS m, count(), max(b)]\n  \
+            "AGGREGATE BY [c, d, a] [mean(b) AS m, size(), max(b)]\n  \
              FILTER a > 1\n    FILTER (c == 'x') & d is not null\n      {DF}\n"
         ),
     );
@@ -192,11 +192,11 @@ fn test_a_filter_on_a_float_key_stays() {
     // differ between rows of one group.
     let p = col("b").gt(lit(0.0));
     assert_pushed(
-        &df.lazy().group_by("b").count().filter(p.clone()),
+        &df.lazy().group_by("b").size().filter(p.clone()),
         df.group_by("b")
-            .and_then(|g| g.count())
+            .and_then(|g| g.size())
             .and_then(|d| d.filter(p.clone())),
-        &format!("FILTER b > 0.0\n  AGGREGATE BY [b] [count()]\n    {DF}\n"),
+        &format!("FILTER b > 0.0\n  AGGREGATE BY [b] [size()]\n    {DF}\n"),
     );
     // With a float and a non-float key: only the non-float one passes.
     let q = col("c").neq(lit("y"));
@@ -210,19 +210,19 @@ fn test_a_filter_on_a_float_key_stays() {
         let lf = df
             .lazy()
             .group_by_with(&["c", "b"], options)
-            .count()
+            .size()
             .filter(p.clone())
             .filter(q.clone());
         let eager = df
             .group_by_with(&["c", "b"], options)
-            .and_then(|g| g.count())
+            .and_then(|g| g.size())
             .and_then(|d| d.filter(p.clone()))
             .and_then(|d| d.filter(q.clone()));
         assert_pushed(
             &lf,
             eager,
             &format!(
-                "FILTER b > 0.0\n  AGGREGATE BY [c, b] [count()]{suffix}\n    \
+                "FILTER b > 0.0\n  AGGREGATE BY [c, b] [size()]{suffix}\n    \
                  FILTER c != 'y'\n      {DF}\n"
             ),
         );
@@ -242,28 +242,28 @@ fn test_a_filter_on_an_aggregate_stays() {
         &format!("FILTER m > 1.0\n  AGGREGATE BY [c] [mean(b) AS m]\n    {DF}\n"),
     );
     // An aggregate whose name equals a key's gets `_agg`; the key keeps
-    // its name (here `a` renamed `count`, read under its old name below
+    // its name (here `a` renamed `size`, read under its old name below
     // the select).
-    let renamed = [col("a").alias("count"), col("b")];
-    let (key, value) = (col("count").gt(lit(1)), col("count_agg").lt(lit(3)));
+    let renamed = [col("a").alias("size"), col("b")];
+    let (key, value) = (col("size").gt(lit(1)), col("size_agg").lt(lit(3)));
     let lazy = |p: &Expr| {
         df.lazy()
             .select(renamed.clone())
-            .group_by("count")
-            .count()
+            .group_by("size")
+            .size()
             .filter(p.clone())
     };
     let eager = |p: &Expr| {
         df.select(renamed.clone())
-            .and_then(|d| d.group_by("count")?.count())
+            .and_then(|d| d.group_by("size")?.size())
             .and_then(|d| d.filter(p.clone()))
     };
-    let grouped = "AGGREGATE BY [count] [count()]";
+    let grouped = "AGGREGATE BY [size] [size()]";
     assert_pushed(
         &lazy(&value).filter(key.clone()),
         eager(&value).and_then(|d| d.filter(key.clone())),
         &format!(
-            "FILTER count_agg < 3\n  {grouped}\n    SELECT [a AS count, b]\n      \
+            "FILTER size_agg < 3\n  {grouped}\n    SELECT [a AS size, b]\n      \
              FILTER a > 1\n        {DF}\n"
         ),
     );
@@ -273,8 +273,8 @@ fn test_a_filter_on_an_aggregate_stays() {
         &lazy(&mixed),
         eager(&mixed),
         &format!(
-            "FILTER (count > 1) | (count_agg < 3)\n  {grouped}\n    \
-             SELECT [a AS count, b]\n      {DF}\n"
+            "FILTER (size > 1) | (size_agg < 3)\n  {grouped}\n    \
+             SELECT [a AS size, b]\n      {DF}\n"
         ),
     );
 }
@@ -344,7 +344,7 @@ fn test_group_by_pushdown_matches_eager_for_every_key_dtype() {
     for (key, p) in cases {
         for dropna in [false, true] {
             let options = GroupByOptions::new().dropna(dropna);
-            let aggs = [AggExpr::mean("i32"), AggExpr::sum("f64"), AggExpr::count()];
+            let aggs = [AggExpr::mean("i32"), AggExpr::sum("f64"), AggExpr::size()];
             let lazy = |df: &DataFrame| {
                 df.lazy()
                     .group_by_with(&[key], options)

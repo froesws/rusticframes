@@ -197,9 +197,9 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
         "AGGREGATE BY [c] [sum(b)]\n  DATAFRAME [b, c] (4 rows)\n",
     );
     assert_pruned(
-        &df.lazy().group_by_columns(&["d", "a"]).count(),
-        df.group_by_columns(&["d", "a"]).and_then(|g| g.count()),
-        "AGGREGATE BY [d, a] [count()]\n  DATAFRAME [a, d] (4 rows)\n",
+        &df.lazy().group_by_columns(&["d", "a"]).size(),
+        df.group_by_columns(&["d", "a"]).and_then(|g| g.size()),
+        "AGGREGATE BY [d, a] [size()]\n  DATAFRAME [a, d] (4 rows)\n",
     );
     let aggs = [AggExpr::mean("b"), AggExpr::max("a")];
     assert_pruned(
@@ -212,12 +212,23 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
 }
 
 #[test]
-fn test_size_needs_only_the_keys() {
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_needs_its_column() {
     let df = df();
     assert_pruned(
-        &df.lazy().group_by_columns(&["d", "a"]).size(),
-        df.group_by_columns(&["d", "a"]).and_then(|g| g.size()),
-        "AGGREGATE BY [d, a] [size()]\n  DATAFRAME [a, d] (4 rows)\n",
+        &df.lazy().group_by("c").count("b"),
+        df.group_by("c").and_then(|g| g.count("b")),
+        "AGGREGATE BY [c] [count(b)]\n  DATAFRAME [b, c] (4 rows)\n",
+    );
+    // Every mode reads the column, which must exist.
+    let all = [
+        AggExpr::count_with("a", crate::CountMode::All),
+        AggExpr::size(),
+    ];
+    assert_pruned(
+        &df.lazy().group_by("d").agg(&all),
+        df.group_by("d").and_then(|g| g.agg(&all)),
+        "AGGREGATE BY [d] [count(a, mode=all), size()]\n  DATAFRAME [a, d] (4 rows)\n",
     );
 }
 

@@ -34,7 +34,7 @@ fn every_group_by_options() -> Vec<GroupByOptions> {
 
 // Every aggregate of every numeric column, with both `skipna` values.
 fn numeric_aggs() -> Vec<AggExpr> {
-    let mut out = vec![AggExpr::count()];
+    let mut out = vec![AggExpr::size()];
     for c in NUMERIC {
         for skipna in [true, false] {
             let options = AggOptions::new().skipna(skipna);
@@ -118,8 +118,8 @@ fn test_sugar_matches_eager() {
     }
     for key in ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"] {
         check(
-            |df| df.lazy().group_by(key).count(),
-            |df| df.group_by(key)?.count(),
+            |df| df.lazy().group_by(key).size(),
+            |df| df.group_by(key)?.size(),
         );
     }
     // A key aggregated: the `_agg` suffix.
@@ -134,7 +134,7 @@ fn test_sugar_is_agg_of_one() {
     let skip = AggOptions::new().skipna(false);
     type Sugar = fn(&crate::lazy::LazyGroupBy) -> LazyFrame;
     let pairs: [(Sugar, AggExpr); 7] = [
-        (|g| g.count(), AggExpr::count()),
+        (|g| g.size(), AggExpr::size()),
         (|g| g.sum("f64"), AggExpr::sum("f64")),
         (
             |g| g.sum_with("f64", AggOptions::new().skipna(false)),
@@ -178,8 +178,8 @@ fn test_single_aggregates_fail_like_agg_of_one() {
         Series::from("nope_min_agg", vec![1i32, 2, 1]),
         Series::from("s_max", vec![1i32, 2, 1]),
         Series::from("s_max_agg", vec![1i32, 2, 1]),
-        Series::from("count", vec![1i32, 2, 1]),
-        Series::from("count_agg", vec![1i32, 2, 1]),
+        Series::from("size", vec![1i32, 2, 1]),
+        Series::from("size_agg", vec![1i32, 2, 1]),
     ])
     .unwrap();
     let skip = AggOptions::new().skipna(false);
@@ -230,11 +230,11 @@ fn test_single_aggregates_fail_like_agg_of_one() {
             "s_max_agg",
         ),
         (
-            &["count", "count_agg"],
-            |g| g.count(),
-            |g| g.count(),
-            AggExpr::count(),
-            "count_agg",
+            &["size", "size_agg"],
+            |g| g.size(),
+            |g| g.size(),
+            AggExpr::size(),
+            "size_agg",
         ),
     ];
     for (keys, eager, sugar, agg, name) in cases {
@@ -258,7 +258,7 @@ fn test_schema() {
         AggExpr::sum("u8"),
         AggExpr::sum("f32"),
         AggExpr::mean("i32"),
-        AggExpr::count(),
+        AggExpr::size(),
         AggExpr::min("d"),
     ]);
     let schema = lf.schema().unwrap();
@@ -271,7 +271,7 @@ fn test_schema() {
             AggExpr::sum("u8"),
             AggExpr::sum("f32"),
             AggExpr::mean("i32"),
-            AggExpr::count(),
+            AggExpr::size(),
             AggExpr::min("d"),
         ])
         .unwrap();
@@ -302,16 +302,16 @@ fn test_errors_match_eager() {
     let cases: [(Agg, Eager); 9] = [
         // No key, a key twice, an unknown key.
         (
-            |df| df.lazy().group_by_columns(&[]).count(),
-            |df| df.group_by_columns(&[])?.count(),
+            |df| df.lazy().group_by_columns(&[]).size(),
+            |df| df.group_by_columns(&[])?.size(),
         ),
         (
-            |df| df.lazy().group_by_columns(&["s", "s"]).count(),
-            |df| df.group_by_columns(&["s", "s"])?.count(),
+            |df| df.lazy().group_by_columns(&["s", "s"]).size(),
+            |df| df.group_by_columns(&["s", "s"])?.size(),
         ),
         (
-            |df| df.lazy().group_by("nope").count(),
-            |df| df.group_by("nope")?.count(),
+            |df| df.lazy().group_by("nope").size(),
+            |df| df.group_by("nope")?.size(),
         ),
         // An unknown or unsupported aggregated column.
         (
@@ -335,9 +335,9 @@ fn test_errors_match_eager() {
             |df| {
                 df.lazy()
                     .group_by("s")
-                    .agg(&[AggExpr::count(), AggExpr::count()])
+                    .agg(&[AggExpr::size(), AggExpr::size()])
             },
-            |df| df.group_by("s")?.agg(&[AggExpr::count(), AggExpr::count()]),
+            |df| df.group_by("s")?.agg(&[AggExpr::size(), AggExpr::size()]),
         ),
         (
             |df| {
@@ -357,7 +357,7 @@ fn test_errors_match_eager() {
         );
     }
     assert!(matches!(
-        fixture().lazy().group_by_columns(&[]).count().collect(),
+        fixture().lazy().group_by_columns(&[]).size().collect(),
         Err(RusticFramesError::OperationNotSupported(_))
     ));
 }
@@ -370,7 +370,7 @@ fn test_chains_match_the_eager_chain() {
         AggExpr::sum("f64").alias("sum_f"),
         AggExpr::sum("rev").alias("sum_rev"),
         AggExpr::mean("i64").alias("avg_i"),
-        AggExpr::count().alias("n"),
+        AggExpr::size().alias("n"),
     ];
     check(
         |df| {
@@ -409,32 +409,32 @@ fn test_explain() {
             .group_by_columns(&["k", "j"])
             .agg(&[
                 AggExpr::sum_with("v", AggOptions::new().skipna(false)),
-                AggExpr::count(),
+                AggExpr::size(),
                 AggExpr::mean("v").alias("avg_v"),
                 AggExpr::min("v"),
                 AggExpr::max("v"),
             ])
             .explain(),
         format!(
-            "AGGREGATE BY [k, j] [sum(v, skipna=false), count(), mean(v) AS avg_v, min(v), max(v)]\n{base}"
+            "AGGREGATE BY [k, j] [sum(v, skipna=false), size(), mean(v) AS avg_v, min(v), max(v)]\n{base}"
         )
     );
-    let explain = |options| df.lazy().group_by_with(&["k"], options).count().explain();
+    let explain = |options| df.lazy().group_by_with(&["k"], options).size().explain();
     assert_eq!(
         explain(GroupByOptions::new()),
-        format!("AGGREGATE BY [k] [count()]\n{base}")
+        format!("AGGREGATE BY [k] [size()]\n{base}")
     );
     assert_eq!(
         explain(GroupByOptions::new().dropna(true)),
-        format!("AGGREGATE BY [k] [count()] (dropna=true)\n{base}")
+        format!("AGGREGATE BY [k] [size()] (dropna=true)\n{base}")
     );
     assert_eq!(
         explain(GroupByOptions::new().nan_is_null(false)),
-        format!("AGGREGATE BY [k] [count()] (nan_is_null=false)\n{base}")
+        format!("AGGREGATE BY [k] [size()] (nan_is_null=false)\n{base}")
     );
     assert_eq!(
         explain(GroupByOptions::new().dropna(true).nan_is_null(false)),
-        format!("AGGREGATE BY [k] [count()] (dropna=true, nan_is_null=false)\n{base}")
+        format!("AGGREGATE BY [k] [size()] (dropna=true, nan_is_null=false)\n{base}")
     );
     // Nothing is validated: no key, no aggregate, unknown names.
     assert_eq!(
@@ -486,5 +486,74 @@ fn test_size_matches_eager() {
             .collect()
             .unwrap(),
         lf.collect().unwrap()
+    );
+}
+
+const COLUMNS: [&str; 8] = ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"];
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_matches_eager() {
+    use crate::CountMode;
+    for keys in KEYS {
+        for options in every_group_by_options() {
+            for c in COLUMNS {
+                check(
+                    |df| df.lazy().group_by_with(keys, options).count(c),
+                    |df| df.group_by_with(keys, options)?.count(c),
+                );
+                for mode in [CountMode::Valid, CountMode::Null, CountMode::All] {
+                    check(
+                        |df| df.lazy().group_by_with(keys, options).count_with(c, mode),
+                        |df| df.group_by_with(keys, options)?.count_with(c, mode),
+                    );
+                }
+            }
+            let aggs = [
+                AggExpr::count("f64"),
+                AggExpr::count_with("f32", CountMode::Null),
+                AggExpr::count_with("s", CountMode::All).alias("n"),
+                AggExpr::size(),
+                AggExpr::count("d"),
+            ];
+            check(
+                |df| df.lazy().group_by_with(keys, options).agg(&aggs),
+                |df| df.group_by_with(keys, options)?.agg(&aggs),
+            );
+        }
+    }
+    // Unknown columns fail like the eager group-by, after the names.
+    check(
+        |df| df.lazy().group_by("s").count("nope"),
+        |df| df.group_by("s")?.count("nope"),
+    );
+    let twice = [AggExpr::count("nope"), AggExpr::count("nope")];
+    check(
+        |df| df.lazy().group_by("s").agg(&twice),
+        |df| df.group_by("s")?.agg(&twice),
+    );
+    let lf = fixture().lazy().group_by("s").agg(&[
+        AggExpr::count("f64"),
+        AggExpr::count_with("b", CountMode::Null).alias("m"),
+    ]);
+    assert_eq!(
+        lf.explain(),
+        "AGGREGATE BY [s] [count(f64), count(b, mode=null) AS m]\n  \
+         DATAFRAME [i32, i64, u8, f32, f64, s, b, d] (8 rows)\n"
+    );
+    let schema = lf.schema().unwrap();
+    assert_eq!(schema.field(1).name(), "f64_count");
+    assert_eq!(schema.field(1).data_type(), &DataType::Int64);
+    assert_eq!(schema.field(2).data_type(), &DataType::Int64);
+    // The sugar is `agg` of one.
+    let g = fixture().lazy().group_by("s");
+    assert_eq!(
+        g.count("f64").explain(),
+        g.agg(&[AggExpr::count("f64")]).explain()
+    );
+    assert_eq!(
+        g.count_with("f64", CountMode::All).explain(),
+        g.agg(&[AggExpr::count_with("f64", CountMode::All)])
+            .explain()
     );
 }

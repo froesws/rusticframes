@@ -180,7 +180,7 @@ fn mixed() -> DataFrame {
 fn every_agg() -> Vec<AggExpr> {
     let keep_nan = AggOptions::new().skipna(false);
     vec![
-        AggExpr::count(),
+        AggExpr::size(),
         AggExpr::sum("vi"),
         AggExpr::sum("vu"),
         AggExpr::sum("vf"),
@@ -325,13 +325,13 @@ fn test_parts_fail_as_the_group_by_fails() {
         let part = partial(&df, keys, options, aggs, 0).map(|_| ());
         assert_eq!(format!("{:?}", part), format!("{:?}", eager.map(|_| ())));
     };
-    fails(&["nope"], &[AggExpr::count()]);
+    fails(&["nope"], &[AggExpr::size()]);
     fails(&["ks"], &[AggExpr::sum("nope")]);
     fails(&["ks"], &[AggExpr::sum("kd")]);
     fails(&["ks"], &[AggExpr::mean("ks")]);
-    fails(&[], &[AggExpr::count()]);
+    fails(&[], &[AggExpr::size()]);
     // No parts at all.
-    assert!(merge(&[], &["ks"], options, &[AggExpr::count()]).is_err());
+    assert!(merge(&[], &["ks"], options, &[AggExpr::size()]).is_err());
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn test_merge_of_many_large_parts_sums_each_part_then_adds_in_part_order() {
     ])
     .unwrap();
     let aggs = [
-        AggExpr::count(),
+        AggExpr::size(),
         AggExpr::sum("x"),
         AggExpr::mean("x"),
         AggExpr::sum("v"),

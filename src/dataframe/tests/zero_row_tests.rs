@@ -186,7 +186,7 @@ fn test_group_by_aggregates_keep_the_schema_on_zero_rows() {
             for keys in keys {
                 for c in columns {
                     let aggs = [
-                        AggExpr::count(),
+                        AggExpr::size(),
                         AggExpr::sum(c),
                         AggExpr::sum_with(c, AggOptions::new().skipna(false)),
                         AggExpr::mean(c),
@@ -204,8 +204,8 @@ fn test_group_by_aggregates_keep_the_schema_on_zero_rows() {
             }
         }
     }
-    check("group_by unknown key", |df| df.group_by("nope")?.count());
-    check("group_by no key", |df| df.group_by_columns(&[])?.count());
+    check("group_by unknown key", |df| df.group_by("nope")?.size());
+    check("group_by no key", |df| df.group_by_columns(&[])?.size());
 }
 
 #[test]

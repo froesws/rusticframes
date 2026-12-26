@@ -203,7 +203,7 @@ fn test_invalid_plans_fail_with_the_schema_error() {
         df.lazy().filter(col("i32")),
         df.lazy().select([col("i32"), col("i32")]),
         df.lazy().sort_by_asc("s").head(2).select([col("x")]),
-        df.lazy().group_by("nope").count(),
+        df.lazy().group_by("nope").size(),
         df.lazy().join_inner(&df.lazy(), "i32", "s"),
         LazyFrame::concat(&[df.lazy(), df.lazy().select([col("i32")])]),
     ];

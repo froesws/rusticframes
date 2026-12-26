@@ -4,7 +4,7 @@
 
 use crate::dataframe::groupby::GroupedDataFrame;
 use crate::test_util::{Lcg, assert_bit_identical};
-use crate::{AggExpr, AggOptions, DataFrame, GroupByOptions, RusticFramesError, Series};
+use crate::{AggExpr, AggOptions, CountMode, DataFrame, GroupByOptions, RusticFramesError, Series};
 
 const ROWS: usize = 200;
 
@@ -116,7 +116,7 @@ fn aggregates(column: &str) -> Vec<(AggExpr, Single)> {
         }),
         (AggExpr::min(column), |g, c| g.min(c)),
         (AggExpr::max(column), |g, c| g.max(c)),
-        (AggExpr::count(), |g, _| g.count()),
+        (AggExpr::size(), |g, _| g.size()),
     ]
 }
 
@@ -192,7 +192,7 @@ fn test_layout_is_keys_then_aggregates_in_order() {
     let out = g
         .agg(&[
             AggExpr::max("f64"),
-            AggExpr::count(),
+            AggExpr::size(),
             AggExpr::sum("i32"),
             AggExpr::mean("u8"),
             AggExpr::min("d"),
@@ -200,24 +200,24 @@ fn test_layout_is_keys_then_aggregates_in_order() {
         .unwrap();
     assert_eq!(
         out.column_names(),
-        ["k", "kf", "f64_max", "count", "i32_sum", "u8_mean", "d_min"]
+        ["k", "kf", "f64_max", "size", "i32_sum", "u8_mean", "d_min"]
     );
-    assert_eq!(out.shape().0, g.count().unwrap().shape().0);
+    assert_eq!(out.shape().0, g.size().unwrap().shape().0);
 }
 
 #[test]
 fn test_default_names_get_agg_suffix_on_a_key_clash() {
     let df = DataFrame::new(vec![
-        Series::from("count", vec![1i32, 1, 2]),
+        Series::from("size", vec![1i32, 1, 2]),
         Series::from("v_sum", vec![1i32, 2, 2]),
         Series::from("v", vec![1.0, 2.0, 3.0]),
     ])
     .unwrap();
-    let g = df.group_by_columns(&["count", "v_sum"]).unwrap();
-    let out = g.agg(&[AggExpr::count(), AggExpr::sum("v")]).unwrap();
+    let g = df.group_by_columns(&["size", "v_sum"]).unwrap();
+    let out = g.agg(&[AggExpr::size(), AggExpr::sum("v")]).unwrap();
     assert_eq!(
         out.column_names(),
-        ["count", "v_sum", "count_agg", "v_sum_agg"]
+        ["size", "v_sum", "size_agg", "v_sum_agg"]
     );
     assert_bit_identical(&last_column(&out), &last_column(&g.sum("v").unwrap()));
 }
@@ -229,7 +229,7 @@ fn test_alias_names_the_column() {
     let out = g
         .agg(&[
             AggExpr::sum("f64").alias("total"),
-            AggExpr::count().alias("n"),
+            AggExpr::size().alias("n"),
             AggExpr::mean("f64"),
         ])
         .unwrap();
@@ -252,7 +252,7 @@ fn test_two_outputs_with_one_name_are_an_error() {
         other => panic!("{aggs:?}: {other:?}"),
     };
     duplicate(&[AggExpr::sum("i32"), AggExpr::sum("i32")], "i32_sum");
-    duplicate(&[AggExpr::count(), AggExpr::count()], "count");
+    duplicate(&[AggExpr::size(), AggExpr::size()], "size");
     duplicate(
         &[AggExpr::sum("i32"), AggExpr::mean("f64").alias("i32_sum")],
         "i32_sum",
@@ -300,7 +300,7 @@ fn test_errors_are_those_of_the_single_methods() {
         let single = single.unwrap_err();
         errors_match(&g.agg(std::slice::from_ref(&agg)).unwrap_err(), &single);
         // After a valid aggregate too.
-        errors_match(&g.agg(&[AggExpr::count(), agg]).unwrap_err(), &single);
+        errors_match(&g.agg(&[AggExpr::size(), agg]).unwrap_err(), &single);
     }
     assert!(matches!(
         g.agg(&[AggExpr::sum("nope")]),
@@ -376,7 +376,7 @@ fn test_tpch_q1_shape_matches_eight_single_calls() {
             AggExpr::mean("l_extendedprice").alias("avg_price"),
             AggExpr::mean("l_discount").alias("avg_disc"),
             AggExpr::max("l_discount").alias("max_disc"),
-            AggExpr::count().alias("count_order"),
+            AggExpr::size().alias("count_order"),
         ])
         .unwrap();
     let singles = [
@@ -387,7 +387,7 @@ fn test_tpch_q1_shape_matches_eight_single_calls() {
         g.mean("l_extendedprice").unwrap(),
         g.mean("l_discount").unwrap(),
         g.max("l_discount").unwrap(),
-        g.count().unwrap(),
+        g.size().unwrap(),
     ];
     let names = [
         "sum_qty",
@@ -409,8 +409,8 @@ fn test_tpch_q1_shape_matches_eight_single_calls() {
 
 #[test]
 fn test_display() {
-    assert_eq!(AggExpr::count().to_string(), "count()");
-    assert_eq!(AggExpr::count().alias("n").to_string(), "count() AS n");
+    assert_eq!(AggExpr::size().to_string(), "size()");
+    assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
     assert_eq!(AggExpr::sum("v").to_string(), "sum(v)");
     assert_eq!(AggExpr::sum_with("v", skipna(true)).to_string(), "sum(v)");
     assert_eq!(
@@ -488,4 +488,213 @@ fn test_size_is_named_size() {
     assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
     assert_eq!(AggExpr::size(), AggExpr::size());
     assert_ne!(AggExpr::size(), AggExpr::size().alias("n"));
+}
+
+// Whether row `row` of `s` is missing: null, or NaN in a float column.
+fn missing(s: &Series, row: usize) -> bool {
+    use arrow::array::{Array, AsArray};
+    use arrow::datatypes::{DataType, Float32Type, Float64Type};
+    let a = s.data();
+    a.is_null(row)
+        || match a.data_type() {
+            DataType::Float32 => a.as_primitive::<Float32Type>().value(row).is_nan(),
+            DataType::Float64 => a.as_primitive::<Float64Type>().value(row).is_nan(),
+            _ => false,
+        }
+}
+
+// `df` with an `Int64` column `name` holding 1 where `counted(row)` and 0
+// elsewhere: its sum per group is how many rows of the group it counts.
+fn with_indicator(df: &DataFrame, name: &str, counted: impl Fn(usize) -> bool) -> DataFrame {
+    let mut columns = df.columns().to_vec();
+    let ones: Vec<i64> = (0..df.shape().0).map(|r| counted(r) as i64).collect();
+    columns.push(Series::from(name, ones));
+    DataFrame::new(columns).unwrap()
+}
+
+const MODES: [CountMode; 3] = [CountMode::Valid, CountMode::Null, CountMode::All];
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_counts_what_its_mode_says() {
+    let df = fixture();
+    for column in ["k", "kf"].into_iter().chain(VALUES) {
+        let s = df.column(column).unwrap().clone();
+        let df = with_indicator(&df, "\0valid", |r| !missing(&s, r));
+        let df = with_indicator(&df, "\0missing", |r| missing(&s, r));
+        let df = with_indicator(&df, "\0row", |_| true);
+        let name = format!("{column}_count");
+        for options in all_group_by_options() {
+            for keys in [&["k"][..], &["kf"], &["k", "kf"]] {
+                let g = df.group_by_with(keys, options).unwrap();
+                let context = format!("count({column}) by {keys:?} with {options:?}");
+                for (mode, indicator) in MODES.into_iter().zip(["\0valid", "\0missing", "\0row"]) {
+                    let want = g.agg(&[AggExpr::sum(indicator).alias(&name)]).unwrap();
+                    let got = g.count_with(column, mode).unwrap();
+                    assert_bit_identical(&got, &want);
+                    let agg = g.agg(&[AggExpr::count_with(column, mode)]).unwrap();
+                    assert_bit_identical(&agg, &got);
+                    assert_eq!(
+                        got.column(&name).unwrap().dtype(),
+                        &arrow::datatypes::DataType::Int64,
+                        "{context}"
+                    );
+                }
+                assert_bit_identical(
+                    &g.count(column).unwrap(),
+                    &g.count_with(column, CountMode::Valid).unwrap(),
+                );
+                assert_bit_identical(
+                    &g.agg(&[AggExpr::count(column)]).unwrap(),
+                    &g.count(column).unwrap(),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_skips_nulls_and_nan_like_pandas() {
+    // pandas: df.groupby("k").agg(v=("v", "count"), s=("s", "count"), n=("v", "size"))
+    let df = DataFrame::new(vec![
+        Series::from("k", vec!["a", "a", "a", "b", "b"]),
+        Series::from("v", vec![Some(1.0), Some(f64::NAN), None, Some(-0.0), None]),
+        Series::from("s", vec![Some("x"), None, Some(""), None, None]),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    let out = g
+        .agg(&[
+            AggExpr::count("v"),
+            AggExpr::count("s"),
+            AggExpr::size(),
+            AggExpr::count_with("v", CountMode::Null).alias("v_missing"),
+            AggExpr::count_with("s", CountMode::All).alias("s_all"),
+        ])
+        .unwrap();
+    assert_eq!(
+        out.column_names(),
+        ["k", "v_count", "s_count", "size", "v_missing", "s_all"]
+    );
+    assert_eq!(out.row(0).unwrap(), ["a", "1", "2", "3", "2", "3"]);
+    assert_eq!(out.row(1).unwrap(), ["b", "1", "0", "2", "1", "2"]);
+    // The key itself can be counted: its missing group counts 0.
+    let k = Series::from("k", vec![Some(1i32), None, Some(1)]);
+    let df = DataFrame::new(vec![k]).unwrap();
+    let counts = df.group_by("k").unwrap().count("k").unwrap();
+    assert_eq!(counts.column_names(), ["k", "k_count"]);
+    assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
+    assert_eq!(counts.row(1).unwrap(), ["null", "0"]);
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_names_display_and_equality() {
+    let df = DataFrame::new(vec![
+        Series::from("v_count", vec![1i32, 1, 2]),
+        Series::from("v", vec![Some(1.0), None, Some(3.0)]),
+    ])
+    .unwrap();
+    let g = df.group_by("v_count").unwrap();
+    let out = g
+        .agg(&[AggExpr::count("v"), AggExpr::count("v").alias("n")])
+        .unwrap();
+    assert_eq!(out.column_names(), ["v_count", "v_count_agg", "n"]);
+    assert_eq!(out.row(0).unwrap(), ["1", "1", "1"]);
+    // Every mode takes the same default name.
+    for mode in MODES {
+        let out = g.count_with("v", mode).unwrap();
+        assert_eq!(out.column_names(), ["v_count", "v_count_agg"]);
+    }
+    assert_eq!(CountMode::default(), CountMode::Valid);
+    assert_eq!(AggExpr::count("v").to_string(), "count(v)");
+    assert_eq!(
+        AggExpr::count_with("v", CountMode::Valid).to_string(),
+        "count(v)"
+    );
+    assert_eq!(
+        AggExpr::count_with("v", CountMode::Null).to_string(),
+        "count(v, mode=null)"
+    );
+    assert_eq!(
+        AggExpr::count_with("v", CountMode::All)
+            .alias("n")
+            .to_string(),
+        "count(v, mode=all) AS n"
+    );
+    assert_eq!(
+        AggExpr::count("v"),
+        AggExpr::count_with("v", CountMode::Valid)
+    );
+    assert_ne!(
+        AggExpr::count("v"),
+        AggExpr::count_with("v", CountMode::Null)
+    );
+    assert_ne!(AggExpr::count("v"), AggExpr::count("w"));
+    assert_ne!(AggExpr::count_with("v", CountMode::All), AggExpr::size());
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_errors_like_the_other_aggregates() {
+    let df = fixture();
+    let g = df.group_by("k").unwrap();
+    for mode in MODES {
+        errors_match(
+            &g.count_with("nope", mode).unwrap_err(),
+            &g.sum("nope").unwrap_err(),
+        );
+        errors_match(
+            &g.agg(&[AggExpr::size(), AggExpr::count_with("nope", mode)])
+                .unwrap_err(),
+            &g.max("nope").unwrap_err(),
+        );
+    }
+    errors_match(&g.count("nope").unwrap_err(), &g.sum("nope").unwrap_err());
+    // Names are checked before any column.
+    match g.agg(&[AggExpr::count("nope"), AggExpr::count("nope")]) {
+        Err(RusticFramesError::DuplicateColumnName(n)) => assert_eq!(n, "nope_count"),
+        other => panic!("{other:?}"),
+    }
+    match g.agg(&[AggExpr::count("nope").alias("k")]) {
+        Err(RusticFramesError::DuplicateColumnName(n)) => assert_eq!(n, "k"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_count_of_encoded_floats_skips_nan() {
+    // Dictionary and run-end encoded floats: a NaN value is missing too.
+    use arrow::array::{DictionaryArray, Float64Array, Int32Array, RunArray};
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    let values = Float64Array::from(vec![Some(1.0), Some(f64::NAN), None]);
+    let dict = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), Some(2), None, Some(1)]),
+        Arc::new(values.clone()),
+    )
+    .unwrap();
+    let ree = RunArray::<Int32Type>::try_new(
+        &Int32Array::from(vec![1, 2, 3, 4, 5]),
+        &Float64Array::from(vec![Some(1.0), Some(f64::NAN), None, None, Some(f64::NAN)]),
+    )
+    .unwrap();
+    for data in [Arc::new(dict) as arrow::array::ArrayRef, Arc::new(ree)] {
+        let df = DataFrame::new(vec![
+            Series::from("k", vec![1i32, 1, 1, 1, 1]),
+            Series::new("v", data),
+        ])
+        .unwrap();
+        let g = df.group_by("k").unwrap();
+        let out = g
+            .agg(&[
+                AggExpr::count("v"),
+                AggExpr::count_with("v", CountMode::Null).alias("m"),
+                AggExpr::count_with("v", CountMode::All).alias("a"),
+            ])
+            .unwrap();
+        assert_eq!(out.row(0).unwrap(), ["1", "1", "4", "5"]);
+    }
 }

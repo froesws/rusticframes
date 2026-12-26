@@ -21,8 +21,8 @@ use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::{assert_bit_identical, assert_close};
 use crate::{
-    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, RusticFramesError, Series, col, lit,
-    read_parquet,
+    AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, RusticFramesError, Series,
+    col, lit, read_parquet,
 };
 use parquet::file::properties::WriterProperties;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -322,7 +322,7 @@ fn test_pipelines_over_whole_input_steps_stream_like_eager() {
             .group_by("s")
             .agg(&[
                 AggExpr::sum("i64").alias("total"),
-                AggExpr::count().alias("n"),
+                AggExpr::size().alias("n"),
             ])
             .select([col("s"), (col("total") * col("n")).alias("x")])
     };
@@ -331,7 +331,7 @@ fn test_pipelines_over_whole_input_steps_stream_like_eager() {
             .group_by("s")?
             .agg(&[
                 AggExpr::sum("i64").alias("total"),
-                AggExpr::count().alias("n"),
+                AggExpr::size().alias("n"),
             ])?
             .select([col("s"), (col("total") * col("n")).alias("x")])
     };
@@ -797,7 +797,7 @@ fn test_streamed_results_hold_about_what_they_use() {
 fn every_agg() -> Vec<AggExpr> {
     let keep_nan = AggOptions::new().skipna(false);
     vec![
-        AggExpr::count(),
+        AggExpr::size(),
         AggExpr::sum("i32"),
         AggExpr::sum("i64"),
         AggExpr::sum("u8"),
@@ -867,6 +867,94 @@ fn test_sizes_stream_like_eager() {
     }
 }
 
+// Every count of every column of the fixture, in each mode.
+fn every_count() -> Vec<AggExpr> {
+    let mut out = vec![AggExpr::size()];
+    for c in ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"] {
+        out.push(AggExpr::count(c));
+        out.push(AggExpr::count_with(c, CountMode::Null).alias(&format!("{c}_null")));
+        out.push(AggExpr::count_with(c, CountMode::All).alias(&format!("{c}_all")));
+    }
+    out
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_counts_stream_like_eager() {
+    for (keys, options) in group_bys() {
+        check_inputs(
+            |df| df.lazy().group_by_with(&keys, options).agg(&every_count()),
+            |df| df.group_by_with(&keys, options)?.agg(&every_count()),
+        );
+        let keep = || col("i32").is_not_null();
+        check_inputs(
+            |df| {
+                df.lazy()
+                    .filter(keep())
+                    .group_by_with(&keys, options)
+                    .count("f64")
+            },
+            |df| {
+                df.filter(keep())?
+                    .group_by_with(&keys, options)?
+                    .count("f64")
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
+fn test_default_morsels_stream_large_counts() {
+    // 150,000 rows in three morsels: few groups, many, and one per row, so
+    // the merge also finishes on several threads.
+    let n = 150_000;
+    let df = DataFrame::new(vec![
+        Series::from("id", (0..n as i64).collect::<Vec<_>>()),
+        Series::from("k", (0..n as i64).map(|i| i % 1_000).collect::<Vec<_>>()),
+        Series::from(
+            "v",
+            (0..n)
+                .map(|i| match i % 9 {
+                    0 => None,
+                    1 => Some(f64::NAN),
+                    _ => Some(i as f64),
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Series::new(
+            "s",
+            std::sync::Arc::new(arrow::array::StringArray::from(
+                (0..n)
+                    .map(|i| (i % 4 != 0).then(|| format!("k{}", i % 13)))
+                    .collect::<Vec<_>>(),
+            )),
+        ),
+    ])
+    .unwrap();
+    let aggs = [
+        AggExpr::count("v"),
+        AggExpr::count_with("v", CountMode::Null).alias("v_null"),
+        AggExpr::count("s"),
+        AggExpr::count_with("s", CountMode::All).alias("s_all"),
+        AggExpr::size(),
+    ];
+    for keys in [&["s"][..], &["k"], &["id"], &["k", "s"]] {
+        let lf = df.lazy().group_by_columns(keys).agg(&aggs);
+        let eager = df.group_by_columns(keys).and_then(|g| g.agg(&aggs));
+        let before = morsels_run();
+        let whole =
+            assert_streams_like_whole_steps(&lf, OptimizeOptions::default(), &[Morsels::DEFAULT]);
+        assert!(
+            morsels_run() >= before + 3,
+            "not streamed:\n{}",
+            lf.explain()
+        );
+        assert_same_outcome(&whole, &eager, "whole steps against eager", false);
+        assert_same_outcome(&lf.collect(), &eager, "collect against eager", false);
+    }
+}
+
 #[test]
 fn test_group_bys_after_chains_stream_like_eager() {
     // Computed floats that are not sums of powers of two, so their sums
@@ -883,7 +971,7 @@ fn test_group_bys_after_chains_stream_like_eager() {
             AggExpr::mean("x"),
             AggExpr::sum("y"),
             AggExpr::max("x"),
-            AggExpr::count(),
+            AggExpr::size(),
         ]
     };
     let keep = || col("i64").is_not_null();
@@ -1021,7 +1109,7 @@ fn test_default_morsels_stream_large_group_bys() {
             AggExpr::mean("v"),
             AggExpr::min("id"),
             AggExpr::sum("id"),
-            AggExpr::count(),
+            AggExpr::size(),
         ]
     };
     let file = parquet_file(&df, 40_000, false);
@@ -1198,7 +1286,7 @@ fn test_filtered_parquet_group_bys_cut_morsels_like_frames() {
             AggExpr::mean("v"),
             AggExpr::sum("f"),
             AggExpr::max("f"),
-            AggExpr::count(),
+            AggExpr::size(),
         ]
     };
     for keep in run_filters(64) {
@@ -1317,7 +1405,7 @@ fn test_filters_over_parquet_scans_of_many_pages_stream_like_eager() {
                 lf.filter(keep.clone()).group_by("g").agg(&[
                     AggExpr::sum("v"),
                     AggExpr::mean("f"),
-                    AggExpr::count(),
+                    AggExpr::size(),
                 ])
             };
             let scanned = on_each_pool(|| {

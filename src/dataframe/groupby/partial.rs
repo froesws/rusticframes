@@ -46,7 +46,7 @@ pub(crate) struct Partial {
 // What a part keeps of one aggregate, per group.
 #[derive(Debug, Clone)]
 pub(super) enum State {
-    // `count`, or the exact sum of an integer column: `Int64` or `UInt64`.
+    // `size`, or the exact sum of an integer column: `Int64` or `UInt64`.
     Exact(ArrayRef),
     // The `f64` sum of a float column, `Float32` when `narrow`.
     FloatSum { sums: ArrayRef, narrow: bool },
@@ -94,7 +94,7 @@ impl GroupedDataFrame {
                 .column(agg.column.as_deref().unwrap_or_default())
         };
         Ok(match agg.kind {
-            AggKind::Count | AggKind::Size => {
+            AggKind::Size => {
                 let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
                 State::Exact(Arc::new(Int64Array::from(counts)))
             }

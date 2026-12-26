@@ -360,8 +360,8 @@ mod tests;
 
 use crate::dataframe::join::JoinType;
 use crate::{
-    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError,
-    SelectItem, SortOptions,
+    AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, JoinOptions,
+    RusticFramesError, SelectItem, SortOptions,
 };
 use arrow::datatypes::SchemaRef;
 pub use optimize::OptimizeOptions;
@@ -589,7 +589,7 @@ impl LazyFrame {
     ///     Series::from("v", vec![1i32, 2, 3, 4]),
     /// ])
     /// .unwrap();
-    /// let aggs = [AggExpr::sum("v").alias("total"), AggExpr::count()];
+    /// let aggs = [AggExpr::sum("v").alias("total"), AggExpr::size()];
     /// let lf = df.lazy().group_by_columns(&["a", "b"]).agg(&aggs);
     /// let eager = df.group_by_columns(&["a", "b"]).unwrap().agg(&aggs).unwrap();
     /// assert_eq!(lf.collect().unwrap(), eager);
@@ -609,10 +609,10 @@ impl LazyFrame {
     ///
     /// let df = DataFrame::new(vec![Series::from("k", vec![Some(1i32), None, Some(1)])]).unwrap();
     /// let drop = GroupByOptions::new().dropna(true);
-    /// let lf = df.lazy().group_by_with(&["k"], drop).count();
+    /// let lf = df.lazy().group_by_with(&["k"], drop).size();
     /// assert_eq!(
     ///     lf.explain(),
-    ///     "AGGREGATE BY [k] [count()] (dropna=true)\n  DATAFRAME [k] (3 rows)\n"
+    ///     "AGGREGATE BY [k] [size()] (dropna=true)\n  DATAFRAME [k] (3 rows)\n"
     /// );
     /// assert_eq!(lf.collect().unwrap().shape(), (1, 2));
     /// ```
@@ -1138,11 +1138,11 @@ impl LazyGroupBy {
     ///     Series::from("q", vec![1.0, 2.0, 4.0]),
     /// ])
     /// .unwrap();
-    /// let aggs = [AggExpr::mean("q").alias("avg_q"), AggExpr::count()];
+    /// let aggs = [AggExpr::mean("q").alias("avg_q"), AggExpr::size()];
     /// let lf = df.lazy().group_by("k").agg(&aggs);
     /// assert_eq!(
     ///     lf.explain(),
-    ///     "AGGREGATE BY [k] [mean(q) AS avg_q, count()]\n  DATAFRAME [k, q] (3 rows)\n"
+    ///     "AGGREGATE BY [k] [mean(q) AS avg_q, size()]\n  DATAFRAME [k, q] (3 rows)\n"
     /// );
     /// assert_eq!(lf.collect().unwrap(), df.group_by("k").unwrap().agg(&aggs).unwrap());
     /// ```
@@ -1155,10 +1155,18 @@ impl LazyGroupBy {
         })
     }
 
-    /// Rows per group, as
+    /// The non-missing values of `column` per group, as
     /// [`GroupedDataFrame::count`](crate::dataframe::groupby::GroupedDataFrame::count).
-    pub fn count(&self) -> LazyFrame {
-        self.agg(&[AggExpr::count()])
+    pub fn count(&self, column: &str) -> LazyFrame {
+        let _ = column;
+        todo!("M5: count of non-null values")
+    }
+
+    /// The values of `column` per group that `mode` counts, as
+    /// [`GroupedDataFrame::count_with`](crate::dataframe::groupby::GroupedDataFrame::count_with).
+    pub fn count_with(&self, column: &str, mode: CountMode) -> LazyFrame {
+        let _ = (column, mode);
+        todo!("M5: count of non-null values")
     }
 
     /// Rows per group, as

@@ -213,7 +213,7 @@ fn test_a_query_over_scans_matches_eager_over_read_parquet() {
             .agg(&[
                 AggExpr::sum("rev"),
                 AggExpr::mean("f64").alias("avg"),
-                AggExpr::count(),
+                AggExpr::size(),
             ])
             .sort_by_columns(&[("rev_sum", false), ("kind", true)])
             .head(3)
@@ -226,7 +226,7 @@ fn test_a_query_over_scans_matches_eager_over_read_parquet() {
             .agg(&[
                 AggExpr::sum("rev"),
                 AggExpr::mean("f64").alias("avg"),
-                AggExpr::count(),
+                AggExpr::size(),
             ])?
             .sort_by_columns(&[("rev_sum", false), ("kind", true)])
             .map(|df| df.head(3))

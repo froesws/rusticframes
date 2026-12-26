@@ -501,7 +501,7 @@ fn test_groupby_single_group() {
     let df = DataFrame::new(vec![s1, s2]).unwrap();
 
     let grouped = df.group_by("category").unwrap();
-    let result = grouped.count().unwrap();
+    let result = grouped.size().unwrap();
 
     assert_eq!(result.shape().0, 1);
     assert_eq!(result.row(0).unwrap()[1], "4");
@@ -514,7 +514,7 @@ fn test_groupby_all_unique() {
     let df = DataFrame::new(vec![s1, s2]).unwrap();
 
     let grouped = df.group_by("id").unwrap();
-    let result = grouped.count().unwrap();
+    let result = grouped.size().unwrap();
 
     assert_eq!(result.shape().0, 5);
     for i in 0..5 {
@@ -535,7 +535,7 @@ fn test_groupby_above_parallel_threshold() {
     let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
 
     let grouped = df.group_by("k").unwrap();
-    assert_eq!(grouped.count().unwrap().shape(), (n_groups, 2));
+    assert_eq!(grouped.size().unwrap().shape(), (n_groups, 2));
 
     let sums = grouped.sum("v").unwrap();
     let means = grouped.mean("v").unwrap();
@@ -563,7 +563,7 @@ fn test_groupby_string_above_parallel_threshold() {
     let df = DataFrame::new(vec![Series::from("k", keys), Series::from("v", vals)]).unwrap();
 
     let grouped = df.group_by("k").unwrap();
-    let counts = grouped.count().unwrap();
+    let counts = grouped.size().unwrap();
     assert_eq!(counts.shape(), (n_groups, 2));
     for g in 0..n_groups {
         assert_eq!(counts.row(g).unwrap()[0], format!("group-{g:04}"));
@@ -981,7 +981,7 @@ fn test_groupby_string_null_keys_form_a_group() {
     let val = Series::from("v", vec![1i32, 2, 3]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("k").unwrap();
-    let counts = grouped.count().unwrap();
+    let counts = grouped.size().unwrap();
     assert_eq!(counts.shape().0, 2);
     assert_eq!(counts.row(1).unwrap(), ["null", "1"]);
     let keys = counts.column_names();
@@ -1120,7 +1120,7 @@ fn test_groupby_timestamp_second_key() {
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("ts").unwrap();
-    let counts = grouped.count().unwrap();
+    let counts = grouped.size().unwrap();
     assert_eq!(counts.shape().0, 2);
 }
 
@@ -1152,7 +1152,7 @@ fn test_groupby_float_distinct_values_not_merged() {
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("k").unwrap();
-    let counts = grouped.count().unwrap();
+    let counts = grouped.size().unwrap();
     assert_eq!(counts.shape().0, 2);
 }
 
@@ -1161,7 +1161,7 @@ fn test_groupby_float_key_column_keeps_type() {
     let key = Series::from("k", vec![1.5f64, 2.0, 1.5]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     // The key column keeps the original Float64 dtype, so values render as
     // numbers instead of raw bit patterns.
     assert_eq!(sorted_rows(&counts), vec![vec!["1.5", "2"], vec!["2", "1"]]);
@@ -1172,7 +1172,7 @@ fn test_groupby_date32_key_column_keeps_type() {
     let key = Series::from_date32("d", vec![19701, 19702, 19701]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("d").unwrap().count().unwrap();
+    let counts = df.group_by("d").unwrap().size().unwrap();
     assert_eq!(
         sorted_rows(&counts),
         vec![vec!["2023-12-10", "2"], vec!["2023-12-11", "1"]]
@@ -1184,7 +1184,7 @@ fn test_groupby_deterministic_key_order() {
     let key = Series::from("k", vec!["b", "a", "c", "a"]);
     let val = Series::from("v", vec![1i32, 2, 3, 4]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     let keys: Vec<String> = (0..counts.shape().0)
         .map(|i| counts.row(i).unwrap()[0].clone())
         .collect();
@@ -1356,7 +1356,7 @@ fn test_groupby_large_three_groups() {
     let df = DataFrame::new(vec![cat_s, val_s]).unwrap();
     let grouped = df.group_by("cat").unwrap();
 
-    let counts = grouped.count().unwrap();
+    let counts = grouped.size().unwrap();
     for i in 0..counts.shape().0 {
         let c: i32 = counts.row(i).unwrap()[1].parse().unwrap();
         assert_eq!(c, 10, "each group should have 10 rows");
@@ -1787,7 +1787,7 @@ fn test_groupby_timestamp_ms_key() {
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("ts").unwrap();
-    let result = grouped.count().unwrap();
+    let result = grouped.size().unwrap();
     assert_eq!(result.shape(), (2, 2));
 }
 
@@ -1993,7 +1993,7 @@ fn test_groupby_numeric_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     assert_eq!(counts.shape().0, 2);
     assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     assert_eq!(counts.row(1).unwrap(), ["null", "1"]);
@@ -2004,17 +2004,17 @@ fn test_groupby_uint64_key_keeps_type() {
     let key = Series::from("k", vec![1u64, 2, 1]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     assert_eq!(sorted_rows(&counts), vec![vec!["1", "2"], vec!["2", "1"]]);
 }
 
 #[test]
-fn test_groupby_count_column_is_int64() {
+fn test_groupby_size_column_is_int64() {
     let key = Series::from("k", vec!["a", "a", "b"]);
     let df = DataFrame::new(vec![key]).unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     assert_eq!(
-        counts.column("count").unwrap().dtype(),
+        counts.column("size").unwrap().dtype(),
         &arrow::datatypes::DataType::Int64
     );
 }
@@ -2022,11 +2022,11 @@ fn test_groupby_count_column_is_int64() {
 #[test]
 fn test_groupby_key_name_collision_deduplicated() {
     // The aggregation output column must not collide with the group key name.
-    let key = Series::from("count", vec!["a", "a", "b"]);
+    let key = Series::from("size", vec!["a", "a", "b"]);
     let df = DataFrame::new(vec![key]).unwrap();
-    let counts = df.group_by("count").unwrap().count().unwrap();
+    let counts = df.group_by("size").unwrap().size().unwrap();
     let names = counts.column_names();
-    assert_eq!(names, vec!["count", "count_agg"]);
+    assert_eq!(names, vec!["size", "size_agg"]);
 }
 
 #[test]
@@ -2187,7 +2187,7 @@ fn test_groupby_timestamp_ns_100ns_apart_are_distinct_groups() {
     let t = 1_700_000_000_000_000_000i64;
     let ts = ts_series("ts", TimeUnit::Nanosecond, vec![t, t + 100, t + 100]);
     let df = DataFrame::new(vec![ts, Series::from("v", vec![1i32, 2, 3])]).unwrap();
-    let counts = df.group_by("ts").unwrap().count().unwrap();
+    let counts = df.group_by("ts").unwrap().size().unwrap();
     assert_eq!(counts.shape().0, 2);
     assert_eq!(counts.row(0).unwrap()[1], "1");
     assert_eq!(counts.row(1).unwrap()[1], "2");
@@ -2365,7 +2365,7 @@ fn test_groupby_numeric_key_order_is_numeric() {
         Series::from("v", vec![1i32, 1, 1, 1, 1]),
     ])
     .unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     let keys: Vec<String> = (0..counts.shape().0)
         .map(|i| counts.row(i).unwrap()[0].clone())
         .collect();

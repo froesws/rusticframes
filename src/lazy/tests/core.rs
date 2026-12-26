@@ -316,7 +316,7 @@ fn one_of_each_kind() -> Vec<Arc<LogicalPlan>> {
             )
             .agg(&[
                 AggExpr::sum_with("f64", AggOptions::new().skipna(false)),
-                AggExpr::count(),
+                AggExpr::size(),
             ]),
         leaf().sort_by_columns_with(&[("i32", false), ("s", true)], sort),
         leaf().top_k_with(&[("f64", true)], 4, sort),

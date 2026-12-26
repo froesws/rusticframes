@@ -179,7 +179,7 @@ pub(in crate::lazy) fn evaluate_over(
 /// because of the values: an integer sum can overflow.
 pub(crate) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
     match agg.kind() {
-        AggKind::Count | AggKind::Size | AggKind::Mean | AggKind::Min | AggKind::Max => false,
+        AggKind::Size | AggKind::Mean | AggKind::Min | AggKind::Max => false,
         AggKind::Sum => agg
             .column()
             .is_none_or(|c| input.column(c).map_or(true, |s| !s.dtype().is_floating())),

@@ -156,7 +156,7 @@ fn test_chains_through_joins_stream_like_eager() {
             };
             check_probed(&lf, want());
             let aggs = [
-                AggExpr::count().alias("n"),
+                AggExpr::size().alias("n"),
                 AggExpr::sum("x").alias("sx"),
                 AggExpr::min("w").alias("mw"),
             ];
@@ -398,7 +398,7 @@ fn test_streamed_joins_in_tiny_morsels_on_every_pool() {
                 JoinOptions::default(),
             )
             .group_by("s")
-            .agg(&[AggExpr::count().alias("n"), AggExpr::sum("f64").alias("t")]);
+            .agg(&[AggExpr::size().alias("n"), AggExpr::sum("f64").alias("t")]);
             for options in [OptimizeOptions::none(), OptimizeOptions::default()] {
                 assert_streams_like_whole_steps(&lf, options, &TINY).unwrap();
             }

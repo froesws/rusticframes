@@ -36,7 +36,7 @@ fn test_float_keys_nan_is_the_na_group_last_and_zeros_merge() {
         Series::from("v", vec![1i32; 8]),
     ])
     .unwrap();
-    let counts = df.group_by("k").unwrap().count().unwrap();
+    let counts = df.group_by("k").unwrap().size().unwrap();
     // The zero group shows its first row's key (-0.0); NaN is the missing
     // key: last, shown as null.
     assert_eq!(
@@ -69,7 +69,7 @@ fn test_string_keys_in_byte_order() {
         Series::from("v", vec![1i32; 5]),
     ])
     .unwrap();
-    let keys: Vec<String> = rows(&df.group_by("k").unwrap().count().unwrap())
+    let keys: Vec<String> = rows(&df.group_by("k").unwrap().size().unwrap())
         .into_iter()
         .map(|r| r[0].clone())
         .collect();
@@ -84,8 +84,8 @@ fn test_null_values_in_the_aggregated_column() {
     ])
     .unwrap();
     let g = df.group_by("k").unwrap();
-    // count counts rows, whatever the other columns hold.
-    assert_eq!(rows(&g.count().unwrap()), as_str(&[["a", "2"], ["b", "2"]]));
+    // size counts rows, whatever the other columns hold.
+    assert_eq!(rows(&g.size().unwrap()), as_str(&[["a", "2"], ["b", "2"]]));
     // A group without valid values sums to 0 and has a NaN mean.
     assert_eq!(
         rows(&g.sum("v").unwrap()),
@@ -268,7 +268,7 @@ fn test_empty_dataframe_has_no_groups() {
     ])
     .unwrap();
     let g = df.group_by("k").unwrap();
-    assert_eq!(g.count().unwrap().shape(), (0, 2));
+    assert_eq!(g.size().unwrap().shape(), (0, 2));
     assert_eq!(g.sum("v").unwrap().shape(), (0, 2));
     assert_eq!(g.mean("v").unwrap().shape(), (0, 2));
     assert_eq!(g.min("v").unwrap().shape(), (0, 2));
@@ -287,7 +287,7 @@ fn test_all_aggregations_list_groups_in_the_same_order() {
     let keys =
         |out: DataFrame| -> Vec<String> { rows(&out).into_iter().map(|r| r[0].clone()).collect() };
     let expected = ["1", "2", "3"];
-    assert_eq!(keys(g.count().unwrap()), expected);
+    assert_eq!(keys(g.size().unwrap()), expected);
     assert_eq!(keys(g.sum("v").unwrap()), expected);
     assert_eq!(keys(g.mean("v").unwrap()), expected);
     assert_eq!(keys(g.min("v").unwrap()), expected);
@@ -301,7 +301,7 @@ fn test_key_column_keeps_its_date_format() {
         Series::from("v", vec![1i32, 2, 3]),
     ])
     .unwrap();
-    let counts = df.group_by("d").unwrap().count().unwrap();
+    let counts = df.group_by("d").unwrap().size().unwrap();
     assert_eq!(
         rows(&counts),
         as_str(&[["10/12/2023", "1"], ["11/12/2023", "2"]])
@@ -343,11 +343,7 @@ fn test_many_groups_match_a_row_by_row_reference() {
     }
 
     let g = df.group_by("k").unwrap();
-    let (count, sum, mean) = (
-        g.count().unwrap(),
-        g.sum("v").unwrap(),
-        g.mean("v").unwrap(),
-    );
+    let (count, sum, mean) = (g.size().unwrap(), g.sum("v").unwrap(), g.mean("v").unwrap());
     let (min, max) = (g.min("v").unwrap(), g.max("v").unwrap());
     assert_eq!(count.shape().0, reference.len());
     for (i, (&(is_na, k), (c, s, valid, lo, hi))) in reference.iter().enumerate() {
@@ -374,7 +370,7 @@ fn test_many_groups_match_a_row_by_row_reference() {
 
 // ---------------------------------------------------------------------------
 // Multi-column grouping. Expected values come from pandas
-// (`df.groupby([...]).sum()/count()/mean()/min()/max()`).
+// (`df.groupby([...]).sum()/size()/mean()/min()/max()`).
 // ---------------------------------------------------------------------------
 
 fn rows_of(df: &DataFrame) -> Vec<Vec<String>> {
@@ -407,7 +403,7 @@ fn test_two_int_keys() {
         vv(&[&["1", "10", "6"], &["1", "20", "3"], &["2", "10", "6"]])
     );
     assert_eq!(
-        rows_of(&g.count().unwrap()),
+        rows_of(&g.size().unwrap()),
         vv(&[&["1", "10", "2"], &["1", "20", "1"], &["2", "10", "2"]])
     );
     assert_eq!(
@@ -445,7 +441,7 @@ fn test_int_and_string_keys() {
     // Key order follows the given column order.
     let g = df.group_by_columns(&["s", "a"]).unwrap();
     assert_eq!(
-        rows_of(&g.count().unwrap()),
+        rows_of(&g.size().unwrap()),
         vv(&[&["x", "1", "2"], &["x", "2", "1"], &["y", "2", "1"]])
     );
 }
@@ -458,7 +454,7 @@ fn test_groups_are_in_lexicographic_key_order() {
         Series::from("v", vec![1i32; 5]),
     ])
     .unwrap();
-    let counts = df.group_by_columns(&["a", "b"]).unwrap().count().unwrap();
+    let counts = df.group_by_columns(&["a", "b"]).unwrap().size().unwrap();
     assert_eq!(
         rows_of(&counts),
         vv(&[
@@ -497,7 +493,7 @@ fn test_null_keys_form_groups_ordered_last_by_default() {
         ])
     );
     assert_eq!(
-        rows_of(&g.count().unwrap()),
+        rows_of(&g.size().unwrap()),
         vv(&[
             &["1", "x", "1"],
             &["1", "null", "1"],
@@ -535,7 +531,7 @@ fn test_dropna_drops_rows_with_a_null_in_any_key() {
         vv(&[&["1", "x", "1"], &["2", "x", "4"]])
     );
     assert_eq!(
-        rows_of(&g.count().unwrap()),
+        rows_of(&g.size().unwrap()),
         vv(&[&["1", "x", "1"], &["2", "x", "1"]])
     );
 }
@@ -573,7 +569,7 @@ fn test_single_key_na_group_for_every_key_dtype() {
     for key in keys {
         let dtype = format!("{:?}", key.dtype());
         let df = DataFrame::new(vec![key, Series::from("v", vec![1i32, 2, 3, 4])]).unwrap();
-        let counts = df.group_by("k").unwrap().count().unwrap();
+        let counts = df.group_by("k").unwrap().size().unwrap();
         assert_eq!(counts.shape(), (3, 2), "{dtype}");
         // Value order, then the NA group (rows 1 and 3), keyed by null.
         assert_eq!(counts.row(2).unwrap(), ["null", "2"], "{dtype}");
@@ -598,7 +594,7 @@ fn test_single_key_na_group_for_every_key_dtype() {
                 },
             )
             .unwrap()
-            .count()
+            .size()
             .unwrap();
         assert_eq!(kept.shape(), (2, 2), "{dtype}");
         assert_eq!(kept.column("k").unwrap().data().null_count(), 0, "{dtype}");
@@ -644,7 +640,7 @@ fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
         Series::from("v", vec![1i32, 2, 3, 4, 5]),
     ])
     .unwrap();
-    let one = df.group_by("a").unwrap().count().unwrap();
+    let one = df.group_by("a").unwrap().size().unwrap();
     assert_eq!(rows_of(&one), vv(&[&["1", "1"], &["null", "4"]]));
     let two = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
     assert_eq!(
@@ -685,7 +681,7 @@ fn test_key_column_named_like_the_aggregate() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![1i32, 1, 2]),
         Series::from("v_sum", vec![1i32, 1, 1]),
-        Series::from("count", vec![5i32, 5, 5]),
+        Series::from("size", vec![5i32, 5, 5]),
         Series::from("v", vec![1i32, 2, 3]),
     ])
     .unwrap();
@@ -697,12 +693,8 @@ fn test_key_column_named_like_the_aggregate() {
         .unwrap();
     assert_eq!(names(&sum), ["k", "v_sum", "v_sum_agg"]);
     assert_eq!(rows_of(&sum), vv(&[&["1", "1", "3"], &["2", "1", "3"]]));
-    let count = df
-        .group_by_columns(&["k", "count"])
-        .unwrap()
-        .count()
-        .unwrap();
-    assert_eq!(names(&count), ["k", "count", "count_agg"]);
+    let count = df.group_by_columns(&["k", "size"]).unwrap().size().unwrap();
+    assert_eq!(names(&count), ["k", "size", "size_agg"]);
 }
 
 #[test]
@@ -735,7 +727,7 @@ fn test_empty_frame_with_several_keys() {
     ])
     .unwrap();
     let g = df.group_by_columns(&["a", "b"]).unwrap();
-    assert_eq!(g.count().unwrap().shape(), (0, 3));
+    assert_eq!(g.size().unwrap().shape(), (0, 3));
     assert_eq!(g.sum("v").unwrap().shape(), (0, 3));
     assert_eq!(g.max("v").unwrap().shape(), (0, 3));
 }
@@ -753,8 +745,8 @@ fn test_single_column_matches_group_by() {
     let one = df.group_by("k").unwrap();
     let many = df.group_by_columns(&["k"]).unwrap();
     assert_eq!(
-        rows_of(&one.count().unwrap()),
-        rows_of(&many.count().unwrap())
+        rows_of(&one.size().unwrap()),
+        rows_of(&many.size().unwrap())
     );
     assert_eq!(
         rows_of(&one.sum("v").unwrap()),
@@ -811,7 +803,7 @@ fn test_two_keys_with_a_copied_column_match_the_single_key_group_by() {
     let single = df.group_by("k").unwrap();
     let both = df.group_by_columns(&["k", "k_copy"]).unwrap();
     let pairs = [
-        (single.count().unwrap(), both.count().unwrap()),
+        (single.size().unwrap(), both.size().unwrap()),
         (single.sum("v").unwrap(), both.sum("v").unwrap()),
         (single.mean("v").unwrap(), both.mean("v").unwrap()),
         (single.min("v").unwrap(), both.min("v").unwrap()),
@@ -899,7 +891,7 @@ fn test_single_float_key_in_every_option_combination() {
             want,
             "dropna={dropna} nan_is_null={nan_is_null}"
         );
-        let counts = g.count().unwrap();
+        let counts = g.size().unwrap();
         assert_eq!(counts.shape().0, want.len());
     }
 }
@@ -1017,10 +1009,10 @@ fn test_nan_is_null_false_leaves_other_key_dtypes_alone() {
     for key in ["i", "s"] {
         let a = df.group_by_with(&[key], opts(false, false)).unwrap();
         let b = df.group_by_with(&[key], opts(false, true)).unwrap();
-        assert_eq!(rows_of(&a.count().unwrap()), rows_of(&b.count().unwrap()));
-        assert_eq!(rows_of(&a.count().unwrap()).len(), 3, "{key}");
+        assert_eq!(rows_of(&a.size().unwrap()), rows_of(&b.size().unwrap()));
+        assert_eq!(rows_of(&a.size().unwrap()).len(), 3, "{key}");
         let kept = df.group_by_with(&[key], opts(true, false)).unwrap();
-        assert_eq!(rows_of(&kept.count().unwrap()).len(), 2, "{key}");
+        assert_eq!(rows_of(&kept.size().unwrap()).len(), 2, "{key}");
     }
 }
 
@@ -1356,7 +1348,7 @@ fn test_dense_and_sparse_integer_keys_match_a_reference() {
                         .group_by_with(&["k"], GroupByOptions::new().dropna(dropna))
                         .unwrap()
                         .agg(&[
-                            crate::AggExpr::count(),
+                            crate::AggExpr::size(),
                             crate::AggExpr::sum("v"),
                             crate::AggExpr::min("row"),
                         ])
@@ -1415,7 +1407,7 @@ fn test_dense_integer_key_with_a_second_key() {
     let got = df
         .group_by_columns(&["k", "t"])
         .unwrap()
-        .agg(&[crate::AggExpr::count(), crate::AggExpr::min("row")])
+        .agg(&[crate::AggExpr::size(), crate::AggExpr::min("row")])
         .unwrap();
     assert_eq!(rows(&got), want);
 }
@@ -1455,7 +1447,7 @@ fn assert_int_groups(key: Series, values: &[Option<i128>], label: &str) {
         let got = df
             .group_by_with(&["k"], GroupByOptions::new().dropna(dropna))
             .unwrap()
-            .agg(&[crate::AggExpr::count(), crate::AggExpr::min("row")])
+            .agg(&[crate::AggExpr::size(), crate::AggExpr::min("row")])
             .unwrap();
         assert_eq!(rows(&got), want, "{label} dropna={dropna}");
     }

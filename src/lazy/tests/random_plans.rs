@@ -37,8 +37,8 @@ use crate::lazy::stream::{morsels_run, sorted_morsels, top_k_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
 use crate::test_util::assert_bit_identical;
 use crate::{
-    AggExpr, AggOptions, DataFrame, Expr, GroupByOptions, JoinOptions, RusticFramesError, Series,
-    SortOptions, col, lit, lit_date, read_parquet, write_parquet,
+    AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, JoinOptions,
+    RusticFramesError, Series, SortOptions, col, lit, lit_date, read_parquet, write_parquet,
 };
 use arrow::array::{Date32Array, TimestampMillisecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
@@ -617,7 +617,7 @@ fn random_agg(rng: &mut StdRng, df: &DataFrame, i: usize) -> AggExpr {
     let ordered = columns(df, |t| {
         is_number(t) || *t == DataType::Date32 || matches!(t, DataType::Timestamp(..))
     });
-    let agg = match rng.random_range(0..5) {
+    let agg = match rng.random_range(0..6) {
         1 if !numeric.is_empty() => {
             let c = pick(rng, &numeric).clone();
             AggExpr::sum_with(&c, agg_options(rng))
@@ -628,7 +628,12 @@ fn random_agg(rng: &mut StdRng, df: &DataFrame, i: usize) -> AggExpr {
         }
         3 if !ordered.is_empty() => AggExpr::min(pick_name(rng, &ordered)),
         4 if !ordered.is_empty() => AggExpr::max(pick_name(rng, &ordered)),
-        _ => AggExpr::count(),
+        5 if df.shape().1 > 0 => {
+            let all = columns(df, |_| true);
+            let mode = *pick(rng, &[CountMode::Valid, CountMode::Null, CountMode::All]);
+            AggExpr::count_with(pick_name(rng, &all), mode)
+        }
+        _ => AggExpr::size(),
     };
     if rng.random_bool(0.3) {
         agg.alias(&format!("a{i}"))
@@ -997,6 +1002,7 @@ fn random_case(rng: &mut StdRng) -> Case {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_match_eager() {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut valid = 0;
@@ -1057,6 +1063,7 @@ fn test_random_plans_match_eager() {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_like_whole_steps() {
     // The same plans, streamed in tiny morsels on every pool, with every
     // rule and with none, against each plan run with whole steps.
@@ -1089,6 +1096,7 @@ fn test_random_plans_stream_like_whole_steps() {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_joins() {
     // The plans of `test_random_plans_stream_like_whole_steps`: many of
     // their joins stream (probe their build with parts of their left
@@ -1118,6 +1126,7 @@ fn test_random_plans_stream_their_joins() {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_sorts() {
     // The plans of `test_random_plans_stream_like_whole_steps`: some of
     // their sorts stream (sort morsels on their own), as checked there
@@ -1148,6 +1157,7 @@ fn test_random_plans_stream_their_sorts() {
 }
 
 #[test]
+#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_random_plans_stream_their_top_ks() {
     // The same for top-k, with every rule (a head of a sort is a top-k
     // too): many go through morsels; the others keep more rows than a

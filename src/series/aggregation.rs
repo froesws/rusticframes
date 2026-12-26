@@ -81,6 +81,27 @@ impl AggOptions {
     }
 }
 
+/// What [`AggExpr::count_with`](crate::AggExpr::count_with) and
+/// [`GroupedDataFrame::count_with`](crate::dataframe::groupby::GroupedDataFrame::count_with)
+/// count.
+///
+/// A value is missing when it is null or, in a float column, NaN, as
+/// pandas' `isna` and the rest of this crate see it. The default,
+/// [`CountMode::Valid`], is pandas' `count`; the other modes are those of
+/// Arrow's `count` (`only_null`, `all`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CountMode {
+    /// The values that are not missing (the default), like pandas' `count`.
+    #[default]
+    Valid,
+    /// The missing values: nulls, and NaN in float columns, like pandas'
+    /// `isna().sum()`.
+    Null,
+    /// Every value, missing or not: the rows, like pandas' `size`.
+    All,
+}
+
 impl Series {
     /// Sum of all non-null values, exact and typed.
     ///

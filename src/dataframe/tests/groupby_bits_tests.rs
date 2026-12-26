@@ -561,7 +561,7 @@ fn test_output_names_dtypes_and_the_agg_suffix() {
             AggExpr::min("v"),
             AggExpr::max("v"),
             AggExpr::sum("v").alias("total"),
-            AggExpr::count(),
+            AggExpr::size(),
         ])
         .unwrap();
     assert_eq!(
@@ -573,7 +573,7 @@ fn test_output_names_dtypes_and_the_agg_suffix() {
             "v_min",
             "v_max",
             "total",
-            "count"
+            "size"
         ]
     );
     let dtypes: Vec<&DataType> = all.columns().iter().map(|c| c.dtype()).collect();

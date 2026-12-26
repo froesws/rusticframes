@@ -41,7 +41,7 @@ use super::keys::{Groups, combine_ids, dense_ids};
 mod partial;
 use crate::dtype::{unsupported, with_primitive_type};
 use crate::kernels::agg::Elem;
-use crate::{AggOptions, DataFrame, RusticFramesError, Series};
+use crate::{AggOptions, CountMode, DataFrame, RusticFramesError, Series};
 use arrow::array::{ArrayRef, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
 pub(crate) use partial::{merge, partial};
@@ -377,19 +377,19 @@ impl DataFrame {
     /// let df = DataFrame::new(vec![k, v]).unwrap();
     ///
     /// let kept = df.group_by_with(&["k"], GroupByOptions::default()).unwrap();
-    /// let counts = kept.count().unwrap();
+    /// let counts = kept.size().unwrap();
     /// assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     /// assert_eq!(counts.row(1).unwrap(), ["null", "2"]); // the NA group, last
     ///
     /// let drop = GroupByOptions::new().dropna(true);
     /// let dropped = df.group_by_with(&["k"], drop).unwrap();
-    /// assert_eq!(dropped.count().unwrap().shape(), (1, 2));
+    /// assert_eq!(dropped.size().unwrap().shape(), (1, 2));
     ///
     /// // NaN as a value: its own group before the null group.
     /// let x = Series::from("x", vec![Some(1.0f64), Some(f64::NAN), None]);
     /// let df = DataFrame::new(vec![x]).unwrap();
     /// let nan_value = GroupByOptions::new().nan_is_null(false);
-    /// let counts = df.group_by_with(&["x"], nan_value).unwrap().count().unwrap();
+    /// let counts = df.group_by_with(&["x"], nan_value).unwrap().size().unwrap();
     /// assert_eq!(counts.row(1).unwrap(), ["NaN", "1"]);
     /// assert_eq!(counts.row(2).unwrap(), ["null", "1"]);
     /// ```
@@ -457,7 +457,7 @@ impl DataFrame {
 /// let val = Series::from("val", vec![1i32, 2, 3]);
 /// let df = DataFrame::new(vec![cat, val]).unwrap();
 /// let grouped = df.group_by("cat").unwrap();
-/// let result = grouped.count().unwrap();
+/// let result = grouped.size().unwrap();
 /// assert_eq!(result.shape(), (2, 2));
 /// ```
 #[derive(Debug, Clone)]
@@ -475,7 +475,6 @@ pub struct GroupedDataFrame {
 // What an `AggExpr` computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AggKind {
-    Count,
     Size,
     Sum,
     Mean,
@@ -486,7 +485,6 @@ pub(crate) enum AggKind {
 impl AggKind {
     fn name(self) -> &'static str {
         match self {
-            AggKind::Count => "count",
             AggKind::Size => "size",
             AggKind::Sum => "sum",
             AggKind::Mean => "mean",
@@ -501,11 +499,12 @@ impl AggKind {
 /// Each constructor matches the [`GroupedDataFrame`] method of the same
 /// name: the column `agg` computes for it is the one that method returns
 /// after the keys, bit for bit, with the same default name (`v_sum`,
-/// `count`, `size`, with `_agg` appended when it equals a key name).
+/// `v_count`, `size`, with `_agg` appended when it equals a key name).
 /// [`AggExpr::alias`] names it instead, like pandas named aggregation.
 ///
-/// It prints as `count()`, `size()`, `sum(v)`, `sum(v, skipna=false)` (options only
-/// when they differ from the default) and `mean(q) AS avg_qty`.
+/// It prints as `size()`, `sum(v)`, `sum(v, skipna=false)` (options only
+/// when they differ from the default), `count(v, mode=null)` and
+/// `mean(q) AS avg_qty`.
 ///
 /// # Examples
 ///
@@ -516,7 +515,6 @@ impl AggKind {
 /// let arrow = AggExpr::sum_with("v", AggOptions::new().skipna(false));
 /// assert_eq!(arrow.to_string(), "sum(v, skipna=false)");
 /// assert_eq!(AggExpr::mean("q").alias("avg_qty").to_string(), "mean(q) AS avg_qty");
-/// assert_eq!(AggExpr::count().to_string(), "count()");
 /// assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
 /// ```
 ///
@@ -527,7 +525,7 @@ impl AggKind {
 /// use rusticframes::AggExpr;
 /// use std::collections::HashSet;
 ///
-/// let aggs = [AggExpr::sum("v"), AggExpr::count(), AggExpr::sum("v")];
+/// let aggs = [AggExpr::sum("v"), AggExpr::size(), AggExpr::sum("v")];
 /// let distinct: HashSet<&AggExpr> = aggs.iter().collect();
 /// assert_eq!(distinct.len(), 2);
 /// assert_ne!(AggExpr::sum("v"), AggExpr::sum("v").alias("total"));
@@ -550,10 +548,18 @@ impl AggExpr {
         }
     }
 
-    /// Rows per group, as [`GroupedDataFrame::count`]: an `Int64` column
-    /// named `count`.
-    pub fn count() -> AggExpr {
-        AggExpr::new(AggKind::Count, None, AggOptions::new())
+    /// The non-missing values of `column` per group, as
+    /// [`GroupedDataFrame::count`]: an `Int64` column named `column_count`.
+    pub fn count(column: &str) -> AggExpr {
+        let _ = column;
+        todo!("M5: count of non-null values")
+    }
+
+    /// The values of `column` per group that `mode` counts, as
+    /// [`GroupedDataFrame::count_with`].
+    pub fn count_with(column: &str, mode: CountMode) -> AggExpr {
+        let _ = (column, mode);
+        todo!("M5: count of non-null values")
     }
 
     /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
@@ -599,7 +605,7 @@ impl AggExpr {
         self
     }
 
-    /// The aggregated column (`None` for `count` and `size`).
+    /// The aggregated column (`None` for `size`).
     pub(crate) fn column(&self) -> Option<&Arc<str>> {
         self.column.as_ref()
     }
@@ -760,10 +766,10 @@ impl GroupedDataFrame {
     ///     .agg(&[
     ///         AggExpr::sum("qty"),
     ///         AggExpr::mean("qty").alias("avg_qty"),
-    ///         AggExpr::count(),
+    ///         AggExpr::size(),
     ///     ])
     ///     .unwrap();
-    /// assert_eq!(out.column_names(), ["cat", "qty_sum", "avg_qty", "count"]);
+    /// assert_eq!(out.column_names(), ["cat", "qty_sum", "avg_qty", "size"]);
     /// assert_eq!(out.row(0).unwrap(), ["a", "4", "2", "2"]);
     /// // The same column as the single method.
     /// assert_eq!(out.column("qty_sum").unwrap(), grouped.sum("qty").unwrap().column("qty_sum").unwrap());
@@ -808,23 +814,38 @@ impl GroupedDataFrame {
         self.agg(&[agg])
     }
 
-    /// Counts rows in each group. Returns a `DataFrame` with the grouping
-    /// key and an `Int64` `count` column.
+    /// Counts the values of `column_name` in each group that are not
+    /// missing (null, or NaN in a float column), like pandas'
+    /// `groupby(...)[column].count()`, Arrow's and SQL's `count(column)`.
+    /// Returns a `DataFrame` with the grouping keys and an `Int64`
+    /// `<column>_count` column. Any dtype can be counted.
+    /// [`GroupedDataFrame::size`] counts the rows instead, and
+    /// [`GroupedDataFrame::count_with`] the missing values or every row.
     ///
-    /// # Examples
+    /// # Errors
     ///
-    /// ```
-    /// use rusticframes::{DataFrame, Series};
+    /// [`RusticFramesError::ColumnNotFound`] when there is no column
+    /// `column_name`.
+    pub fn count(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
+        let _ = column_name;
+        todo!("M5: count of non-null values")
+    }
+
+    /// Like [`GroupedDataFrame::count`], counting what `mode` says: the
+    /// values that are not missing ([`CountMode::Valid`], the default), the
+    /// missing ones ([`CountMode::Null`]: nulls, and NaN in float columns)
+    /// or every row ([`CountMode::All`]).
     ///
-    /// let cat = Series::from("cat", vec!["x", "x", "y"]);
-    /// let val = Series::from("val", vec![1i32, 2, 3]);
-    /// let df = DataFrame::new(vec![cat, val]).unwrap();
-    /// let grouped = df.group_by("cat").unwrap();
-    /// let counts = grouped.count().unwrap();
-    /// assert_eq!(counts.shape(), (2, 2));
-    /// ```
-    pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
-        self.agg_one(AggExpr::count())
+    /// # Errors
+    ///
+    /// As [`GroupedDataFrame::count`].
+    pub fn count_with(
+        &self,
+        column_name: &str,
+        mode: CountMode,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (column_name, mode);
+        todo!("M5: count of non-null values")
     }
 
     /// Counts the rows of each group, nulls and NaN included, like pandas'

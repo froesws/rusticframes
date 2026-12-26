@@ -172,7 +172,7 @@ fn main() {
     // ---- Position Analysis ----
     print_separator("Employee Count by Position");
     let by_position = df.group_by("position").unwrap();
-    let position_counts = by_position.count().unwrap();
+    let position_counts = by_position.size().unwrap();
     println!("{}", position_counts);
     println!(
         "(Showing {} positions with their employee counts)",
