@@ -333,3 +333,62 @@ fn test_parts_fail_as_the_group_by_fails() {
     // No parts at all.
     assert!(merge(&[], &["ks"], options, &[AggExpr::count()]).is_err());
 }
+
+#[test]
+fn test_merge_of_many_large_parts_sums_each_part_then_adds_in_part_order() {
+    // Enough partial rows to run a merge's aggregates on several threads:
+    // the float sums must still be each part's sums, added in part order.
+    let (parts, per_part, groups) = (20usize, 8_000usize, 6_000i64);
+    let key = |i: usize| (i as i64 * 7919) % groups;
+    let value = |i: usize| ((i * 2_654_435_761) % 1_000_003) as f64 / 1_000.0 + 0.1;
+    let n = parts * per_part;
+    let df = DataFrame::new(vec![
+        Series::from("k", (0..n).map(key).collect::<Vec<i64>>()),
+        Series::from("x", (0..n).map(value).collect::<Vec<f64>>()),
+        Series::from("v", (0..n).map(|i| i as i64).collect::<Vec<i64>>()),
+    ])
+    .unwrap();
+    let aggs = [
+        AggExpr::count(),
+        AggExpr::sum("x"),
+        AggExpr::mean("x"),
+        AggExpr::sum("v"),
+        AggExpr::max("x"),
+    ];
+    let cut: Vec<usize> = (1..parts).map(|p| p * per_part).collect();
+    let merged = in_parts(&df, &cut, &["k"], GroupByOptions::new(), &aggs, n).unwrap();
+
+    // The reference: sum each part's rows in order, add the parts in order.
+    let mut sums = vec![0.0f64; groups as usize];
+    let mut seen = vec![false; groups as usize];
+    for p in 0..parts {
+        let mut part = vec![0.0f64; groups as usize];
+        let mut hit = vec![false; groups as usize];
+        for i in p * per_part..(p + 1) * per_part {
+            let g = key(i) as usize;
+            part[g] += value(i);
+            hit[g] = true;
+        }
+        for g in 0..groups as usize {
+            if hit[g] {
+                sums[g] += part[g];
+                seen[g] = true;
+            }
+        }
+    }
+    let expected: Vec<u64> = (0..groups as usize)
+        .filter(|&g| seen[g])
+        .map(|g| sums[g].to_bits())
+        .collect();
+    let got: Vec<u64> = merged
+        .column("x_sum")
+        .unwrap()
+        .primitive::<Float64Type>()
+        .unwrap()
+        .values()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    assert_eq!(got, expected);
+    assert_eq!(merged.shape(), (groups as usize, 6));
+}
