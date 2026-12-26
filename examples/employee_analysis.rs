@@ -166,8 +166,8 @@ fn main() {
         yield_col.max().unwrap().as_f64().unwrap_or(0.0)
     );
 
-    println!("\nTotal rows checked with count(): {}", age.count());
-    println!("Non-null rows: {}", age.count_non_null());
+    println!("\nRows: {}", age.len());
+    println!("Non-missing rows (count()): {}", age.count());
 
     // ---- Position Analysis ----
     print_separator("Employee Count by Position");

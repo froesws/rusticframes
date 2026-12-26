@@ -324,7 +324,6 @@ fn test_series_slice_huge_offset_errors_instead_of_panicking() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_empty_series_operations() {
     let empty: Vec<i32> = vec![];
     let series = Series::from("empty", empty);
@@ -4064,7 +4063,6 @@ fn test_arithmetic_operators_names_and_errors() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_skips_nulls_and_nan_like_pandas() {
     use crate::CountMode;
     // pandas: pd.Series([1.0, nan, None, -0.0]).count() == 2
@@ -4102,7 +4100,6 @@ fn test_count_skips_nulls_and_nan_like_pandas() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_matches_the_group_by_count_of_one_group() {
     use crate::{AggExpr, CountMode, DataFrame};
     let vals: Vec<Option<f64>> = (0..200)
@@ -4122,7 +4119,6 @@ fn test_count_matches_the_group_by_count_of_one_group() {
 }
 
 #[test]
-#[ignore = "M5: count of non-null values not implemented yet"]
 fn test_count_of_encoded_floats_skips_nan() {
     use crate::CountMode;
     use arrow::array::{DictionaryArray, Float64Array, Int32Array, RunArray};

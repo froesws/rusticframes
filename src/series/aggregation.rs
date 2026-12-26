@@ -398,19 +398,53 @@ impl Series {
     /// column, NaN, like pandas' `Series.count()`. [`Series::len`] counts
     /// every element, [`Series::count_with`] the missing ones, and
     /// [`Series::count_non_null`] counts NaN as a value, as Arrow does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::Series;
+    ///
+    /// let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN), Some(3.0)]);
+    /// assert_eq!(s.count(), 2);
+    /// assert_eq!(s.len(), 4);
+    /// ```
     #[must_use]
     pub fn count(&self) -> usize {
-        todo!("M5: count of non-null values")
+        self.count_with(CountMode::Valid)
     }
 
     /// The elements that `mode` counts: those that are not missing
     /// ([`CountMode::Valid`], the default, as [`Series::count`]), the
     /// missing ones ([`CountMode::Null`]: nulls, and NaN in float columns)
     /// or all of them ([`CountMode::All`], as [`Series::len`]).
+    ///
+    /// # Panics
+    ///
+    /// Never for the dtypes a `Series` is built from: only for a dictionary
+    /// or run-end encoded float column that Arrow cannot decode.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{CountMode, Series};
+    ///
+    /// let s = Series::from("x", vec![Some(1.0), None, Some(f64::NAN)]);
+    /// assert_eq!(s.count_with(CountMode::Valid), 1);
+    /// assert_eq!(s.count_with(CountMode::Null), 2);
+    /// assert_eq!(s.count_with(CountMode::All), 3);
+    /// ```
     #[must_use]
     pub fn count_with(&self, mode: CountMode) -> usize {
-        let _ = mode;
-        todo!("M5: count of non-null values")
+        let missing = || {
+            crate::utils::not_missing(self.data.as_ref())
+                .expect("decoding an encoded float column")
+                .map_or(0, |valid| valid.null_count())
+        };
+        match mode {
+            CountMode::Valid => self.len() - missing(),
+            CountMode::Null => missing(),
+            CountMode::All => self.len(),
+        }
     }
 
     /// Count of non-null elements, NaN included: Arrow's count of valid
