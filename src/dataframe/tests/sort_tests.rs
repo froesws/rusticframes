@@ -1153,3 +1153,32 @@ fn test_merged_sorted_runs_fail_as_the_sort_does() {
         assert_eq!(format!("{merged:?}"), format!("{sorted:?}"));
     }
 }
+
+#[test]
+#[ignore = "M4: merge of short runs not implemented yet"]
+fn test_merged_short_runs_are_the_whole_sort() {
+    // Enough rows to be merged in several parts, in runs shorter than the
+    // spacing of the rows sampled to cut the parts.
+    let n = 140_000;
+    let df = DataFrame::new(vec![
+        Series::from(
+            "k",
+            (0..n as i64).map(|i| (i * 7919) % 1000).collect::<Vec<_>>(),
+        ),
+        id_column(n),
+    ])
+    .unwrap();
+    let by: &[(&str, bool)] = &[("k", true)];
+    let options = SortOptions::new();
+    for len in [7_000, 1, 8_191] {
+        let mut lens = vec![len; n / len];
+        lens.push(n - len * lens.len());
+        let (runs, lens) = sorted_runs(&df, &lens, by, options);
+        let merged = runs.merge_sorted_runs(by, options, &lens).unwrap();
+        assert_eq!(
+            merged,
+            df.sort_by_columns_with(by, options).unwrap(),
+            "{len}"
+        );
+    }
+}

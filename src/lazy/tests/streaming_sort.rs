@@ -459,3 +459,30 @@ fn test_default_morsels_stream_large_top_ks() {
         }
     }
 }
+
+#[test]
+#[ignore = "M4: merge of short runs not implemented yet"]
+fn test_sort_of_a_selective_filter_streams_like_eager() {
+    // Each morsel keeps a few thousand rows, fewer than the spacing of the
+    // rows sampled to cut the merge into parts, and all together enough
+    // rows to be merged in several parts.
+    let n = 1_400_000_i64;
+    let df = DataFrame::new(vec![Series::from(
+        "k",
+        (0..n).map(|i| (i * 7919) % 1000).collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let keep = || col("k").lt(lit(100i64));
+    let streamed = df
+        .lazy()
+        .filter(keep())
+        .sort_by("k", true)
+        .collect()
+        .unwrap();
+    let eager = df
+        .filter(keep())
+        .and_then(|f| f.sort_by("k", true))
+        .unwrap();
+    assert_eq!(streamed.shape().0, 140_000);
+    assert_eq!(streamed, eager);
+}
