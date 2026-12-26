@@ -923,6 +923,53 @@ fn test_arrow_counts_stream_like_eager() {
     }
 }
 
+// `v` (1.0, 1.0, NaN, null, null, 2.0, NaN, 1.0) of the groups `k`
+// (a, a, a, b, b, b, a, b), as the runs or the dictionary of a dictionary.
+fn doubly_encoded() -> [DataFrame; 2] {
+    use arrow::array::{ArrayRef, DictionaryArray, Float64Array, Int32Array, RunArray};
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    let inner = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), None, Some(3), Some(1), Some(0)]),
+        Arc::new(Float64Array::from(vec![
+            Some(1.0),
+            Some(f64::NAN),
+            None,
+            Some(2.0),
+        ])),
+    )
+    .unwrap();
+    let ends = Int32Array::from(vec![2, 3, 5, 6, 7, 8]);
+    let runs = RunArray::<Int32Type>::try_new(&ends, &inner).unwrap();
+    let keys = Int32Array::from(vec![0, 0, 1, 2, 2, 3, 4, 5]);
+    let dict = DictionaryArray::<Int32Type>::try_new(keys, Arc::new(inner)).unwrap();
+    [Arc::new(runs) as ArrayRef, Arc::new(dict)].map(|v| {
+        DataFrame::new(vec![
+            Series::from("k", vec!["a", "a", "a", "b", "b", "b", "a", "b"]),
+            Series::new("v", v),
+        ])
+        .unwrap()
+    })
+}
+
+#[test]
+#[ignore = "M5: count of doubly encoded floats not fixed yet"]
+fn test_counts_of_doubly_encoded_floats_stream_like_eager() {
+    let aggs = [
+        AggExpr::count("v"),
+        AggExpr::count_with("v", CountMode::Null).alias("missing"),
+        AggExpr::count_with_options("v", CountMode::Valid, AggOptions::new().skipna(false))
+            .alias("arrow"),
+    ];
+    for df in doubly_encoded() {
+        let eager = df.group_by("k").and_then(|g| g.agg(&aggs));
+        let out = eager.as_ref().unwrap();
+        assert_eq!(out.row(0).unwrap(), ["a", "2", "2", "4"]);
+        assert_eq!(out.row(1).unwrap(), ["b", "2", "2", "2"]);
+        check(&df.lazy().group_by("k").agg(&aggs), eager);
+    }
+}
+
 #[test]
 fn test_default_morsels_stream_large_counts() {
     // 150,000 rows in three morsels: few groups, many, and one per row, so

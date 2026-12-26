@@ -4177,3 +4177,39 @@ fn test_count_with_skipna_false_counts_nan_as_a_value() {
     assert_eq!(dict.count_with_options(CountMode::Valid, arrow), 2);
     assert_eq!(dict.count_with_options(CountMode::Null, arrow), 2);
 }
+
+#[test]
+#[ignore = "M5: count of doubly encoded floats not fixed yet"]
+fn test_count_of_doubly_encoded_floats_skips_nan() {
+    use crate::{AggOptions, CountMode};
+    use arrow::array::{ArrayRef, DictionaryArray, Float64Array, Int32Array, RunArray};
+    use arrow::datatypes::Int32Type;
+    use std::sync::Arc;
+    // Logical values 1.0, NaN, null (in the values), null (in the keys).
+    let inner = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![Some(0), Some(1), Some(2), None]),
+        Arc::new(Float64Array::from(vec![Some(1.0), Some(f64::NAN), None])),
+    )
+    .unwrap();
+    // The same values, each once, through a second encoding.
+    let runs = RunArray::<Int32Type>::try_new(&Int32Array::from(vec![1, 2, 3, 4]), &inner).unwrap();
+    let dict = DictionaryArray::<Int32Type>::try_new(
+        Int32Array::from(vec![0, 1, 2, 3]),
+        Arc::new(inner.clone()),
+    )
+    .unwrap();
+    let arrow = AggOptions::new().skipna(false);
+    for data in [Arc::new(runs) as ArrayRef, Arc::new(dict)] {
+        let dtype = data.data_type().clone();
+        let s = Series::new("v", data.clone());
+        assert_eq!(s.count(), 1, "{dtype}");
+        assert_eq!(s.count_with(CountMode::Null), 3, "{dtype}");
+        assert_eq!(s.count_with(CountMode::All), 4, "{dtype}");
+        assert_eq!(s.count_with_options(CountMode::Valid, arrow), 2, "{dtype}");
+        assert_eq!(s.count_with_options(CountMode::Null, arrow), 2, "{dtype}");
+        // A slice that starts at the NaN.
+        let tail = Series::new("v", data.slice(1, 3));
+        assert_eq!(tail.count(), 0, "{dtype}");
+        assert_eq!(tail.count_with(CountMode::Null), 3, "{dtype}");
+    }
+}
