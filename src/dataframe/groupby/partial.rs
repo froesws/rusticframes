@@ -94,7 +94,7 @@ impl GroupedDataFrame {
                 .column(agg.column.as_deref().unwrap_or_default())
         };
         Ok(match agg.kind {
-            AggKind::Count => {
+            AggKind::Count | AggKind::Size => {
                 let counts: Vec<i64> = self.groups.counts.iter().map(|&c| c as i64).collect();
                 State::Exact(Arc::new(Int64Array::from(counts)))
             }

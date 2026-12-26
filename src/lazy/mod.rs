@@ -1164,7 +1164,7 @@ impl LazyGroupBy {
     /// Rows per group, as
     /// [`GroupedDataFrame::size`](crate::dataframe::groupby::GroupedDataFrame::size).
     pub fn size(&self) -> LazyFrame {
-        todo!("M5: size")
+        self.agg(&[AggExpr::size()])
     }
 
     /// The sum of `column` per group, as

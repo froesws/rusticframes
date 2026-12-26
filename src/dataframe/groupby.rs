@@ -288,8 +288,8 @@ impl GroupByOptions {
 impl DataFrame {
     /// Groups rows by the values in a column.
     ///
-    /// Returns a [`GroupedDataFrame`] that supports `count`, `sum`, `mean`,
-    /// `min`, and `max` aggregation per group. Groups are emitted in
+    /// Returns a [`GroupedDataFrame`] that supports `count`, `size`, `sum`,
+    /// `mean`, `min`, and `max` aggregation per group. Groups are emitted in
     /// deterministic key order, with the group of missing keys (null, and NaN
     /// in float columns) last and keyed by null, like pandas'
     /// `dropna=False`; use [`DataFrame::group_by_with`] to drop them.
@@ -444,7 +444,7 @@ impl DataFrame {
 
 /// A grouped `DataFrame` produced by [`DataFrame::group_by`].
 ///
-/// Supports `count()`, `sum()`, `mean()`, `min()`, and `max()`
+/// Supports `count()`, `size()`, `sum()`, `mean()`, `min()`, and `max()`
 /// aggregation per group, one per call, or several at once with
 /// [`GroupedDataFrame::agg`].
 ///
@@ -476,6 +476,7 @@ pub struct GroupedDataFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AggKind {
     Count,
+    Size,
     Sum,
     Mean,
     Min,
@@ -486,6 +487,7 @@ impl AggKind {
     fn name(self) -> &'static str {
         match self {
             AggKind::Count => "count",
+            AggKind::Size => "size",
             AggKind::Sum => "sum",
             AggKind::Mean => "mean",
             AggKind::Min => "min",
@@ -499,10 +501,10 @@ impl AggKind {
 /// Each constructor matches the [`GroupedDataFrame`] method of the same
 /// name: the column `agg` computes for it is the one that method returns
 /// after the keys, bit for bit, with the same default name (`v_sum`,
-/// `count`, with `_agg` appended when it equals a key name).
+/// `count`, `size`, with `_agg` appended when it equals a key name).
 /// [`AggExpr::alias`] names it instead, like pandas named aggregation.
 ///
-/// It prints as `count()`, `sum(v)`, `sum(v, skipna=false)` (options only
+/// It prints as `count()`, `size()`, `sum(v)`, `sum(v, skipna=false)` (options only
 /// when they differ from the default) and `mean(q) AS avg_qty`.
 ///
 /// # Examples
@@ -515,6 +517,7 @@ impl AggKind {
 /// assert_eq!(arrow.to_string(), "sum(v, skipna=false)");
 /// assert_eq!(AggExpr::mean("q").alias("avg_qty").to_string(), "mean(q) AS avg_qty");
 /// assert_eq!(AggExpr::count().to_string(), "count()");
+/// assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
 /// ```
 ///
 /// It is `Eq` and `Hash`, like the options structs, so aggregates can be
@@ -556,7 +559,7 @@ impl AggExpr {
     /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
     /// named `size`, like pandas' `groupby(...).size()`.
     pub fn size() -> AggExpr {
-        todo!("M5: size")
+        AggExpr::new(AggKind::Size, None, AggOptions::new())
     }
 
     /// The sum of `column` per group, as [`GroupedDataFrame::sum`].
@@ -596,7 +599,7 @@ impl AggExpr {
         self
     }
 
-    /// The aggregated column (`None` for `count`).
+    /// The aggregated column (`None` for `count` and `size`).
     pub(crate) fn column(&self) -> Option<&Arc<str>> {
         self.column.as_ref()
     }
@@ -827,8 +830,22 @@ impl GroupedDataFrame {
     /// Counts the rows of each group, nulls and NaN included, like pandas'
     /// `groupby(...).size()`. Returns a `DataFrame` with the grouping keys
     /// and an `Int64` `size` column (`size_agg` when a key is named `size`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["x", "x", "y"]);
+    /// let val = Series::from("val", vec![Some(1.0), None, Some(f64::NAN)]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let sizes = df.group_by("cat").unwrap().size().unwrap();
+    /// assert_eq!(sizes.column_names(), ["cat", "size"]);
+    /// assert_eq!(sizes.row(0).unwrap(), ["x", "2"]);
+    /// assert_eq!(sizes.row(1).unwrap(), ["y", "1"]);
+    /// ```
     pub fn size(&self) -> Result<DataFrame, RusticFramesError> {
-        todo!("M5: size")
+        self.agg_one(AggExpr::size())
     }
 
     /// Computes the sum of a numeric column for each group.

@@ -212,7 +212,6 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
 }
 
 #[test]
-#[ignore = "M5: size not implemented yet"]
 fn test_size_needs_only_the_keys() {
     let df = df();
     assert_pruned(

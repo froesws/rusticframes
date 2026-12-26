@@ -452,7 +452,6 @@ fn test_explain() {
 }
 
 #[test]
-#[ignore = "M5: size not implemented yet"]
 fn test_size_matches_eager() {
     for keys in KEYS {
         for options in every_group_by_options() {

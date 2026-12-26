@@ -449,7 +449,6 @@ fn with_ones(df: &DataFrame) -> DataFrame {
 }
 
 #[test]
-#[ignore = "M5: size not implemented yet"]
 fn test_size_counts_the_rows_of_each_group() {
     let df = with_ones(&fixture());
     for options in all_group_by_options() {
@@ -472,7 +471,6 @@ fn test_size_counts_the_rows_of_each_group() {
 }
 
 #[test]
-#[ignore = "M5: size not implemented yet"]
 fn test_size_is_named_size() {
     let df = with_ones(&DataFrame::new(vec![Series::from("size", vec![1i32, 1, 2])]).unwrap());
     let g = df.group_by("size").unwrap();

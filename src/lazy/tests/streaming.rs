@@ -849,7 +849,6 @@ fn test_group_bys_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M5: size not implemented yet"]
 fn test_sizes_stream_like_eager() {
     let aggs = [
         AggExpr::size(),
