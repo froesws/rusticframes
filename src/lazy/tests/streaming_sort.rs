@@ -284,7 +284,6 @@ fn check_top_k(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_top_ks_stream_like_eager() {
     // Ties straddle every `k`; some `k` keep fewer rows than a morsel has,
     // others more, or all of them.
@@ -313,7 +312,6 @@ fn test_top_ks_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_top_ks_without_a_filter_stream_like_eager() {
     // A top-k keeps fewer rows than most morsels have: it streams over the
     // source's morsels, which are not copied.
@@ -337,7 +335,6 @@ fn test_top_ks_without_a_filter_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_top_ks_after_chains_and_joins_stream_like_eager() {
     let df = forty_rows();
     let right = fixture().select(right_exprs()).unwrap();
@@ -390,7 +387,6 @@ fn test_streamed_top_k_errors_are_the_eager_ones() {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_top_ks_over_parquet_scans_stream_like_eager() {
     let written = forty_rows();
     let file = parquet_file(&written, 7, true);
@@ -409,7 +405,6 @@ fn test_top_ks_over_parquet_scans_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_default_morsels_stream_large_top_ks() {
     // 240,000 rows in four morsels, with and without a filter; `k` below
     // and above a morsel's rows.

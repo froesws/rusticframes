@@ -1,6 +1,6 @@
 //! The streaming executor: a chain of filters, `select`s, `with_columns`
-//! and joins over one source, and a group-by or a sort after it, run as a
-//! pipeline over morsels.
+//! and joins over one source, and a group-by, a sort or a top-k after it,
+//! run as a pipeline over morsels.
 //!
 //! A pipeline's source is a Parquet scan, decoded a chunk of row groups at
 //! a time, or a frame in memory (a `DataFrame` source or the result of a
@@ -14,15 +14,19 @@
 //! the eager join's order; an outer join's unmatched right rows come
 //! after every morsel's, as in the eager join.
 //!
-//! A pipeline ends in one of three ways ([`End`]). Its morsels' rows are
+//! A pipeline ends in one of four ways ([`End`]). Its morsels' rows are
 //! stacked in morsel order by a [`Collector`]: the result is the eager
 //! chain's bit for bit, whatever the thread count or the order in which
 //! morsels finish. Or, when the chain ends in a sort, each morsel's rows
 //! are sorted on its task by the eager sort, stacked in morsel order, and
 //! merged by their keys, then by position (`merge_sorted_runs`): rows with
 //! equal keys keep their morsel's order, and a morsel's rows come after an
-//! earlier morsel's, so the result is the eager sort's, bit for bit. Or,
-//! when the chain ends in a group-by, each morsel is
+//! earlier morsel's, so the result is the eager sort's, bit for bit. A
+//! top-k keeps only each morsel's first `k` rows by the eager top-k (the
+//! only ones of the morsel that can be in the result), stacked in morsel
+//! order, then takes the eager top-k of those, which breaks ties by
+//! morsel, then by row: the eager top-k's rows. Or, when the chain ends in
+//! a group-by, each morsel is
 //! aggregated on its own task (`groupby::partial`), and the partials are
 //! merged in morsel order (`groupby::merge`): the eager group-by's groups,
 //! keys and exact aggregates, and float sums and means that are rounded
@@ -57,7 +61,8 @@
 //! left input: a plan with a join that fails is run again without
 //! streaming (`execute::collect_in`).
 //!
-//! A chain that ends in a group-by always streams. Other chains, a sort's
+//! A chain that ends in a group-by always streams, and one that ends in a
+//! top-k does when `k` is below a morsel's rows. Other chains, a sort's
 //! included, stream only with a filter or a join: without one every row
 //! goes through, and the eager steps share the columns they do not change
 //! (a `select` of columns, the columns `with_columns` keeps) where
@@ -156,19 +161,30 @@ pub(super) enum End<'a> {
     Aggregate(&'a LogicalPlan),
     /// Those rows sorted by this `Sort` node.
     Sort(&'a LogicalPlan),
+    /// The first rows of their sort by this `TopK` node.
+    TopK(&'a LogicalPlan),
 }
 
 impl End<'_> {
-    // Whether a pipeline of `ops` ending here streams. Without a filter or
-    // a join a chain keeps every row, and collecting its morsels would copy
-    // the columns that the eager steps share (a sort takes its rows from
-    // the collected ones); a group-by never keeps its rows.
-    fn streams(self, ops: &[Op]) -> bool {
+    // Whether a pipeline of `ops` ending here, over morsels of `rows` rows,
+    // streams. Without a filter or a join a chain keeps every row, and
+    // collecting its morsels would copy the columns that the eager steps
+    // share (a sort takes its rows from the collected ones); a group-by
+    // never keeps its rows, and a top-k keeps at most `k` of a morsel's.
+    fn streams(self, ops: &[Op], rows: usize) -> bool {
+        let filters = || {
+            ops.iter()
+                .any(|op| matches!(op, Op::Step(LogicalPlan::Filter { .. }) | Op::Probe { .. }))
+        };
         match self {
-            End::Collect | End::Sort(_) => ops
-                .iter()
-                .any(|op| matches!(op, Op::Step(LogicalPlan::Filter { .. }) | Op::Probe { .. })),
+            End::Collect | End::Sort(_) => filters(),
             End::Aggregate(_) => true,
+            End::TopK(node) => {
+                let LogicalPlan::TopK { k, .. } = node else {
+                    unreachable!("a top-k pipeline ends in a `TopK` node")
+                };
+                *k < rows || filters()
+            }
         }
     }
 }
@@ -322,7 +338,7 @@ fn over_loaded(
 /// `end`: the eager chain's result or error.
 fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outcome {
     let ranges = morsel_ranges(input.shape().0, morsels.rows);
-    if ranges.len() > 1 && end.streams(ops) {
+    if ranges.len() > 1 && end.streams(ops, morsels.rows) {
         let window = (morsels.chunk_rows / morsels.rows).max(1);
         let windows: Vec<&[Range<usize>]> = ranges.chunks(window).collect();
         let load = |w: usize| {
@@ -359,7 +375,7 @@ fn over_scan(
     let projection = projection.as_deref();
     let eager =
         || Outcome::Done(read_scan(path, schema, projection).and_then(|df| eagerly(df, ops, end)));
-    if !end.streams(ops) {
+    if !end.streams(ops, morsels.rows) {
         return eager();
     }
     // The checks `read_scan` makes first (the file opens, its schema has
@@ -646,7 +662,7 @@ fn eagerly(input: DataFrame, ops: &[Op], end: End) -> Result<DataFrame, RusticFr
     })?;
     match end {
         End::Collect => Ok(rows),
-        End::Aggregate(node) | End::Sort(node) => apply(node, vec![rows]),
+        End::Aggregate(node) | End::Sort(node) | End::TopK(node) => apply(node, vec![rows]),
     }
 }
 
@@ -802,6 +818,41 @@ fn drive<'a>(
                     let sorted = sink?.finish()?;
                     let merged = sorted.merge_sorted_runs(&by, *options, &runs).ok()?;
                     return Some(Outcome::Done(Ok(merged)));
+                }
+                held => held,
+            }
+        }
+        End::TopK(node) => {
+            let LogicalPlan::TopK { by, k, options, .. } = node else {
+                unreachable!("a top-k pipeline ends in a `TopK` node")
+            };
+            let (by, k) = (pairs(by), *k);
+            // Each morsel's first `k` rows by the eager top-k, which are
+            // all the rows of the morsel that can be in the result, with
+            // the rows it had.
+            let selected = |df: DataFrame, _| {
+                #[cfg(test)]
+                TOP_K_MORSELS.fetch_add(1, Ordering::Relaxed);
+                let n = df.shape().0;
+                let top = match n > k {
+                    true => df.top_k_with(&by, k, *options).ok()?,
+                    false => df,
+                };
+                Some((top, n))
+            };
+            let mut sink: Option<Collector> = None;
+            let mut seen = 0usize;
+            let pumped = pump(windows, load, ops, selected, |done| {
+                let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
+                seen += counts.iter().sum::<usize>();
+                collect(&mut sink, frames, k.min(rows))
+            })?;
+            match pumped {
+                Pumped::Done => {
+                    // The eager top-k fails on more rows than `u32` indexes.
+                    u32::try_from(seen).ok()?;
+                    let top = sink?.finish()?.top_k_with(&by, k, *options).ok()?;
+                    return Some(Outcome::Done(Ok(top)));
                 }
                 held => held,
             }
@@ -1027,6 +1078,9 @@ pub(super) fn sorted_morsels() -> usize {
 /// Morsels that went through a streamed top-k so far, in the process (see
 /// [`MORSELS_RUN`]).
 #[cfg(test)]
+static TOP_K_MORSELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
 pub(super) fn top_k_morsels() -> usize {
-    todo!("M4: streamed top-k")
+    TOP_K_MORSELS.load(Ordering::Relaxed)
 }

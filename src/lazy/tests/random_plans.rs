@@ -1148,7 +1148,6 @@ fn test_random_plans_stream_their_sorts() {
 }
 
 #[test]
-#[ignore = "M4: streamed top-k not implemented yet"]
 fn test_random_plans_stream_their_top_ks() {
     // The same for top-k, with every rule (a head of a sort is a top-k
     // too): many go through morsels; the others keep more rows than a
