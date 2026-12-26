@@ -439,3 +439,55 @@ fn test_agg_expr_equality() {
     assert_ne!(AggExpr::sum("v"), AggExpr::sum("v").alias("v_sum"));
     assert_ne!(AggExpr::sum("v"), AggExpr::sum_with("v", skipna(false)));
 }
+
+// `df` with a column `one` of non-null ones: its sum per group is the
+// group's row count.
+fn with_ones(df: &DataFrame) -> DataFrame {
+    let mut columns = df.columns().to_vec();
+    columns.push(Series::from("one", vec![1i64; df.shape().0]));
+    DataFrame::new(columns).unwrap()
+}
+
+#[test]
+#[ignore = "M5: size not implemented yet"]
+fn test_size_counts_the_rows_of_each_group() {
+    let df = with_ones(&fixture());
+    for options in all_group_by_options() {
+        for keys in [&["k"][..], &["kf"], &["k", "kf"]] {
+            let g = df.group_by_with(keys, options).unwrap();
+            let rows = g.agg(&[AggExpr::sum("one").alias("size")]).unwrap();
+            let size = g.size().unwrap();
+            assert_bit_identical(&size, &rows);
+            assert_eq!(
+                size.column("size").unwrap().dtype(),
+                &arrow::datatypes::DataType::Int64
+            );
+            assert_bit_identical(&g.agg(&[AggExpr::size()]).unwrap(), &size);
+        }
+    }
+    // Zero rows: no groups.
+    let g = df.head(0).group_by("k").unwrap();
+    assert_eq!(g.size().unwrap().column_names(), ["k", "size"]);
+    assert_eq!(g.size().unwrap().shape(), (0, 2));
+}
+
+#[test]
+#[ignore = "M5: size not implemented yet"]
+fn test_size_is_named_size() {
+    let df = with_ones(&DataFrame::new(vec![Series::from("size", vec![1i32, 1, 2])]).unwrap());
+    let g = df.group_by("size").unwrap();
+    let out = g
+        .agg(&[AggExpr::size(), AggExpr::size().alias("n")])
+        .unwrap();
+    assert_eq!(out.column_names(), ["size", "size_agg", "n"]);
+    assert_eq!(out.row(0).unwrap(), ["1", "2", "2"]);
+    assert_eq!(g.size().unwrap().column_names(), ["size", "size_agg"]);
+    match g.agg(&[AggExpr::size(), AggExpr::size()]) {
+        Err(RusticFramesError::DuplicateColumnName(n)) => assert_eq!(n, "size_agg"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(AggExpr::size().to_string(), "size()");
+    assert_eq!(AggExpr::size().alias("n").to_string(), "size() AS n");
+    assert_eq!(AggExpr::size(), AggExpr::size());
+    assert_ne!(AggExpr::size(), AggExpr::size().alias("n"));
+}

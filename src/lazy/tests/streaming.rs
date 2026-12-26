@@ -849,6 +849,26 @@ fn test_group_bys_stream_like_eager() {
 }
 
 #[test]
+#[ignore = "M5: size not implemented yet"]
+fn test_sizes_stream_like_eager() {
+    let aggs = [
+        AggExpr::size(),
+        AggExpr::sum("f64"),
+        AggExpr::size().alias("n"),
+    ];
+    for (keys, options) in group_bys() {
+        check_inputs(
+            |df| df.lazy().group_by_with(&keys, options).size(),
+            |df| df.group_by_with(&keys, options)?.size(),
+        );
+        check_inputs(
+            |df| df.lazy().group_by_with(&keys, options).agg(&aggs),
+            |df| df.group_by_with(&keys, options)?.agg(&aggs),
+        );
+    }
+}
+
+#[test]
 fn test_group_bys_after_chains_stream_like_eager() {
     // Computed floats that are not sums of powers of two, so their sums
     // round differently in another order.

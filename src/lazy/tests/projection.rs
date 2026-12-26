@@ -212,6 +212,17 @@ fn test_group_by_needs_its_keys_and_aggregated_columns() {
 }
 
 #[test]
+#[ignore = "M5: size not implemented yet"]
+fn test_size_needs_only_the_keys() {
+    let df = df();
+    assert_pruned(
+        &df.lazy().group_by_columns(&["d", "a"]).size(),
+        df.group_by_columns(&["d", "a"]).and_then(|g| g.size()),
+        "AGGREGATE BY [d, a] [size()]\n  DATAFRAME [a, d] (4 rows)\n",
+    );
+}
+
+#[test]
 fn test_joins_prune_both_sides() {
     let (df, right) = (df(), right());
     let lazies = [

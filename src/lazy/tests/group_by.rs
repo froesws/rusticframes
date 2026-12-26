@@ -450,3 +450,42 @@ fn test_explain() {
         format!("AGGREGATE BY [nope] [mean(v)]\n  FILTER j > 1\n  {base}")
     );
 }
+
+#[test]
+#[ignore = "M5: size not implemented yet"]
+fn test_size_matches_eager() {
+    for keys in KEYS {
+        for options in every_group_by_options() {
+            check(
+                |df| df.lazy().group_by_with(keys, options).size(),
+                |df| df.group_by_with(keys, options)?.size(),
+            );
+            let aggs = [
+                AggExpr::size(),
+                AggExpr::sum("i32"),
+                AggExpr::size().alias("n"),
+            ];
+            check(
+                |df| df.lazy().group_by_with(keys, options).agg(&aggs),
+                |df| df.group_by_with(keys, options)?.agg(&aggs),
+            );
+        }
+    }
+    let lf = fixture().lazy().group_by("s").size();
+    assert_eq!(
+        lf.explain(),
+        "AGGREGATE BY [s] [size()]\n  DATAFRAME [i32, i64, u8, f32, f64, s, b, d] (8 rows)\n"
+    );
+    let schema = lf.schema().unwrap();
+    assert_eq!(schema.field(1).name(), "size");
+    assert_eq!(schema.field(1).data_type(), &DataType::Int64);
+    assert_eq!(
+        fixture()
+            .lazy()
+            .group_by("s")
+            .agg(&[AggExpr::size()])
+            .collect()
+            .unwrap(),
+        lf.collect().unwrap()
+    );
+}

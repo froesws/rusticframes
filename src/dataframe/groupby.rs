@@ -553,6 +553,12 @@ impl AggExpr {
         AggExpr::new(AggKind::Count, None, AggOptions::new())
     }
 
+    /// Rows per group, as [`GroupedDataFrame::size`]: an `Int64` column
+    /// named `size`, like pandas' `groupby(...).size()`.
+    pub fn size() -> AggExpr {
+        todo!("M5: size")
+    }
+
     /// The sum of `column` per group, as [`GroupedDataFrame::sum`].
     pub fn sum(column: &str) -> AggExpr {
         AggExpr::sum_with(column, AggOptions::new())
@@ -816,6 +822,13 @@ impl GroupedDataFrame {
     /// ```
     pub fn count(&self) -> Result<DataFrame, RusticFramesError> {
         self.agg_one(AggExpr::count())
+    }
+
+    /// Counts the rows of each group, nulls and NaN included, like pandas'
+    /// `groupby(...).size()`. Returns a `DataFrame` with the grouping keys
+    /// and an `Int64` `size` column (`size_agg` when a key is named `size`).
+    pub fn size(&self) -> Result<DataFrame, RusticFramesError> {
+        todo!("M5: size")
     }
 
     /// Computes the sum of a numeric column for each group.
