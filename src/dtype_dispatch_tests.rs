@@ -1,6 +1,7 @@
-//! Which dtypes each aggregation and key extraction accepts, and what it
-//! returns for each: the result type and value for every supported dtype,
-//! and the exact error for the others.
+//! Which dtypes each aggregation, key extraction, sort, comparison and
+//! arithmetic operation accepts, how each dtype is displayed, and what comes
+//! back: the result type and value for every supported dtype, and the exact
+//! error for the others.
 
 use crate::utils::numeric_keys;
 use crate::{AggOptions, DataFrame, RusticFramesError, ScalarValue, Series};
@@ -55,7 +56,7 @@ fn others() -> Vec<DataType> {
 // `values` as an array of `dtype` (small integers survive every cast).
 fn array(dtype: &DataType, values: &[Option<i64>]) -> ArrayRef {
     let ints: ArrayRef = Arc::new(Int64Array::from(values.to_vec()));
-    let via = if dtype == &DataType::Date32 {
+    let via = if matches!(dtype, DataType::Date32 | DataType::Time32(_)) {
         arrow::compute::cast(&ints, &DataType::Int32).unwrap()
     } else {
         ints
@@ -446,5 +447,152 @@ fn test_comparisons_treat_signed_zero_and_nan_like_pandas_per_float_dtype() {
         let mask = s.not_equal(zero.min().unwrap()).unwrap();
         let shown: Vec<String> = (0..3).map(|i| mask.value_at(i).unwrap()).collect();
         assert_eq!(shown, ["false", "true", "true"], "{dtype:?}");
+    }
+}
+
+// Dtypes that only some operations handle, or none.
+fn uncommon() -> Vec<DataType> {
+    vec![
+        DataType::Float16,
+        DataType::Decimal128(10, 2),
+        DataType::LargeUtf8,
+        DataType::Time32(TimeUnit::Second),
+        DataType::Time64(TimeUnit::Nanosecond),
+        DataType::Duration(TimeUnit::Second),
+    ]
+}
+
+#[test]
+fn test_sort_and_top_k_per_dtype() {
+    let frame = |dtype: &DataType, values: &[Option<i64>]| {
+        let row = Series::from("row", (0..values.len() as i32).collect::<Vec<_>>());
+        DataFrame::new(vec![series(dtype, values), row]).unwrap()
+    };
+    let rows = |df: DataFrame| -> Vec<String> {
+        let row = df.column("row").unwrap();
+        (0..row.len()).map(|i| row.value_at(i).unwrap()).collect()
+    };
+    for dtype in numbers().into_iter().chain(temporal()) {
+        let df = frame(&dtype, &[Some(3), None, Some(1), Some(2), Some(1)]);
+        let asc = [("v", true)];
+        let desc = [("v", false)];
+        let sorted = |by| rows(df.sort_by_columns(by).unwrap());
+        assert_eq!(sorted(&asc), ["2", "4", "3", "0", "1"], "{dtype:?}");
+        assert_eq!(sorted(&desc), ["0", "3", "2", "4", "1"], "{dtype:?}");
+        let top = |by| rows(df.top_k(by, 3).unwrap());
+        assert_eq!(top(&asc), ["2", "4", "3"], "{dtype:?}");
+        assert_eq!(top(&desc), ["0", "3", "2"], "{dtype:?}");
+        // The dtype survives the sort, timezone included.
+        let out = df.sort_by("v", true).unwrap();
+        assert_eq!(out.column("v").unwrap().dtype(), &dtype);
+    }
+    // Strings sort by text and booleans false first.
+    for dtype in others() {
+        let df = frame(&dtype, &[Some(1), None, Some(0)]);
+        assert_eq!(rows(df.sort_by("v", true).unwrap()), ["2", "0", "1"]);
+        assert_eq!(rows(df.top_k(&[("v", false)], 1).unwrap()), ["0"]);
+    }
+    for dtype in uncommon() {
+        let df = frame(&dtype, &[Some(3), None, Some(1)]);
+        let want = format!("OperationNotSupported: Sorting not supported for {dtype:?}");
+        assert_eq!(err_text(df.sort_by("v", true)), want);
+        assert_eq!(
+            err_text(df.sort_by_columns(&[("row", true), ("v", true)])),
+            want
+        );
+        assert_eq!(err_text(df.top_k(&[("v", true)], 1)), want);
+    }
+}
+
+#[test]
+fn test_display_per_dtype() {
+    let shown = |dtype: &DataType, v: i64| {
+        let s = series(dtype, &[Some(v), None]);
+        assert_eq!(s.value_at(1).unwrap(), "null", "{dtype:?}");
+        s.value_at(0).unwrap()
+    };
+    for dtype in numbers() {
+        assert_eq!(shown(&dtype, 3), "3", "{dtype:?}");
+    }
+    assert_eq!(shown(&DataType::Boolean, 1), "true");
+    assert_eq!(shown(&DataType::Utf8, 3), "3");
+    assert_eq!(shown(&DataType::Date32, 3), "1970-01-04");
+    assert_eq!(shown(&DataType::Date64, 86_400_000), "1970-01-02 00:00:00");
+    // One minute and one second in every unit.
+    for (unit, count) in UNITS
+        .into_iter()
+        .zip([61, 61_000, 61_000_000, 61_000_000_000])
+    {
+        for tz in [None, Some(Arc::from("+00:00"))] {
+            let dtype = DataType::Timestamp(unit, tz);
+            assert_eq!(shown(&dtype, count), "1970-01-01 00:01:01", "{dtype:?}");
+        }
+    }
+    for dtype in uncommon() {
+        assert_eq!(shown(&dtype, 3), format!("Unsupported type: {dtype:?}"));
+    }
+}
+
+#[test]
+fn test_comparisons_per_dtype() {
+    for dtype in numbers()
+        .into_iter()
+        .chain(temporal())
+        .chain(uncommon())
+        .chain([DataType::Utf8])
+    {
+        let s = series(&dtype, &[Some(1), None, Some(3)]);
+        let other = series(&dtype, &[Some(2), Some(2), Some(2)]);
+        let mask = s.less_than(other.data()).unwrap();
+        let shown: Vec<String> = (0..3).map(|i| mask.value_at(i).unwrap()).collect();
+        assert_eq!(shown, ["true", "null", "false"], "{dtype:?}");
+    }
+}
+
+#[test]
+fn test_number_literal_arithmetic_per_dtype() {
+    use crate::{col, lit};
+    let supported = [
+        DataType::Int32,
+        DataType::Int64,
+        DataType::Float32,
+        DataType::Float64,
+    ];
+    for dtype in numbers() {
+        let df = DataFrame::new(vec![series(&dtype, &[Some(1), None, Some(2)])]).unwrap();
+        let sum = (col("v") + lit(1)).evaluate(&df);
+        if supported.contains(&dtype) {
+            // The literal is repeated in the column's type.
+            let want = array(&dtype, &[Some(2), None, Some(3)]);
+            assert_eq!(sum.unwrap().data(), &want, "{dtype:?}");
+        } else {
+            let want = format!("TypeMismatch: + not supported between {dtype:?} and {dtype:?}");
+            assert_eq!(err_text(sum), want);
+        }
+    }
+}
+
+#[test]
+fn test_arithmetic_per_dtype() {
+    let ints = [DataType::Int32, DataType::Int64];
+    for dtype in numbers()
+        .into_iter()
+        .chain(temporal())
+        .chain(others())
+        .chain(uncommon())
+    {
+        let (a, b) = (series(&dtype, &[Some(1)]), series(&dtype, &[Some(1)]));
+        let error =
+            |op: &str| format!("TypeMismatch: {op} not supported between {dtype:?} and {dtype:?}");
+        if ints.contains(&dtype) || FLOATS.contains(&dtype) {
+            assert_eq!(a.add(&b).unwrap().data(), &array(&dtype, &[Some(2)]));
+        } else {
+            assert_eq!(err_text(a.add(&b)), error("+"));
+        }
+        if ints.contains(&dtype) {
+            assert_eq!(a.modulo(&b).unwrap().data(), &array(&dtype, &[Some(0)]));
+        } else {
+            assert_eq!(err_text(a.modulo(&b)), error("%"));
+        }
     }
 }
