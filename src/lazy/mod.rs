@@ -230,7 +230,11 @@
 //! dropped most rows of a chunk in long runs (as a filter on the column a
 //! file is sorted by does), the next chunks decode the filter's columns
 //! first and the others only for the rows it keeps, skipping the pages
-//! that hold none; the slices, and so the results, are the same. The steps
+//! that hold none; the slices, and so the results, are the same. A string
+//! column that the file stores with a small dictionary (at most 16 KiB in
+//! every row group) stays one inside the chain: a filter on it runs once
+//! per distinct value and a group-by of it numbers integers; results have
+//! plain strings all the same. The steps
 //! of a chain are never materialized over the whole input, and a filtered
 //! scan never holds the rows it drops. The slices are then stacked in
 //! order or, when the chain ends in a group-by, aggregated each on its
