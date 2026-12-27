@@ -657,44 +657,13 @@ impl Series {
     // per-dtype logic behind `format_values` and `value_to_string`.
     fn format_each(&self, indices: &[usize], sink: &mut impl FnMut(String)) {
         use arrow::array::{
-            BooleanArray, Date32Array, Date64Array, Float32Array, Float64Array, Int8Array,
-            Int16Array, Int32Array, Int64Array, StringArray, TimestampMicrosecondArray,
-            TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt8Array,
-            UInt16Array, UInt32Array, UInt64Array,
+            BooleanArray, Date32Array, Date64Array, PrimitiveArray, StringArray,
+            TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+            TimestampSecondArray,
         };
         use arrow::datatypes::TimeUnit;
         let fmt = self.date_format.as_deref();
         match self.dtype() {
-            DataType::Int8 => {
-                push_each(self.typed::<Int8Array>(), indices, sink, |v| v.to_string())
-            }
-            DataType::Int16 => {
-                push_each(self.typed::<Int16Array>(), indices, sink, |v| v.to_string())
-            }
-            DataType::Int32 => {
-                push_each(self.typed::<Int32Array>(), indices, sink, |v| v.to_string())
-            }
-            DataType::Int64 => {
-                push_each(self.typed::<Int64Array>(), indices, sink, |v| v.to_string())
-            }
-            DataType::UInt8 => {
-                push_each(self.typed::<UInt8Array>(), indices, sink, |v| v.to_string())
-            }
-            DataType::UInt16 => push_each(self.typed::<UInt16Array>(), indices, sink, |v| {
-                v.to_string()
-            }),
-            DataType::UInt32 => push_each(self.typed::<UInt32Array>(), indices, sink, |v| {
-                v.to_string()
-            }),
-            DataType::UInt64 => push_each(self.typed::<UInt64Array>(), indices, sink, |v| {
-                v.to_string()
-            }),
-            DataType::Float32 => push_each(self.typed::<Float32Array>(), indices, sink, |v| {
-                v.to_string()
-            }),
-            DataType::Float64 => push_each(self.typed::<Float64Array>(), indices, sink, |v| {
-                v.to_string()
-            }),
             DataType::Boolean => push_each(self.typed::<BooleanArray>(), indices, sink, |v| {
                 v.to_string()
             }),
@@ -734,15 +703,21 @@ impl Series {
                 sink,
                 |v| format_ms(v.div_euclid(1_000_000), fmt),
             ),
-            other => {
+            dtype => crate::dtype::with_primitive_type!(
+                dtype,
+                number,
+                |T| {
+                    let arr = self.typed::<PrimitiveArray<T>>();
+                    push_each(arr, indices, sink, |v| v.to_string())
+                },
                 for &i in indices {
                     sink(if self.data.is_null(i) {
                         "null".to_string()
                     } else {
-                        format!("Unsupported type: {:?}", other)
+                        format!("Unsupported type: {:?}", dtype)
                     });
                 }
-            }
+            ),
         }
     }
 }
