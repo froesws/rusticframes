@@ -514,3 +514,33 @@ fn test_default_morsels_stream_large_string_columns() {
         );
     }
 }
+
+#[test]
+fn test_filters_on_runs_of_strings_stream_like_eager() {
+    // Rows in the order of `run`, so that a filter on it drops long runs
+    // and the later chunks are read filter first: `run` as a dictionary,
+    // the other columns only for the rows kept.
+    let n = 40 * GROUP;
+    let mut columns = strings(n, n).columns().to_vec();
+    let run = |i: usize| format!("r{}", i / (8 * GROUP));
+    columns.push(Series::from("run", (0..n).map(run).collect::<Vec<_>>()));
+    let file = file(&DataFrame::new(columns).unwrap());
+    let path = file.path.to_str().unwrap();
+    let eager = read_parquet(path).unwrap();
+    let scan = || scan_parquet(path).unwrap();
+    for keep in [
+        col("run").eq(lit("r3")),
+        col("run").is_in(["r2", "r4"]) & col("flag").neq(lit("A")),
+        col("run").eq(lit("nowhere")),
+    ] {
+        check(&scan().filter(keep.clone()), eager.filter(keep.clone()));
+        check(
+            &(scan().filter(keep.clone()))
+                .group_by_columns(&["run", "mode"])
+                .sum("k"),
+            eager
+                .filter(keep)
+                .and_then(|f| f.group_by_columns(&["run", "mode"])?.sum("k")),
+        );
+    }
+}

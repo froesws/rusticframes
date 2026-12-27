@@ -963,3 +963,64 @@ fn parquet_whole_reads_fail_with_the_first_corrupt_column_in_file_order() {
         fails(read_parquet_columns(path, &["c4", "c3"]), CHECKSUM);
     }
 }
+
+#[test]
+fn parquet_scan_chunks_encode_strings_with_small_dictionaries() {
+    // Row groups of 700 rows, each with other values of `few`; the
+    // dictionary of `many` is too large in the first group only.
+    let n = 3_000;
+    let few = |i: usize| (i % 7 != 3).then(|| format!("v{}", i % 3 + i / 700));
+    let many = |i: usize| format!("{:040}", if i < 700 { i * 7_919 } else { 0 });
+    let df = DataFrame::new(vec![
+        Series::from("n", (0..n as i64).collect::<Vec<_>>()),
+        Series::new("few", Arc::new(StringArray::from_iter((0..n).map(few)))),
+        Series::from("many", (0..n).map(many).collect::<Vec<_>>()),
+    ])
+    .unwrap();
+    let file = TempFile::new("encoded", "parquet");
+    let batch = df_to_record_batch(&df).unwrap();
+    let props = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(700))
+        .build();
+    let out = File::create(&file.path).unwrap();
+    let mut writer =
+        parquet::arrow::ArrowWriter::try_new(out, batch.schema(), Some(props)).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let path = file.path.to_str().unwrap();
+    let schema = parquet_schema(path).unwrap();
+    let dtype = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    for min_rows in [1, 1_000, n] {
+        let plain = scan_chunks(path, &schema, None, min_rows).unwrap();
+        assert!(!plain.encodes_strings());
+        let encoded = scan_chunks(path, &schema, None, min_rows).unwrap();
+        let encoded = encoded.encode_strings(&dtype);
+        assert!(encoded.encodes_strings());
+        assert_eq!(encoded.schema(), plain.schema());
+        // Batches inside a row group, on its end and over several.
+        for batch_rows in [64, 350, 700, 1_500, n] {
+            for i in 0..plain.len() {
+                let want = plain.read(i, batch_rows).unwrap();
+                let got = encoded.read(i, batch_rows).unwrap();
+                assert_eq!(got.len(), want.len());
+                for (got, want) in got.iter().zip(&want) {
+                    let dtypes: Vec<_> = got.columns().iter().map(Series::dtype).collect();
+                    assert_eq!(dtypes, [&DataType::Int64, &dtype, &DataType::Utf8]);
+                    let text = |s: &Series| {
+                        s.with_data(arrow::compute::cast(s.data(), &DataType::Utf8).unwrap())
+                    };
+                    let [n, few, many] = got.columns() else {
+                        unreachable!()
+                    };
+                    let got = DataFrame::new(vec![n.clone(), text(few), many.clone()]).unwrap();
+                    assert_bit_identical(&got, want);
+                }
+            }
+        }
+    }
+    // Nothing to encode among the columns read.
+    let names = [Arc::from("n"), Arc::from("many")];
+    let chunks = scan_chunks(path, &schema, Some(&names), 1).unwrap();
+    assert!(!chunks.encode_strings(&dtype).encodes_strings());
+}

@@ -362,3 +362,6 @@ fn ranked(
     let nulls = rows.keys().nulls().cloned();
     Ok(Some((UInt32Array::new(ranks.into(), nulls), sorted)))
 }
+
+#[cfg(test)]
+mod tests;
