@@ -7,7 +7,7 @@
 //! with NaN is `false` except `!=`, which is `true` (so `NaN == NaN` is `false`).
 //! Nulls stay null.
 
-use crate::dtype::is_float;
+use crate::dtype::{is_float, with_primitive_type};
 use crate::error::RusticFramesError;
 use crate::kernels::cmp::{CmpElem, CmpOp};
 use crate::kernels::{self, SimdLevel, simd_level};
@@ -92,23 +92,16 @@ fn kernel_compare(
     let run: Run = match left.data_type() {
         DataType::Int32 => run::<Int32Type>,
         DataType::Int64 => run::<Int64Type>,
-        DataType::Float32 => run::<Float32Type>,
-        DataType::Float64 => run::<Float64Type>,
-        DataType::Date32 => run::<Date32Type>,
-        DataType::Date64 => run::<Date64Type>,
         DataType::Time32(TimeUnit::Second) => run::<Time32SecondType>,
         DataType::Time32(TimeUnit::Millisecond) => run::<Time32MillisecondType>,
         DataType::Time64(TimeUnit::Microsecond) => run::<Time64MicrosecondType>,
         DataType::Time64(TimeUnit::Nanosecond) => run::<Time64NanosecondType>,
-        DataType::Timestamp(TimeUnit::Second, _) => run::<TimestampSecondType>,
-        DataType::Timestamp(TimeUnit::Millisecond, _) => run::<TimestampMillisecondType>,
-        DataType::Timestamp(TimeUnit::Microsecond, _) => run::<TimestampMicrosecondType>,
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => run::<TimestampNanosecondType>,
         DataType::Duration(TimeUnit::Second) => run::<DurationSecondType>,
         DataType::Duration(TimeUnit::Millisecond) => run::<DurationMillisecondType>,
         DataType::Duration(TimeUnit::Microsecond) => run::<DurationMicrosecondType>,
         DataType::Duration(TimeUnit::Nanosecond) => run::<DurationNanosecondType>,
-        _ => return None,
+        // The kernels have no variant for the narrower or unsigned integers.
+        dtype => with_primitive_type!(dtype, float | temporal, |T| run::<T>, return None),
     };
     Some(run(level, op, left, right, is_scalar))
 }
