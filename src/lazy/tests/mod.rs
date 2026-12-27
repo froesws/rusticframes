@@ -26,6 +26,7 @@ mod streaming;
 mod streaming_head;
 mod streaming_join;
 mod streaming_sort;
+mod streaming_strings;
 mod top_k;
 mod top_k_rewrite;
 
