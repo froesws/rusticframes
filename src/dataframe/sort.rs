@@ -11,9 +11,10 @@
 //! sort NaN as a number above `+inf` instead.
 
 use crate::Series;
+use crate::dtype::with_primitive_type;
 use crate::{DataFrame, RusticFramesError};
-use arrow::array::ArrayAccessor;
-use arrow::datatypes::{DataType, TimeUnit};
+use arrow::array::{ArrayAccessor, BooleanArray, StringArray};
+use arrow::datatypes::DataType;
 use std::cmp::Ordering;
 
 // A value that can be a sort key. `sort_key` turns it into a key compared
@@ -136,33 +137,17 @@ fn with_sort_keys<'a, V: SortKeyVisitor<'a>>(
     col: &'a Series,
     visitor: V,
 ) -> Result<V::Output, RusticFramesError> {
-    use arrow::array::*;
     Ok(match col.dtype() {
-        DataType::Int8 => visitor.visit(col.downcast::<Int8Array>()?),
-        DataType::Int16 => visitor.visit(col.downcast::<Int16Array>()?),
-        DataType::Int32 => visitor.visit(col.downcast::<Int32Array>()?),
-        DataType::Int64 => visitor.visit(col.downcast::<Int64Array>()?),
-        DataType::UInt8 => visitor.visit(col.downcast::<UInt8Array>()?),
-        DataType::UInt16 => visitor.visit(col.downcast::<UInt16Array>()?),
-        DataType::UInt32 => visitor.visit(col.downcast::<UInt32Array>()?),
-        DataType::UInt64 => visitor.visit(col.downcast::<UInt64Array>()?),
-        DataType::Float32 => visitor.visit(col.downcast::<Float32Array>()?),
-        DataType::Float64 => visitor.visit(col.downcast::<Float64Array>()?),
         DataType::Utf8 => visitor.visit(col.downcast::<StringArray>()?),
-        DataType::Date32 => visitor.visit(col.downcast::<Date32Array>()?),
-        DataType::Date64 => visitor.visit(col.downcast::<Date64Array>()?),
-        DataType::Timestamp(unit, _) => match unit {
-            TimeUnit::Second => visitor.visit(col.downcast::<TimestampSecondArray>()?),
-            TimeUnit::Millisecond => visitor.visit(col.downcast::<TimestampMillisecondArray>()?),
-            TimeUnit::Microsecond => visitor.visit(col.downcast::<TimestampMicrosecondArray>()?),
-            TimeUnit::Nanosecond => visitor.visit(col.downcast::<TimestampNanosecondArray>()?),
-        },
         DataType::Boolean => visitor.visit(col.downcast::<BooleanArray>()?),
-        other => {
+        dtype => with_primitive_type!(
+            dtype,
+            number | temporal,
+            |T| visitor.visit(col.primitive::<T>()?),
             return Err(RusticFramesError::OperationNotSupported(format!(
-                "Sorting not supported for {other:?}"
-            )));
-        }
+                "Sorting not supported for {dtype:?}"
+            )))
+        ),
     })
 }
 
