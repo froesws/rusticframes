@@ -47,7 +47,7 @@ use crate::kernels::agg::Elem;
 use crate::{AggOptions, CountMode, DataFrame, RusticFramesError, Series};
 use arrow::array::{ArrayRef, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type};
-pub(crate) use partial::{merge, partial};
+pub(crate) use partial::{Partial, merge, partial};
 use std::fmt;
 use std::sync::Arc;
 

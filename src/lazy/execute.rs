@@ -17,6 +17,7 @@
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
 use super::stream::{self, End, Morsels, Source, join};
+use super::strings;
 use crate::dataframe::join::JoinType;
 use crate::io::batch_to_dataframe;
 use crate::io::parquet::{read_scan, scan_schema};
@@ -31,8 +32,9 @@ enum Mode {
     // The data itself, every node over its inputs' whole results.
     Data,
     // The data, with chains of pipeline steps over a source streamed in
-    // morsels cut as `Morsels` says.
-    Stream(Morsels),
+    // morsels cut as `Morsels` says, their scans' strings encoded or not
+    // (see `strings`).
+    Stream(Morsels, bool),
     // A zero-row frame with the leaf's schema.
     Schema,
 }
@@ -61,7 +63,8 @@ pub(super) fn collect_in(
     if !options.streaming {
         return run(&plan, Mode::Data);
     }
-    match run(&plan, Mode::Stream(morsels)) {
+    let encode = strings::can_encode(&plan);
+    match run(&plan, Mode::Stream(morsels, encode)) {
         // A streamed join runs its right input before the steps under it on
         // the left, so an error may not be the one the eager chain meets
         // first: run the plan again without streaming for that one.
@@ -130,7 +133,7 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
     while let Some(step) = todo.pop() {
         match step {
             Step::Visit(node) if node.inputs().is_empty() => results.push(leaf(node, mode)?),
-            Step::Visit(node) if matches!(mode, Mode::Stream(_)) && ends_pipeline(node) => {
+            Step::Visit(node) if matches!(mode, Mode::Stream(..)) && ends_pipeline(node) => {
                 let (end, top) = match node {
                     LogicalPlan::Aggregate { input, .. } => (End::Aggregate(node), &**input),
                     LogicalPlan::Sort { input, .. } => (End::Sort(node), &**input),
@@ -150,12 +153,21 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
                 if !rights.is_empty() && nested < MAX_NESTED {
                     let inner = |plan: &LogicalPlan| walk(plan, mode, nested + 1);
                     let run_rights = || each(&rights, inner);
-                    let morsels = morsels(mode);
+                    let (morsels, encode) = morsels(mode);
                     results.push(match scan {
-                        Some(scan) => stream::over_scan_after(scan, &ops, run_rights, end, morsels),
+                        Some(scan) => {
+                            stream::over_scan_after(scan, &ops, run_rights, end, morsels, encode)
+                        }
                         None => {
                             let (source, rights) = join(|| inner(source), run_rights);
-                            stream::over(Source::Frame(source?), &ops, rights?, end, morsels)
+                            stream::over(
+                                Source::Frame(source?),
+                                &ops,
+                                rights?,
+                                end,
+                                morsels,
+                                encode,
+                            )
                         }
                     }?);
                     continue;
@@ -186,7 +198,8 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
                     Some(scan) => Source::Scan(scan),
                     None => Source::Frame(results.pop().expect("the pipeline's source ran")),
                 };
-                results.push(stream::over(source, &ops, rights, end, morsels(mode))?);
+                let (morsels, encode) = morsels(mode);
+                results.push(stream::over(source, &ops, rights, end, morsels, encode)?);
             }
         }
     }
@@ -244,10 +257,10 @@ fn pipeline(top: &LogicalPlan) -> (Vec<&LogicalPlan>, &LogicalPlan) {
     (ops, node)
 }
 
-// The morsels of a streaming walk.
-fn morsels(mode: Mode) -> Morsels {
+// The morsels of a streaming walk, and whether its scans encode strings.
+fn morsels(mode: Mode) -> (Morsels, bool) {
     match mode {
-        Mode::Stream(morsels) => morsels,
+        Mode::Stream(morsels, encode) => (morsels, encode),
         Mode::Data | Mode::Schema => unreachable!("only a streaming walk has pipelines"),
     }
 }
@@ -256,7 +269,7 @@ fn morsels(mode: Mode) -> Morsels {
 fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> {
     match node {
         LogicalPlan::DataFrameScan { df } => Ok(match mode {
-            Mode::Data | Mode::Stream(_) => df.clone(),
+            Mode::Data | Mode::Stream(..) => df.clone(),
             Mode::Schema => df.head(0),
         }),
         LogicalPlan::ParquetScan {
@@ -267,7 +280,7 @@ fn leaf(node: &LogicalPlan, mode: Mode) -> Result<DataFrame, RusticFramesError> 
             // The file must still have the schema the plan was checked
             // against, or the result could break the plan's promises
             // (`schema()`, and the validation `collect` did).
-            Mode::Data | Mode::Stream(_) => read_scan(path, schema, projection.as_deref()),
+            Mode::Data | Mode::Stream(..) => read_scan(path, schema, projection.as_deref()),
             Mode::Schema => {
                 let schema = scan_schema(schema, projection.as_deref())?;
                 batch_to_dataframe(&schema, RecordBatch::new_empty(Arc::clone(&schema)))

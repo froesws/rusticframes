@@ -55,6 +55,11 @@
 //! (never the first two chunks), for a page of a column the filter does
 //! not read, and when the page header is intact.
 //!
+//! A scan gives string columns with few distinct values as dictionaries,
+//! which filters answer once per value; they are decoded before they leave
+//! the pipeline or reach a step that needs the text (see
+//! [`strings`]).
+//!
 //! Errors are not reported from the morsels: an eager error message can
 //! name a row by its index in the whole input, and which error the eager
 //! chain reports depends on the order of its steps over all rows (a
@@ -86,18 +91,18 @@ use super::execute::{apply, pairs, strs, zero_rows};
 use super::optimize::analysis::{column_refs, node_may_fail};
 use super::plan::LogicalPlan;
 use super::sink::Collector;
-use crate::dataframe::groupby::{merge, partial};
+use super::strings::{self, Strings};
+use crate::dataframe::groupby::merge;
 use crate::dataframe::join::build::JoinBuild;
 use crate::dataframe::join::{JoinType, SWAP_RATIO};
 use crate::io::parquet::{ScanChunks, read_scan, scan_chunks};
 use crate::{DataFrame, Expr, RusticFramesError, Series};
 use arrow::array::{Array, AsArray, BooleanArray};
 use arrow::compute::{SlicesIterator, prep_null_mask_filter};
-use arrow::datatypes::DataType;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Rows per morsel (measured on TPC-H q1 and q6 at SF1: faster than
 /// 262,144 rows or whole row groups of 1,048,576).
@@ -281,7 +286,8 @@ enum Outcome {
 /// `ops` (filters, `select`s, `with_columns` and joins, in the order they
 /// apply; `rights` holds the results of the joins' right inputs, in the
 /// same order) over `source`, then `end`: the eager chain's result or
-/// error.
+/// error. With `encode`, a scan may give strings as dictionaries, which stay
+/// inside the pipeline (see [`strings`]).
 ///
 /// A join streams once it is known to build on its right side, as the
 /// eager join does unless its right side has more than [`SWAP_RATIO`]
@@ -296,8 +302,9 @@ pub(super) fn over(
     rights: Vec<DataFrame>,
     end: End,
     morsels: Morsels,
+    encode: bool,
 ) -> Result<DataFrame, RusticFramesError> {
-    over_loaded(source, None, ops, rights, end, morsels)
+    over_loaded(source, None, ops, rights, end, morsels, encode)
 }
 
 /// How many windows of a Parquet scan [`over_scan_after`] reads ahead
@@ -314,6 +321,7 @@ pub(super) fn over_scan_after(
     rights: impl FnOnce() -> Result<Vec<DataFrame>, RusticFramesError> + Send,
     end: End,
     morsels: Morsels,
+    encode: bool,
 ) -> Result<DataFrame, RusticFramesError> {
     let LogicalPlan::ParquetScan {
         path,
@@ -325,9 +333,9 @@ pub(super) fn over_scan_after(
     };
     let chunks = match scan_chunks(path, schema, projection.as_deref(), morsels.chunk_rows) {
         Ok(chunks) if chunks.rows() > morsels.rows && !chunks.schema().fields().is_empty() => {
-            chunks
+            encoded(chunks, encode)
         }
-        _ => return over(Source::Scan(scan), ops, rights()?, end, morsels),
+        _ => return over(Source::Scan(scan), ops, rights()?, end, morsels, encode),
     };
     let stop = AtomicBool::new(false);
     let read = || {
@@ -349,7 +357,23 @@ pub(super) fn over_scan_after(
         read,
     );
     let ahead = Ahead { chunks, read };
-    over_loaded(Source::Scan(scan), Some(ahead), ops, rights?, end, morsels)
+    over_loaded(
+        Source::Scan(scan),
+        Some(ahead),
+        ops,
+        rights?,
+        end,
+        morsels,
+        encode,
+    )
+}
+
+// `chunks`, read with their strings encoded if `encode`.
+fn encoded(chunks: ScanChunks, encode: bool) -> ScanChunks {
+    match encode {
+        true => chunks.encode_strings(&strings::encoded_type()),
+        false => chunks,
+    }
 }
 
 /// A Parquet scan's chunks, and the morsels of its first windows, read.
@@ -366,6 +390,7 @@ fn over_loaded(
     rights: Vec<DataFrame>,
     end: End,
     morsels: Morsels,
+    encode: bool,
 ) -> Result<DataFrame, RusticFramesError> {
     let mut ahead = ahead;
     let mut rights = rights.into_iter();
@@ -392,7 +417,7 @@ fn over_loaded(
             .collect();
         let held = match source {
             Source::Frame(df) => over_frame(df, &steps, end, morsels),
-            Source::Scan(scan) => over_scan(scan, ahead.take(), &steps, end, morsels),
+            Source::Scan(scan) => over_scan(scan, ahead.take(), &steps, end, morsels, encode),
         };
         match held {
             Outcome::Done(result) => return result,
@@ -421,7 +446,14 @@ fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outco
                 ranges.iter().map(|r| slice(&input, r.clone())).collect(),
             ))
         };
-        if let Some(outcome) = drive(windows.len(), load, input.shape().0, ops, end) {
+        if let Some(outcome) = drive(
+            windows.len(),
+            load,
+            input.shape().0,
+            ops,
+            end,
+            Strings::PLAIN,
+        ) {
             return outcome;
         }
     }
@@ -437,6 +469,7 @@ fn over_scan(
     ops: &[Op],
     end: End,
     morsels: Morsels,
+    encode: bool,
 ) -> Outcome {
     let LogicalPlan::ParquetScan {
         path,
@@ -458,7 +491,7 @@ fn over_scan(
     let (chunks, read) = match ahead {
         Some(Ahead { chunks, read }) => (chunks, read),
         None => match scan_chunks(path, schema, projection, morsels.chunk_rows) {
-            Ok(chunks) => (chunks, Vec::new()),
+            Ok(chunks) => (encoded(chunks, encode), Vec::new()),
             Err(e) => return Outcome::Done(Err(e)),
         },
     };
@@ -466,7 +499,8 @@ fn over_scan(
         return eager();
     }
     let end = end.sized(ops, chunks.rows());
-    let filtered = ReadFilter::new(&chunks, ops, morsels.rows);
+    let strings = Strings::new(chunks.encodes_strings());
+    let filtered = ReadFilter::new(&chunks, ops, morsels.rows, strings);
     let read: Vec<Mutex<Option<Vec<DataFrame>>>> =
         read.into_iter().map(|w| Mutex::new(Some(w))).collect();
     let load = |i: usize| {
@@ -478,7 +512,7 @@ fn over_scan(
             (None, None) => Some(Window::new(chunks.read(i, morsels.rows)?)),
         }
     };
-    drive(chunks.len(), load, chunks.rows(), ops, end).unwrap_or_else(eager)
+    drive(chunks.len(), load, chunks.rows(), ops, end, strings).unwrap_or_else(eager)
 }
 
 /// The morsels of a window of a pipeline's source, the pipeline's first
@@ -542,6 +576,8 @@ struct ReadFilter<'a> {
     runs: Vec<Mutex<Vec<(usize, Runs)>>>,
     // Rows of a morsel: dropped runs at least this long count as long.
     gap: usize,
+    // Whether the chunks have encoded strings.
+    strings: Strings,
 }
 
 impl<'a> ReadFilter<'a> {
@@ -549,7 +585,12 @@ impl<'a> ReadFilter<'a> {
     // apply: their first step, a filter of some of the scan's columns, not
     // of all of them, whose other columns take at least as many bytes in
     // the file.
-    fn new(chunks: &ScanChunks, ops: &[Op<'a>], gap: usize) -> Option<ReadFilter<'a>> {
+    fn new(
+        chunks: &ScanChunks,
+        ops: &[Op<'a>],
+        gap: usize,
+        strings: Strings,
+    ) -> Option<ReadFilter<'a>> {
         let Op::Step(LogicalPlan::Filter { predicate, .. }) = ops.first()? else {
             return None;
         };
@@ -574,18 +615,16 @@ impl<'a> ReadFilter<'a> {
             sparse: (0..chunks.len()).map(|_| OnceLock::new()).collect(),
             runs: (0..chunks.len()).map(|_| Mutex::default()).collect(),
             gap,
+            strings,
         })
     }
 
     // `df` (a morsel of chunk `i`, `m`-th in it, with at least the columns
     // the predicate reads) filtered as the filter step filters it, and its
-    // mask, whose runs are noted. `None` if the predicate fails.
+    // mask, whose runs are noted. `None` if the predicate fails or is not
+    // boolean.
     fn filter(&self, i: usize, m: usize, df: &DataFrame) -> Option<(DataFrame, Series)> {
-        let mask = self.predicate.evaluate(df).ok()?;
-        if mask.dtype() != &DataType::Boolean {
-            return None;
-        }
-        let kept = df.filter_by_mask(&mask).ok()?;
+        let (kept, mask) = self.strings.filter(self.predicate, df).ok()?;
         let runs = Runs::of(&mask, self.gap);
         self.runs[i].lock().ok()?.push((m, runs));
         Some((kept, mask))
@@ -746,14 +785,22 @@ fn eagerly(input: DataFrame, ops: &[Op], end: End) -> Result<DataFrame, RusticFr
 
 // Each of `ops` over the result of the one before, a morsel at a time (a
 // join must be built).
-fn steps(input: DataFrame, ops: &[Op]) -> Result<DataFrame, RusticFramesError> {
+fn steps(input: DataFrame, ops: &[Op], strings: Strings) -> Result<DataFrame, RusticFramesError> {
     ops.iter().try_fold(input, |df, op| match op {
-        Op::Step(node) => apply(node, vec![df]),
-        Op::Probe { build, .. } => match build.get() {
-            Some(Some(build)) => build.probe(&df),
+        Op::Step(node) => strings.step(node, df),
+        Op::Probe { node, build, .. } => match build.get() {
+            Some(Some(build)) => strings.probe(build, left_keys(node), df),
             _ => unreachable!("a morsel reaches a join once it is built"),
         },
     })
+}
+
+// The left key columns of the join `node`.
+fn left_keys(node: &LogicalPlan) -> &[Arc<str>] {
+    let LogicalPlan::Join { left_on, .. } = node else {
+        unreachable!("a probe is a join")
+    };
+    left_on
 }
 
 // The first join of `ops` from op `from` on that is not built, building
@@ -796,7 +843,7 @@ fn builds(ops: &[Op], at: usize, rows: usize) -> bool {
 // `upto`, with their number, in the joins' order (as the eager chain puts
 // them after the joined rows). `None` if an op fails, or if the eager
 // chain would fail on the number of rows a join was given.
-fn tails(ops: &[Op], upto: usize) -> Option<Vec<(DataFrame, usize)>> {
+fn tails(ops: &[Op], upto: usize, strings: Strings) -> Option<Vec<(DataFrame, usize)>> {
     let mut parts = Vec::new();
     for (i, op) in ops[..upto].iter().enumerate() {
         let Op::Probe { build, .. } = op else {
@@ -808,7 +855,7 @@ fn tails(ops: &[Op], upto: usize) -> Option<Vec<(DataFrame, usize)>> {
         };
         let n = rows.shape().0;
         if n > 0 {
-            parts.push((steps(rows, &ops[i + 1..upto]).ok()?, n));
+            parts.push((steps(rows, &ops[i + 1..upto], strings).ok()?, n));
         }
     }
     let fit = ops[..upto].iter().all(|op| match op {
@@ -830,6 +877,7 @@ fn drive<'a>(
     rows: usize,
     ops: &[Op],
     end: End,
+    strings: Strings,
 ) -> Option<Outcome> {
     let pumped = match end {
         End::Collect => {
@@ -838,7 +886,8 @@ fn drive<'a>(
                 windows,
                 load,
                 ops,
-                |df, _| Some(df),
+                strings,
+                |df, _| strings.decode(df).ok(),
                 |frames| collect(&mut sink, frames, rows),
                 |_| false,
             )?;
@@ -859,13 +908,16 @@ fn drive<'a>(
             };
             let keys = strs(keys);
             let partial = |df: DataFrame, rows: usize| {
-                partial(&df, &keys, *options, aggs, TABLE_ROOM * rows).ok()
+                strings
+                    .partial(df, &keys, *options, aggs, TABLE_ROOM * rows)
+                    .ok()
             };
             let mut parts = Vec::new();
             let pumped = pump(
                 windows,
                 load,
                 ops,
+                strings,
                 partial,
                 |done| {
                     parts.extend(done);
@@ -891,6 +943,7 @@ fn drive<'a>(
             let sorted = |df: DataFrame, _| {
                 #[cfg(test)]
                 SORTED_MORSELS.fetch_add(1, Ordering::Relaxed);
+                let df = strings.decode(df).ok()?;
                 df.sort_by_columns_with(&by, *options).ok()
             };
             let mut sink: Option<Collector> = None;
@@ -899,6 +952,7 @@ fn drive<'a>(
                 windows,
                 load,
                 ops,
+                strings,
                 sorted,
                 |done| {
                     runs.extend(done.iter().map(|df| df.shape().0));
@@ -926,6 +980,7 @@ fn drive<'a>(
             let selected = |df: DataFrame, _| {
                 #[cfg(test)]
                 TOP_K_MORSELS.fetch_add(1, Ordering::Relaxed);
+                let df = strings.decode(df).ok()?;
                 let n = df.shape().0;
                 let top = match n > k {
                     true => df.top_k_with(&by, k, *options).ok()?,
@@ -939,6 +994,7 @@ fn drive<'a>(
                 windows,
                 load,
                 ops,
+                strings,
                 selected,
                 |done| {
                     let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
@@ -969,7 +1025,8 @@ fn drive<'a>(
                 windows,
                 load,
                 ops,
-                |df, _| Some(df),
+                strings,
+                |df, _| strings.decode(df).ok(),
                 |frames| {
                     let first: Vec<DataFrame> = frames
                         .into_iter()
@@ -1038,6 +1095,7 @@ fn pump<'a, P: Send>(
     windows: usize,
     load: impl Fn(usize) -> Option<Window<'a>> + Sync,
     ops: &[Op],
+    strings: Strings,
     part: impl Fn(DataFrame, usize) -> Option<P> + Sync,
     mut append: impl FnMut(Vec<P>) -> bool + Send,
     mut enough: impl FnMut(&[P]) -> bool,
@@ -1050,7 +1108,10 @@ fn pump<'a, P: Send>(
     // The first join not built, and the rows held before it.
     let mut held_at = unbuilt(ops, 0);
     let mut held: Vec<Morsel> = Vec::new();
-    let hold = |df: DataFrame, rows: usize| Some(Morsel { df, rows });
+    let hold = |df: DataFrame, rows: usize| {
+        let df = strings.decode(df).ok()?;
+        Some(Morsel { df, rows })
+    };
     while let Some(window) = ready.pop_front() {
         let Window {
             morsels,
@@ -1063,10 +1124,14 @@ fn pump<'a, P: Send>(
             || {
                 join(
                     || match held_at {
-                        None => run_morsels(morsels, first, &ops[ran_ops..], &part, &failed)
-                            .map(Ran::Parts),
-                        Some(at) => run_morsels(morsels, first, &ops[ran_ops..at], &hold, &failed)
-                            .map(Ran::Held),
+                        None => {
+                            run_morsels(morsels, first, &ops[ran_ops..], strings, &part, &failed)
+                                .map(Ran::Parts)
+                        }
+                        Some(at) => {
+                            run_morsels(morsels, first, &ops[ran_ops..at], strings, &hold, &failed)
+                                .map(Ran::Held)
+                        }
                     },
                     || append(last),
                 )
@@ -1105,7 +1170,7 @@ fn pump<'a, P: Send>(
     }
     match held_at {
         None => {
-            let tails = tails(ops, ops.len())?;
+            let tails = tails(ops, ops.len(), strings)?;
             for (df, rows) in tails {
                 done.push(part(df, rows)?);
             }
@@ -1113,7 +1178,9 @@ fn pump<'a, P: Send>(
         }
         Some(at) => {
             let mut frames: Vec<DataFrame> = held.into_iter().map(|m| m.df).collect();
-            frames.extend(tails(ops, at)?.into_iter().map(|(df, _)| df));
+            for (df, _) in tails(ops, at, strings)? {
+                frames.push(strings.decode(df).ok()?);
+            }
             (append(done)).then_some(Pumped::Held { at, frames })
         }
     }
@@ -1144,6 +1211,7 @@ fn run_morsels<P: Send>(
     inputs: Vec<Morsel>,
     first: Option<FirstStep>,
     ops: &[Op],
+    strings: Strings,
     part: &(impl Fn(DataFrame, usize) -> Option<P> + Sync),
     failed: &AtomicBool,
 ) -> Option<Vec<P>> {
@@ -1158,7 +1226,7 @@ fn run_morsels<P: Send>(
             None => Some(df),
         };
         let out = input
-            .and_then(|df| steps(df, ops).ok())
+            .and_then(|df| steps(df, ops, strings).ok())
             .and_then(|df| part(df, rows));
         if out.is_none() {
             failed.store(true, Ordering::Relaxed);

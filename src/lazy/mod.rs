@@ -354,6 +354,7 @@ mod optimize;
 mod plan;
 mod sink;
 mod stream;
+mod strings;
 
 #[cfg(test)]
 mod tests;

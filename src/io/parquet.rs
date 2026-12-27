@@ -6,7 +6,7 @@ use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
 use crate::{DataFrame, Series};
 use arrow::array::{Array, BooleanArray, RecordBatch};
-use arrow::datatypes::{Schema, SchemaRef};
+use arrow::datatypes::{DataType, Schema, SchemaRef};
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -305,7 +305,16 @@ pub(crate) struct ScanChunks {
     // Their schema.
     schema: SchemaRef,
     chunks: Vec<Chunk>,
+    // The file's footer with some string columns read as dictionaries (see
+    // `ScanChunks::encode_strings`).
+    encoded: Option<ArrowReaderMetadata>,
 }
+
+/// A string column is read as dictionaries when its dictionary page takes
+/// at most this many bytes in the file in every row group: far less than
+/// the 1 MiB at which writers give dictionaries up, and a small table to
+/// look values up in.
+const MAX_DICTIONARY_BYTES: i64 = 16 * 1024;
 
 // Consecutive row groups decoded together: `groups`, holding `rows` rows.
 struct Chunk {
@@ -363,6 +372,7 @@ fn chunks_of(
         indices,
         schema,
         chunks,
+        encoded: None,
     })
 }
 
@@ -380,6 +390,106 @@ impl ScanChunks {
     /// The schema of every chunk read.
     pub(crate) fn schema(&self) -> &SchemaRef {
         &self.schema
+    }
+
+    /// These chunks with each `Utf8` column that has a small dictionary
+    /// ([`MAX_DICTIONARY_BYTES`]) in every row group read as `dtype`, an
+    /// Arrow dictionary of strings: the same values, each row's an index
+    /// into the distinct ones.
+    pub(crate) fn encode_strings(mut self, dtype: &DataType) -> ScanChunks {
+        let metadata = self.file.metadata.metadata();
+        let leaves = self.file.metadata.parquet_schema();
+        let small = |root: usize| {
+            let mut own =
+                (0..leaves.num_columns()).filter(|&leaf| leaves.get_column_root_idx(leaf) == root);
+            let Some(leaf) = own.next() else { return false };
+            let mut groups = (metadata.row_groups().iter()).filter(|group| group.num_rows() > 0);
+            groups.all(|group| {
+                let column = group.column(leaf);
+                column.dictionary_page_offset().is_some_and(|start| {
+                    let bytes = column.data_page_offset().checked_sub(start);
+                    bytes.is_some_and(|b| (1..=MAX_DICTIONARY_BYTES).contains(&b))
+                })
+            })
+        };
+        let mut any = false;
+        let fields: Vec<_> = (self.file.schema().fields().iter().enumerate())
+            .map(|(root, field)| {
+                let encode = self.indices.contains(&root)
+                    && field.data_type() == &DataType::Utf8
+                    && small(root);
+                any |= encode;
+                match encode {
+                    true => Arc::new(field.as_ref().clone().with_data_type(dtype.clone())),
+                    false => Arc::clone(field),
+                }
+            })
+            .collect();
+        if any {
+            let metadata_of = self.file.schema().metadata().clone();
+            let schema = Arc::new(Schema::new_with_metadata(fields, metadata_of));
+            let options = ArrowReaderOptions::default().with_schema(schema);
+            self.encoded = ArrowReaderMetadata::try_new(Arc::clone(metadata), options).ok();
+        }
+        self
+    }
+
+    /// Whether [`encode_strings`](Self::encode_strings) encodes a column.
+    pub(crate) fn encodes_strings(&self) -> bool {
+        self.encoded.is_some()
+    }
+
+    // Whether column `c` (a position in `schema`) is read as dictionaries.
+    fn is_encoded(&self, c: usize) -> bool {
+        self.encoded.as_ref().is_some_and(|encoded| {
+            encoded.schema().field(self.indices[c]).data_type() != self.schema.field(c).data_type()
+        })
+    }
+
+    // The rows of `chunk` of the encoded column `c` in batches of
+    // `batch_rows` rows. Each row group is read whole, with the dictionary
+    // it was written with, and cut; a batch over several groups gets the
+    // values of each one's dictionary (some may repeat). One reader over the
+    // groups would build a new dictionary for such a batch, from the text
+    // of every row.
+    fn read_encoded(
+        &self,
+        chunk: &Chunk,
+        batch_rows: usize,
+        c: usize,
+    ) -> Option<Vec<arrow::array::ArrayRef>> {
+        let encoded = self.encoded.as_ref()?;
+        let mut batches = vec![Vec::new(); chunk.rows.div_ceil(batch_rows)];
+        let mut read = 0;
+        for &group in &chunk.groups {
+            let rows = usize::try_from(encoded.metadata().row_group(group).num_rows()).ok()?;
+            let mut reader = (self.chunk_reader(encoded, &[group], c))
+                .with_batch_size(rows)
+                .build()
+                .ok()?;
+            let whole = reader.next()?.ok()?;
+            if whole.num_rows() != rows || reader.next().is_some() {
+                return None;
+            }
+            let mut start = 0;
+            while start < rows {
+                let len = (batch_rows - read % batch_rows).min(rows - start);
+                let part = whole.column(0).slice(start, len);
+                batches.get_mut(read / batch_rows)?.push(part);
+                start += len;
+                read += len;
+            }
+        }
+        batches
+            .into_iter()
+            .map(|parts| match &parts[..] {
+                [part] => Some(Arc::clone(part)),
+                _ => {
+                    let parts: Vec<&dyn Array> = parts.iter().map(|p| p.as_ref()).collect();
+                    arrow::compute::concat(&parts).ok()
+                }
+            })
+            .collect()
     }
 
     /// The rows of chunk `i` in batches of `batch_rows` rows (the last one
@@ -426,8 +536,11 @@ impl ScanChunks {
         let chunk = self.chunks.get(i)?;
         let batches = chunk.rows.div_ceil(batch_rows);
         let column = |c: usize| -> Option<Vec<ArrayRef>> {
+            if self.is_encoded(c) {
+                return self.read_encoded(chunk, batch_rows, c);
+            }
             let reader = self
-                .chunk_reader(chunk, c)
+                .chunk_reader(&self.file.metadata, &chunk.groups, c)
                 .with_batch_size(batch_rows)
                 .build()
                 .ok()?;
@@ -488,7 +601,7 @@ impl ScanChunks {
                 ));
             }
             let mut reader = self
-                .chunk_reader(chunk, c)
+                .chunk_reader(&self.file.metadata, &chunk.groups, c)
                 .with_row_selection(selection.clone())
                 .with_batch_size(kept)
                 .build()
@@ -508,12 +621,12 @@ impl ScanChunks {
     }
 
     // A reader builder of column `c` (a position in `schema`) over the row
-    // groups of `chunk`.
-    fn chunk_reader(&self, chunk: &Chunk, c: usize) -> Builder {
-        let builder = self.file.builder();
+    // groups `groups`, with the footer `metadata`.
+    fn chunk_reader(&self, metadata: &ArrowReaderMetadata, groups: &[usize], c: usize) -> Builder {
+        let builder = Builder::new_with_metadata(self.file.file.clone(), metadata.clone());
         let mask = ProjectionMask::roots(builder.parquet_schema(), [self.indices[c]]);
         builder
-            .with_row_groups(chunk.groups.clone())
+            .with_row_groups(groups.to_vec())
             .with_projection(mask)
     }
 
