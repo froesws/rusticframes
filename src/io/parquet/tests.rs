@@ -1024,3 +1024,78 @@ fn parquet_scan_chunks_encode_strings_with_small_dictionaries() {
     let chunks = scan_chunks(path, &schema, Some(&names), 1).unwrap();
     assert!(!chunks.encode_strings(&dtype).encodes_strings());
 }
+
+// Whether `encode_strings` encodes the only column of `path`.
+fn encodes_the_column(path: &str) -> bool {
+    let schema = parquet_schema(path).unwrap();
+    let dtype = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    let chunks = scan_chunks(path, &schema, None, 1).unwrap();
+    chunks.encode_strings(&dtype).encodes_strings()
+}
+
+#[test]
+fn parquet_scan_chunks_do_not_encode_json_columns() {
+    // JSON columns read as `Utf8`, but the dictionary decoder types their
+    // values as binary: reading them as dictionaries of strings would
+    // panic in release builds.
+    use parquet::data_type::ByteArray;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    for annotation in ["JSON", "ENUM", "UTF8"] {
+        let text = format!("message m {{ required binary j ({annotation}); }}");
+        let schema = Arc::new(parse_message_type(&text).unwrap());
+        let file = TempFile::new("json", "parquet");
+        let out = File::create(&file.path).unwrap();
+        let mut writer = SerializedFileWriter::new(out, schema, Arc::default()).unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        let values: Vec<ByteArray> = (0..100)
+            .map(|i| ByteArray::from(format!("{{\"k\":{}}}", i % 3).as_str()))
+            .collect();
+        (column.typed::<parquet::data_type::ByteArrayType>())
+            .write_batch(&values, None, None)
+            .unwrap();
+        column.close().unwrap();
+        group.close().unwrap();
+        writer.close().unwrap();
+        let path = file.path.to_str().unwrap();
+        // Only text columns are read as dictionaries.
+        assert_eq!(
+            encodes_the_column(path),
+            annotation == "UTF8",
+            "{annotation}"
+        );
+    }
+}
+
+#[test]
+fn parquet_scan_chunks_do_not_encode_after_the_dictionary_is_given_up() {
+    // The writer gives its dictionary up after a few values: the dictionary
+    // page is tiny, but most of the pages are plain.
+    let n = 5_000;
+    let df = DataFrame::new(vec![Series::from(
+        "s",
+        (0..n)
+            .map(|i| format!("value-{:06}", i % 50))
+            .collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let batch = df_to_record_batch(&df).unwrap();
+    for (limit, encoded) in [(64, false), (1 << 20, true)] {
+        let file = TempFile::new("fallback", "parquet");
+        let props = WriterProperties::builder()
+            .set_dictionary_page_size_limit(limit)
+            .set_data_page_row_count_limit(500)
+            .build();
+        let out = File::create(&file.path).unwrap();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(out, batch.schema(), Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let path = file.path.to_str().unwrap();
+        assert_eq!(encodes_the_column(path), encoded, "limit {limit}");
+        // Either way, scans give the same rows.
+        let got = read_parquet(path).unwrap();
+        assert_bit_identical(&got, &df);
+    }
+}

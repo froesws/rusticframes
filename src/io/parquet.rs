@@ -13,6 +13,7 @@ use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
     ParquetRecordBatchReaderBuilder,
 };
+use parquet::basic::{ConvertedType, Encoding};
 use parquet::errors::ParquetError;
 use parquet::file::reader::{ChunkReader, Length};
 use std::fs::File;
@@ -403,13 +404,27 @@ impl ScanChunks {
             let mut own =
                 (0..leaves.num_columns()).filter(|&leaf| leaves.get_column_root_idx(leaf) == root);
             let Some(leaf) = own.next() else { return false };
+            // The decoder gives dictionary values the type `Utf8` only for
+            // `UTF8` columns (JSON and ENUM ones come out as binary).
+            if leaves.column(leaf).converted_type() != ConvertedType::UTF8 {
+                return false;
+            }
             let mut groups = (metadata.row_groups().iter()).filter(|group| group.num_rows() > 0);
             groups.all(|group| {
                 let column = group.column(leaf);
-                column.dictionary_page_offset().is_some_and(|start| {
-                    let bytes = column.data_page_offset().checked_sub(start);
-                    bytes.is_some_and(|b| (1..=MAX_DICTIONARY_BYTES).contains(&b))
-                })
+                // Every data page must be dictionary-encoded: after a writer
+                // gives its dictionary up, the rest of the group is plain
+                // text, which `read_encoded` would read whole and hash again.
+                // Unknown encodings count as not.
+                let dictionary_only = column.page_encoding_stats_mask().is_some_and(|mask| {
+                    mask.is_only(Encoding::RLE_DICTIONARY)
+                        || mask.is_only(Encoding::PLAIN_DICTIONARY)
+                });
+                dictionary_only
+                    && column.dictionary_page_offset().is_some_and(|start| {
+                        let bytes = column.data_page_offset().checked_sub(start);
+                        bytes.is_some_and(|b| (1..=MAX_DICTIONARY_BYTES).contains(&b))
+                    })
             })
         };
         let mut any = false;
@@ -468,6 +483,10 @@ impl ScanChunks {
                 .build()
                 .ok()?;
             let whole = reader.next()?.ok()?;
+            if !matches!(whole.column(0).data_type(), DataType::Dictionary(_, v) if **v == DataType::Utf8)
+            {
+                return None;
+            }
             if whole.num_rows() != rows || reader.next().is_some() {
                 return None;
             }
