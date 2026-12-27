@@ -80,10 +80,7 @@ use arrow::array::{
     Scalar, StringArray,
 };
 use arrow::compute::cast;
-use arrow::datatypes::{
-    DataType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type,
-    UInt16Type, UInt32Type, UInt64Type,
-};
+use arrow::datatypes::{DataType, Float64Type, Int64Type};
 use std::fmt;
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 use std::sync::Arc;
@@ -1059,30 +1056,18 @@ fn literal_series(
 
 // A one-element array repeated `len` times.
 fn repeat_array(one: &ArrayRef, len: usize) -> Result<ArrayRef, RusticFramesError> {
-    macro_rules! fill {
-        ($t:ty) => {
-            Arc::new(PrimitiveArray::<$t>::from_value(
-                one.as_primitive::<$t>().value(0),
-                len,
-            )) as ArrayRef
-        };
-    }
-    Ok(match one.data_type() {
-        DataType::Int8 => fill!(Int8Type),
-        DataType::Int16 => fill!(Int16Type),
-        DataType::Int32 => fill!(Int32Type),
-        DataType::Int64 => fill!(Int64Type),
-        DataType::UInt8 => fill!(UInt8Type),
-        DataType::UInt16 => fill!(UInt16Type),
-        DataType::UInt32 => fill!(UInt32Type),
-        DataType::UInt64 => fill!(UInt64Type),
-        DataType::Float32 => fill!(Float32Type),
-        DataType::Float64 => fill!(Float64Type),
-        _ => {
+    Ok(crate::dtype::with_primitive_type!(
+        one.data_type(),
+        number,
+        |T| {
+            let value = one.as_primitive::<T>().value(0);
+            Arc::new(PrimitiveArray::<T>::from_value(value, len)) as ArrayRef
+        },
+        {
             let indices = arrow::array::UInt32Array::from(vec![0u32; len]);
             arrow::compute::take(one, &indices, None)?
         }
-    })
+    ))
 }
 
 // Whether `converted` (one value, a conversion of `value`) converts back to
