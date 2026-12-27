@@ -43,6 +43,20 @@ pub(crate) struct Partial {
     states: Vec<State>,
 }
 
+impl Partial {
+    /// This partial with each key column, given its position and itself,
+    /// replaced by what `f` gives, a column of as many groups.
+    pub(crate) fn map_keys(
+        mut self,
+        f: impl Fn(usize, Series) -> Result<Series, RusticFramesError>,
+    ) -> Result<Partial, RusticFramesError> {
+        self.keys = (self.keys.into_iter().enumerate())
+            .map(|(j, key)| f(j, key))
+            .collect::<Result<_, _>>()?;
+        Ok(self)
+    }
+}
+
 // What a part keeps of one aggregate, per group.
 #[derive(Debug, Clone)]
 pub(super) enum State {

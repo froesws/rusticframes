@@ -8,6 +8,8 @@
 //! - a filter runs each part of its predicate that reads only that column
 //!   over the distinct values, by the eager code, and looks each row's
 //!   answer up ([`Strings::filter`]);
+//! - a group-by of it groups by the rank of each row's value among the
+//!   distinct ones, whose order is the strings' order ([`Strings::partial`]);
 //! - a step that keeps the column, or a join that takes its rows, moves
 //!   integers.
 //!
@@ -30,7 +32,7 @@ use crate::dataframe::groupby::{Partial, partial as aggregate};
 use crate::dataframe::join::build::JoinBuild;
 use crate::expr::BinaryOp;
 use crate::{AggExpr, DataFrame, Expr, GroupByOptions, RusticFramesError, Series};
-use arrow::array::{Array, AsArray, BooleanArray, DictionaryArray, UInt32Array};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, DictionaryArray, UInt32Array};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::compute::{cast, take};
 use arrow::datatypes::{DataType, Int32Type};
@@ -195,7 +197,34 @@ impl Strings {
         aggs: &[AggExpr],
         room: usize,
     ) -> Result<Partial, RusticFramesError> {
-        aggregate(&self.decode(df)?, keys, options, aggs, room)
+        if !self.any_encoded(&df) {
+            return aggregate(&df, keys, options, aggs, room);
+        }
+        // An aggregated column, a key or not, is read as strings.
+        let df = self.decode_where(df, |name| {
+            aggs.iter()
+                .any(|a| a.column().is_some_and(|c| c.as_ref() == name))
+        })?;
+        let mut values: Vec<Option<ArrayRef>> = vec![None; keys.len()];
+        let mut columns = Vec::with_capacity(df.columns().len());
+        for s in df.columns() {
+            columns.push(match keys.iter().position(|k| *k == s.name()) {
+                Some(j) if self.is_encoded(s) => match ranked(s.data().as_dictionary())? {
+                    Some((ranks, sorted)) => {
+                        values[j] = Some(sorted);
+                        s.with_data(Arc::new(ranks))
+                    }
+                    None => decoded(s)?,
+                },
+                _ => s.clone(),
+            });
+        }
+        aggregate(&DataFrame::new(columns)?, keys, options, aggs, room)?.map_keys(|j, key| {
+            Ok(match &values[j] {
+                Some(values) => key.with_data(take(values, key.data(), None)?),
+                None => key,
+            })
+        })
     }
 }
 
@@ -296,4 +325,40 @@ fn value_index(rows: &DictionaryArray<Int32Type>, i: usize, null: usize) -> usiz
         true => rows.keys().values()[i] as usize,
         false => null,
     }
+}
+
+// The rank of each row's value among the distinct values of `rows` (null
+// for a null row), and those values in order: ranks compare as the strings
+// do. `None` when there are more distinct values than rows, so that ranking
+// them would cost more than it saves.
+fn ranked(
+    rows: &DictionaryArray<Int32Type>,
+) -> Result<Option<(UInt32Array, ArrayRef)>, RusticFramesError> {
+    let values = rows.values().as_string::<i32>();
+    if values.len() > rows.len() {
+        return Ok(None);
+    }
+    let mut order: Vec<u32> = (0..values.len() as u32).collect();
+    order.sort_unstable_by_key(|&v| values.value(v as usize));
+    // The dictionary may repeat a value, which has one rank.
+    let mut rank = vec![0u32; values.len()];
+    let mut sorted: Vec<u32> = Vec::with_capacity(values.len());
+    for v in order {
+        let repeats = sorted
+            .last()
+            .is_some_and(|&last| values.value(last as usize) == values.value(v as usize));
+        if !repeats {
+            sorted.push(v);
+        }
+        rank[v as usize] = sorted.len() as u32 - 1;
+    }
+    let ranks = (0..rows.len())
+        .map(|i| match rows.keys().is_valid(i) {
+            true => rank[rows.keys().values()[i] as usize],
+            false => 0,
+        })
+        .collect::<Vec<u32>>();
+    let sorted = take(rows.values(), &UInt32Array::from(sorted), None)?;
+    let nulls = rows.keys().nulls().cloned();
+    Ok(Some((UInt32Array::new(ranks.into(), nulls), sorted)))
 }
