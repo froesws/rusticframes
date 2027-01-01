@@ -125,6 +125,11 @@ let mask = ages.greater_than(Numeric::int32(40)).unwrap();
 An aggregate result (`ScalarValue`) is a comparison operand too, compared
 in its own type: `ages.equal(&ages.max().unwrap())` marks the oldest.
 
+Comparing with `ScalarValue::Null` follows pandas: `false` for `==`, `<`,
+`<=`, `>` and `>=`, `true` for `!=` (and null where the column is null).
+`s.compare_with(BinaryOp::Eq, ScalarValue::Null, CompareOptions::new().null_scalar_is_null(true))`
+gives Arrow's null everywhere. Expressions have no null literal.
+
 ### Null Handling
 
 ```rust
