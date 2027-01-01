@@ -1337,12 +1337,14 @@ fn test_comparison_string_numeric_ctrs() {
     assert_eq!(eq.value_at(1).unwrap(), "true");
 
     let null = Series::from("x", vec![Some("a"), None, Some("c")]);
-    let null_eq = null.equal(Numeric::null_utf8()).unwrap();
+    let arrow = crate::CompareOptions::new().null_scalar_is_null(true);
+    let op = crate::BinaryOp::Eq;
+    let null_eq = null.compare_with(op, Numeric::null_utf8(), arrow).unwrap();
     assert_eq!(null_eq.value_at(0).unwrap(), "null");
     assert_eq!(null_eq.value_at(1).unwrap(), "null");
     assert_eq!(null_eq.value_at(2).unwrap(), "null");
 
-    let mask = s.equal(Numeric::null_utf8()).unwrap();
+    let mask = s.compare_with(op, Numeric::null_utf8(), arrow).unwrap();
     assert_eq!(mask.value_at(0).unwrap(), "null");
     assert_eq!(mask.value_at(1).unwrap(), "null");
     assert_eq!(mask.value_at(2).unwrap(), "null");

@@ -7,9 +7,10 @@
 //! with NaN is `false` except `!=`, which is `true` (so `NaN == NaN` is `false`).
 //! Nulls stay null.
 //!
-//! Comparing with [`ScalarValue::Null`](crate::ScalarValue::Null) follows pandas:
-//! `false` for `==`, `<`, `<=`, `>` and `>=` and `true` for `!=` (null where
-//! the column itself is null); [`CompareOptions`] gives Arrow's all-null result.
+//! Comparing with a null scalar, [`ScalarValue::Null`](crate::ScalarValue::Null)
+//! or a scalar of any type whose value is null, follows pandas: `false` for
+//! `==`, `<`, `<=`, `>` and `>=` and `true` for `!=` (null where the column
+//! itself is null); [`CompareOptions`] gives Arrow's all-null result.
 
 use crate::dtype::{is_float, with_primitive_type};
 use crate::error::RusticFramesError;
@@ -44,8 +45,10 @@ use arrow::error::ArrowError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CompareOptions {
-    /// What a comparison with [`ScalarValue::Null`](crate::ScalarValue::Null)
-    /// gives. `false` (the default, as in pandas): `false` for `==`, `<`,
+    /// What a comparison with a null scalar gives: [`ScalarValue::Null`]
+    /// (crate::ScalarValue::Null) or a scalar of any type whose value is
+    /// null (`Numeric::null_utf8()`, a null `Scalar<Int32Array>`, ...).
+    /// `false` (the default, as in pandas): `false` for `==`, `<`,
     /// `<=`, `>` and `>=`, and `true` for `!=`, except where the column
     /// itself is null, which stays null. `true` (Arrow): null everywhere.
     pub null_scalar_is_null: bool,
@@ -93,8 +96,8 @@ pub(crate) fn compare(
     compare_with_options(lhs, rhs, op, CompareOptions::new())
 }
 
-/// [`compare`] with [`CompareOptions`]. A null scalar (a `Null`-typed
-/// operand) is not compared with anything: the result is `false`, or `true`
+/// [`compare`] with [`CompareOptions`]. A null scalar (a scalar operand of
+/// any type whose value is null) is not compared with anything: the result is `false`, or `true`
 /// for `!=`, wherever the column is not null, and null where it is; with
 /// `null_scalar_is_null`, null everywhere.
 pub(crate) fn compare_with_options(
@@ -104,7 +107,7 @@ pub(crate) fn compare_with_options(
     options: CompareOptions,
 ) -> Result<BooleanArray, RusticFramesError> {
     let (right, is_scalar) = rhs.get();
-    if is_scalar && right.data_type() == &DataType::Null {
+    if is_scalar && right.logical_null_count() > 0 {
         let len = lhs.len();
         if options.null_scalar_is_null {
             return Ok(BooleanArray::new_null(len));
@@ -217,7 +220,10 @@ impl Series {
     /// Compares with `value` using the comparison `op` (`Eq`, `NotEq`, `Lt`,
     /// `LtEq`, `Gt` or `GtEq`; any other operator is an error) and
     /// [`CompareOptions`]. With the default options it is the method of the
-    /// same operator ([`Series::equal`], [`Series::less_than`], ...).
+    /// same operator ([`Series::equal`], [`Series::less_than`], ...). A null
+    /// scalar ([`ScalarValue::Null`](crate::ScalarValue::Null), or a scalar
+    /// of any type whose value is null) gives pandas' result unless
+    /// [`CompareOptions::null_scalar_is_null`] is set.
     ///
     /// # Examples
     ///

@@ -313,7 +313,6 @@ fn by_method_typed(column: &Series, op: BinaryOp, value: Scalar<ArrayRef>) -> Se
 }
 
 #[test]
-#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
 fn typed_null_scalars_follow_pandas() {
     for with_null in [false, true] {
         for column in columns(with_null) {
@@ -338,7 +337,6 @@ fn typed_null_scalars_follow_pandas() {
 }
 
 #[test]
-#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
 fn typed_null_scalar_arrow_opt_in_is_null_everywhere() {
     let arrow = CompareOptions::new().null_scalar_is_null(true);
     for with_null in [false, true] {
@@ -358,7 +356,6 @@ fn typed_null_scalar_arrow_opt_in_is_null_everywhere() {
 }
 
 #[test]
-#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
 fn typed_null_scalar_of_another_dtype_is_still_a_null_scalar() {
     use arrow::datatypes::DataType;
     let column = columns(true).remove(1);
@@ -374,7 +371,6 @@ fn typed_null_scalar_of_another_dtype_is_still_a_null_scalar() {
 }
 
 #[test]
-#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
 fn typed_null_float_scalar_and_nan_column() {
     let s = series(Arc::new(Float64Array::from(vec![
         Some(1.0),
@@ -393,7 +389,6 @@ fn typed_null_float_scalar_and_nan_column() {
 }
 
 #[test]
-#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
 fn typed_null_scalar_filters_like_pandas() {
     let v = series(Arc::new(StringArray::from(vec![
         Some("a"),

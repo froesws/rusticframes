@@ -54,6 +54,21 @@ impl Op {
         }
         .unwrap()
     }
+
+    // `run` with Arrow's rule for a null scalar: a scalar taken from a
+    // column may be null, and then every row is null.
+    fn run_arrow(self, s: &Series, rhs: impl crate::IntoDatum) -> Series {
+        let op = match self {
+            Op::Eq => crate::BinaryOp::Eq,
+            Op::Ne => crate::BinaryOp::NotEq,
+            Op::Lt => crate::BinaryOp::Lt,
+            Op::Le => crate::BinaryOp::LtEq,
+            Op::Gt => crate::BinaryOp::Gt,
+            Op::Ge => crate::BinaryOp::GtEq,
+        };
+        let arrow = crate::CompareOptions::new().null_scalar_is_null(true);
+        s.compare_with(op, rhs, arrow).unwrap()
+    }
 }
 
 // Source values, compared in `i64` or `f64` by the reference and cast to
@@ -229,7 +244,7 @@ fn check_all(dtype: &DataType, left: &Values, right: &Values, tag: &str) {
             let want: Vec<Option<bool>> = (0..n).map(|i| left.compare(i, op, right, j)).collect();
             let scalar = Scalar::new(r.slice(j, 1));
             check(
-                &op.run(&s, scalar),
+                &op.run_arrow(&s, scalar),
                 &want,
                 &format!("{dtype} {op:?} scalar #{j} {tag}"),
             );
@@ -275,7 +290,7 @@ fn test_long_and_sliced_comparisons_match_a_row_by_row_reference() {
             let want: Vec<Option<bool>> = (0..LONG).map(|i| la.compare(i, op, &rb, 5)).collect();
             let scalar = Scalar::new(r.slice(5, 1));
             check(
-                &op.run(&s, scalar),
+                &op.run_arrow(&s, scalar),
                 &want,
                 &format!("{dtype} {op:?} sliced scalar"),
             );
@@ -307,11 +322,8 @@ fn test_special_float_scalars_and_null_scalars() {
         let s = Series::new("x", left.array(&dtype));
         let null = arrow::array::new_null_array(&dtype, 1);
         for op in OPS {
-            check(
-                &op.run(&s, Scalar::new(null.clone())),
-                &[None; 200],
-                &format!("{dtype} {op:?} null"),
-            );
+            let mask = op.run_arrow(&s, Scalar::new(null.clone()));
+            check(&mask, &[None; 200], &format!("{dtype} {op:?} null"));
         }
     }
 }
@@ -392,7 +404,7 @@ fn test_encoded_float_comparisons_follow_pandas() {
                     let want: Vec<Option<bool>> =
                         (0..n).map(|i| left.compare(i, op, &right, j)).collect();
                     check(
-                        &op.run(&s, Scalar::new(r_array.slice(j, 1))),
+                        &op.run_arrow(&s, Scalar::new(r_array.slice(j, 1))),
                         &want,
                         &format!("{dtype} {op:?} scalar #{j}, encodings {l}/{r}"),
                     );

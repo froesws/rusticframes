@@ -188,7 +188,9 @@ let s = Series::from(\"name\", vec![\"alice\", \"bob\", \"carol\"]);
 let mask = s.equal(Numeric::utf8(\"bob\")).unwrap();"
     );
 
-    /// Creates a null `Utf8` scalar.
+    /// Creates a null `Utf8` scalar. Comparing with it gives the same result
+    /// as with [`ScalarValue::Null`](crate::ScalarValue::Null): pandas', not
+    /// Arrow's, unless `CompareOptions::null_scalar_is_null` is set.
     ///
     /// # Examples
     ///
@@ -196,7 +198,7 @@ let mask = s.equal(Numeric::utf8(\"bob\")).unwrap();"
     /// use rusticframes::{Series, Numeric};
     /// let s = Series::from("x", vec![Some("a"), None, Some("c")]);
     /// let mask = s.equal(Numeric::null_utf8()).unwrap();
-    /// assert_eq!(mask.len(), 3);
+    /// assert_eq!(mask, Series::from("x", vec![Some(false), None, Some(false)]));
     /// ```
     pub fn null_utf8() -> arrow::array::Scalar<arrow::array::StringArray> {
         arrow::array::Scalar::new(arrow::array::StringArray::from(vec![None::<&str>]))
