@@ -18,6 +18,43 @@ use arrow::compute::cast;
 use arrow::datatypes::*;
 use arrow::error::ArrowError;
 
+/// Options for [`Series::compare_with`].
+///
+/// The defaults are pandas' behaviour; the other settings give Arrow's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CompareOptions {
+    /// What a comparison with [`ScalarValue::Null`](crate::ScalarValue::Null)
+    /// gives. `false` (the default, as in pandas): `false` for `==`, `<`,
+    /// `<=`, `>` and `>=`, and `true` for `!=`, except where the column
+    /// itself is null, which stays null. `true` (Arrow): null everywhere.
+    pub null_scalar_is_null: bool,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompareOptions {
+    /// The default options (pandas' behaviour); the same as
+    /// [`CompareOptions::default`].
+    #[must_use]
+    pub const fn new() -> Self {
+        CompareOptions {
+            null_scalar_is_null: false,
+        }
+    }
+
+    /// Sets [`CompareOptions::null_scalar_is_null`].
+    #[must_use]
+    pub const fn null_scalar_is_null(mut self, null_scalar_is_null: bool) -> Self {
+        self.null_scalar_is_null = null_scalar_is_null;
+        self
+    }
+}
+
 type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
 
 /// Compares `lhs` with `rhs`. Numeric and temporal columns whose values are
@@ -135,6 +172,20 @@ where
 }
 
 impl Series {
+    /// Compares with `value` using the comparison `op` (`Eq`, `NotEq`, `Lt`,
+    /// `LtEq`, `Gt` or `GtEq`; any other operator is an error) and
+    /// [`CompareOptions`]. With the default options it is the method of the
+    /// same operator ([`Series::equal`], [`Series::less_than`], ...).
+    pub fn compare_with(
+        &self,
+        op: crate::BinaryOp,
+        value: impl crate::IntoDatum,
+        options: CompareOptions,
+    ) -> Result<Series, RusticFramesError> {
+        let _ = (op, value, options);
+        todo!("M5: comparison with null scalars")
+    }
+
     impl_comparison_op!(
         greater_than,
         Gt,
