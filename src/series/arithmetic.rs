@@ -1,6 +1,18 @@
 //! Element-wise arithmetic on `Series`.
 //!
-//! All operations require both operands to have the same length and data type.
+//! All operations require both operands to have the same length. They run in
+//! `Int32`, `Int64`, `Float32` or `Float64` (`modulo` in the integer ones).
+//! Operands of two different numeric types are converted to their common type
+//! first, as in pandas: the wider of two signed or two unsigned integers, the
+//! narrowest signed type that holds a signed and an unsigned one, `Float32`
+//! for an 8 or 16-bit integer with a `Float32`, and `Float64` for any other
+//! pair with a float. If the operation does not run in that type (`Int8` with
+//! `Int16`), or an operand is not a number, the result is
+//! [`RusticFramesError::TypeMismatch`].
+//!
+//! A signed integer and a `UInt64` have no common integer type and meet in
+//! `Float64`, so, as in pandas, their values above 2^53 are rounded.
+//!
 //! Null values propagate: `null + x = null`, `null / x = null`, etc.
 //! Integer overflow returns [`RusticFramesError::ArithmeticOverflow`].
 //! Division or modulo by zero returns [`RusticFramesError::DivisionByZero`].
@@ -24,8 +36,10 @@ use std::sync::Arc;
 impl Series {
     /// Element-wise addition: `self[i] + other[i]`.
     ///
-    /// Both `Series` must have the same length and compatible types.
-    /// Supports `Int32`, `Int64`, `Float32`, and `Float64`.
+    /// Both `Series` must have the same length. Supports `Int32`, `Int64`,
+    /// `Float32`, and `Float64`, and two different numeric types whose common
+    /// type is one of these (`Int32` with `Int64` gives `Int64`), as in
+    /// pandas; see the [module documentation](crate::series::arithmetic).
     ///
     /// # Examples
     ///

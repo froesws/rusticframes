@@ -110,6 +110,13 @@ let quot = a.divide(&b).unwrap();   // [10, 10, 10]
 let rem  = a.modulo(&b).unwrap();   // [0, 0, 0]
 ```
 
+Operands of two different numeric types are promoted like pandas: `Int32` with
+`Int64` gives `Int64`, `Int32` with `UInt32` gives `Int64`, and an integer with
+a float gives `Float64` (`Float32` for an 8 or 16-bit integer with a `Float32`).
+`Int64` with `UInt64` gives `Float64`, which rounds values above 2^53, as in
+pandas. Arithmetic runs in `Int32`, `Int64`, `Float32` and `Float64`; operands
+that meet in another type (`Int8` with `Int16`) are a `TypeMismatch`.
+
 ### Comparisons
 
 Returns a boolean `Series` usable as a filter mask.
@@ -122,8 +129,12 @@ let mask = ages.greater_than(Numeric::int32(40)).unwrap();
 // mask = [false, false, true, true]
 ```
 
-An aggregate result (`ScalarValue`) is a comparison operand too, compared
-in its own type: `ages.equal(&ages.max().unwrap())` marks the oldest.
+An aggregate result (`ScalarValue`) is a comparison operand too:
+`ages.equal(&ages.max().unwrap())` marks the oldest.
+
+Numeric columns and scalars of different types compare like pandas: integers
+by exact value (`Int64` against `UInt64` too), and a float with anything in the
+common type of the two.
 
 Comparing with a null scalar (`ScalarValue::Null`, or a scalar of any type
 whose value is null, such as `Numeric::null_utf8()`) follows pandas: `false`

@@ -22,16 +22,19 @@
 //! # Arithmetic
 //!
 //! `+ - * % /` combine two expressions and evaluate with the matching
-//! [`Series`] method, so the same rules apply: both sides must have the
-//! same type, nulls propagate, overflow is
+//! [`Series`] method, so the same rules apply: two different numeric types
+//! are converted to their common type as in pandas (see
+//! [`crate::series::arithmetic`]), nulls propagate, overflow is
 //! [`RusticFramesError::ArithmeticOverflow`], a zero divisor in `%` is
 //! [`RusticFramesError::DivisionByZero`] and `%` is integer-only. Series
-//! arithmetic supports `Int32`, `Int64`, `Float32` and `Float64`, so other
-//! integer widths give [`RusticFramesError::TypeMismatch`].
+//! arithmetic runs in `Int32`, `Int64`, `Float32` and `Float64`, so operands
+//! that meet in another type (`Int8` with `Int8` or `Int16`) give
+//! [`RusticFramesError::TypeMismatch`].
 //!
 //! `/` is pandas' true division instead: two integer operands (of any
-//! widths) are both converted to `Float64`, the result is `Float64`, and a
-//! zero divisor gives `inf`, `-inf` or `NaN` rather than an error.
+//! widths) are both converted to `Float64`, two operands with a float are
+//! divided in their common type, and a zero divisor gives `inf`, `-inf` or
+//! `NaN` rather than an error.
 //!
 //! The one convenience is literal coercion. When exactly one side is a
 //! literal and the other side is numeric, an `Int64` literal is converted
@@ -53,8 +56,10 @@
 //! [`Expr::eq`], [`Expr::neq`], [`Expr::lt`], [`Expr::lt_eq`],
 //! [`Expr::gt`] and [`Expr::gt_eq`] give a boolean mask, null where either
 //! side is null, named like arithmetic (`col("a").gt(lit(1))` is `"a > 1"`).
-//! Column against column needs the same type, otherwise
-//! [`RusticFramesError::TypeMismatch`]; so does a literal of another kind
+//! Column against column needs the same type or two numeric ones, which
+//! compare as in pandas (integers by exact value, see
+//! [`crate::series::comparison`]); anything else is a
+//! [`RusticFramesError::TypeMismatch`], and so is a literal of another kind
 //! (a string against a number). An `Int64` literal next to a numeric column
 //! is converted to the column's type when that is lossless, as in
 //! arithmetic. When it is not (`300` against an `Int8` column) the

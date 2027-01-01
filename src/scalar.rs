@@ -184,9 +184,10 @@ scalar_from!(
 );
 
 /// A `ScalarValue` is a comparison operand for [`Series::equal`],
-/// [`Series::greater_than`] and the other comparison methods, compared in
-/// its own type: the column must have that same type (as with
-/// [`crate::Numeric`]). Comparing with [`ScalarValue::Null`] gives `false`
+/// [`Series::greater_than`] and the other comparison methods, with its own
+/// type (as with [`crate::Numeric`]): a number compares with a numeric column
+/// of any type, integers by exact value, and any other value needs a column
+/// of its type. Comparing with [`ScalarValue::Null`] gives `false`
 /// for `==`, `<`, `<=`, `>` and `>=` and `true` for `!=`, as in pandas (null
 /// where the column is null); see [`crate::CompareOptions`] for Arrow's
 /// all-null result.

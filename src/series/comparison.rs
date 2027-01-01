@@ -7,6 +7,12 @@
 //! with NaN is `false` except `!=`, which is `true` (so `NaN == NaN` is `false`).
 //! Nulls stay null.
 //!
+//! The operands may be of two different numeric types, as in pandas: integers
+//! of any types compare by exact value (a signed one with a `UInt64` too), a
+//! `Float32` with an 8 or 16-bit integer compares in `Float32`, and any other
+//! pair with a float in `Float64`, where integers above 2^53 are rounded. A
+//! number and another kind of value are an error.
+//!
 //! Comparing with a null scalar, [`ScalarValue::Null`](crate::ScalarValue::Null)
 //! or a scalar of any type whose value is null, follows pandas: `false` for
 //! `==`, `<`, `<=`, `>` and `>=` and `true` for `!=` (null where the column
@@ -86,8 +92,10 @@ type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
 /// ([`kernels::cmp`](crate::kernels::cmp)). Dictionary and run-end encoded
 /// floats are decoded first and use them too, since Arrow would order their
 /// values in total order (`-0.0 < 0.0`, NaN equal to NaN) instead of
-/// following IEEE and pandas. Everything else (other types, and mismatched
-/// types or lengths, which are errors) uses an Arrow kernel. Nulls stay null.
+/// following IEEE and pandas. Operands of two different numeric types are
+/// converted to one type first ([`promoted`]). Everything else (other types,
+/// and mismatched types or lengths, which are errors) uses an Arrow kernel.
+/// Nulls stay null.
 pub(crate) fn compare(
     lhs: &Series,
     rhs: &dyn Datum,
