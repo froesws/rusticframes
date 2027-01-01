@@ -609,6 +609,20 @@ impl AggExpr {
         AggExpr::new(AggKind::Max, Some(column), AggOptions::new())
     }
 
+    /// The minimum of `column` per group with [`AggOptions`], as
+    /// [`GroupedDataFrame::min_with`].
+    pub fn min_with(column: &str, options: AggOptions) -> AggExpr {
+        let _ = (column, options);
+        todo!("M5: NaN for min and max of all-missing floats")
+    }
+
+    /// The maximum of `column` per group with [`AggOptions`], as
+    /// [`GroupedDataFrame::max_with`].
+    pub fn max_with(column: &str, options: AggOptions) -> AggExpr {
+        let _ = (column, options);
+        todo!("M5: NaN for min and max of all-missing floats")
+    }
+
     /// Names the result column `name` instead of the default name.
     #[must_use]
     pub fn alias(mut self, name: &str) -> AggExpr {
@@ -1118,5 +1132,25 @@ impl GroupedDataFrame {
     /// ```
     pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.agg_one(AggExpr::max(column_name))
+    }
+
+    /// Like [`GroupedDataFrame::min`], with [`AggOptions`].
+    pub fn min_with(
+        &self,
+        column_name: &str,
+        options: AggOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (column_name, options);
+        todo!("M5: NaN for min and max of all-missing floats")
+    }
+
+    /// Like [`GroupedDataFrame::max`], with [`AggOptions`].
+    pub fn max_with(
+        &self,
+        column_name: &str,
+        options: AggOptions,
+    ) -> Result<DataFrame, RusticFramesError> {
+        let _ = (column_name, options);
+        todo!("M5: NaN for min and max of all-missing floats")
     }
 }

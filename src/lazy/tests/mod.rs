@@ -11,6 +11,7 @@ mod core;
 mod filter_merge;
 mod group_by;
 mod join;
+mod min_max_nan;
 mod optimize;
 mod predicate;
 mod predicate_concat_group_by;

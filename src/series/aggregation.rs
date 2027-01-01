@@ -58,6 +58,10 @@ pub struct AggOptions {
     /// and a count takes NaN for a value instead of a missing one.
     /// Nulls are skipped either way.
     pub skipna: bool,
+    /// What `min` and `max` give for a float column (or group) whose
+    /// values are all missing (null or NaN): NaN (`false`, the default, as
+    /// in pandas) or null (`true`).
+    pub all_missing_null: bool,
 }
 
 impl Default for AggOptions {
@@ -71,7 +75,10 @@ impl AggOptions {
     /// [`AggOptions::default`].
     #[must_use]
     pub const fn new() -> Self {
-        AggOptions { skipna: true }
+        AggOptions {
+            skipna: true,
+            all_missing_null: false,
+        }
     }
 
     /// Sets [`AggOptions::skipna`]: skip NaN values (`true`, the default)
@@ -80,6 +87,15 @@ impl AggOptions {
     pub const fn skipna(mut self, skipna: bool) -> Self {
         self.skipna = skipna;
         self
+    }
+
+    /// Sets [`AggOptions::all_missing_null`]: `min` and `max` of a float
+    /// column or group without a value give null (`true`) instead of NaN
+    /// (`false`, the default).
+    #[must_use]
+    pub const fn all_missing_null(self, all_missing_null: bool) -> Self {
+        let _ = (self, all_missing_null);
+        panic!("not yet implemented: M5: NaN for min and max of all-missing floats")
     }
 }
 
@@ -375,6 +391,18 @@ impl Series {
     /// ```
     pub fn min(&self) -> Result<ScalarValue, RusticFramesError> {
         self.min_max(false)
+    }
+
+    /// Like [`Series::min`], with [`AggOptions`].
+    pub fn min_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
+        let _ = options;
+        todo!("M5: NaN for min and max of all-missing floats")
+    }
+
+    /// Like [`Series::max`], with [`AggOptions`].
+    pub fn max_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
+        let _ = options;
+        todo!("M5: NaN for min and max of all-missing floats")
     }
 
     /// Maximum non-null value, in the column's own type.

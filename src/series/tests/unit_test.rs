@@ -4262,3 +4262,84 @@ fn test_count_of_float16_skips_nan() {
     assert_eq!(s.count_with_options(CountMode::Valid, arrow), 2);
     assert_eq!(s.count_non_null(), 2);
 }
+
+// Whether `v` is a NaN of `dtype`'s float width.
+fn is_nan_scalar(v: &ScalarValue, f64_width: bool) -> bool {
+    match v {
+        ScalarValue::Float64(v) => f64_width && v.is_nan(),
+        ScalarValue::Float32(v) => !f64_width && v.is_nan(),
+        _ => false,
+    }
+}
+
+#[test]
+#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
+fn test_min_max_of_all_missing_floats_is_nan() {
+    use crate::AggOptions;
+    let f64_cols = [
+        Series::from("x", vec![f64::NAN, f64::NAN]),
+        Series::from("x", vec![None::<f64>, None]),
+        Series::from("x", vec![Some(f64::NAN), None, Some(f64::NAN)]),
+        Series::from("x", Vec::<f64>::new()),
+    ];
+    let f32_cols = [
+        Series::from("x", vec![f32::NAN]),
+        Series::from("x", vec![None::<f32>, None, None]),
+        Series::from("x", vec![None, Some(f32::NAN)]),
+        Series::from("x", Vec::<f32>::new()),
+    ];
+    for (cols, f64_width) in [(&f64_cols, true), (&f32_cols, false)] {
+        for s in cols {
+            for got in [
+                s.min().unwrap(),
+                s.max().unwrap(),
+                s.min_with(AggOptions::new()).unwrap(),
+                s.max_with(AggOptions::new()).unwrap(),
+                s.min_with(AggOptions::new().skipna(false)).unwrap(),
+                s.max_with(AggOptions::new().skipna(false)).unwrap(),
+            ] {
+                assert!(is_nan_scalar(&got, f64_width), "{s:?}: {got:?}");
+            }
+            // The Arrow opt-in keeps the old null.
+            let arrow = AggOptions::new().all_missing_null(true);
+            assert_eq!(s.min_with(arrow).unwrap(), ScalarValue::Null, "{s:?}");
+            assert_eq!(s.max_with(arrow).unwrap(), ScalarValue::Null, "{s:?}");
+        }
+    }
+    // A value, however small, wins over the missing ones, in either option.
+    let mixed = Series::from("x", vec![Some(f64::NAN), None, Some(-0.5), Some(f64::NAN)]);
+    for options in [AggOptions::new(), AggOptions::new().all_missing_null(true)] {
+        assert_eq!(mixed.min_with(options).unwrap(), ScalarValue::Float64(-0.5));
+        assert_eq!(mixed.max_with(options).unwrap(), ScalarValue::Float64(-0.5));
+    }
+    assert_eq!(mixed.min().unwrap(), ScalarValue::Float64(-0.5));
+    assert_eq!(mixed.max().unwrap(), ScalarValue::Float64(-0.5));
+}
+
+#[test]
+#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
+fn test_min_max_of_all_missing_non_floats_stay_null() {
+    use crate::AggOptions;
+    let nulls = [
+        Series::from("x", vec![None::<i32>, None]),
+        Series::from("x", vec![None::<i64>]),
+        Series::from("x", vec![None::<u8>, None]),
+        Series::from("x", Vec::<i64>::new()),
+        Series::new(
+            "x",
+            std::sync::Arc::new(arrow::array::Date32Array::from(vec![None, None])),
+        ),
+    ];
+    for s in &nulls {
+        for options in [
+            AggOptions::new(),
+            AggOptions::new().skipna(false),
+            AggOptions::new().all_missing_null(true),
+        ] {
+            assert_eq!(s.min_with(options).unwrap(), ScalarValue::Null, "{s:?}");
+            assert_eq!(s.max_with(options).unwrap(), ScalarValue::Null, "{s:?}");
+        }
+        assert_eq!(s.min().unwrap(), ScalarValue::Null);
+        assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    }
+}
