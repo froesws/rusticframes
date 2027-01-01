@@ -20,10 +20,16 @@ use crate::series::Series;
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
-/// [`Series::std_with`], [`Series::var_with`],
-/// [`Series::count_with_options`],
+/// [`Series::std_with`], [`Series::var_with`], [`Series::min_with`],
+/// [`Series::max_with`], [`Series::count_with_options`],
 /// [`GroupedDataFrame::sum_with`](crate::dataframe::groupby::GroupedDataFrame::sum_with),
-/// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with)
+/// [`GroupedDataFrame::mean_with`](crate::dataframe::groupby::GroupedDataFrame::mean_with),
+/// [`GroupedDataFrame::min_with`](crate::dataframe::groupby::GroupedDataFrame::min_with),
+/// [`GroupedDataFrame::max_with`](crate::dataframe::groupby::GroupedDataFrame::max_with),
+/// [`AggExpr::min_with`](crate::dataframe::groupby::AggExpr::min_with),
+/// [`AggExpr::max_with`](crate::dataframe::groupby::AggExpr::max_with),
+/// [`LazyGroupBy::min_with`](crate::lazy::LazyGroupBy::min_with),
+/// [`LazyGroupBy::max_with`](crate::lazy::LazyGroupBy::max_with)
 /// and
 /// [`GroupedDataFrame::count_with_options`](crate::dataframe::groupby::GroupedDataFrame::count_with_options).
 ///

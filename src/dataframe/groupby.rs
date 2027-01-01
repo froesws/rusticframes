@@ -33,8 +33,10 @@
 //! without a valid value sum to 0. `mean` returns a `Float64` column. `sum`
 //! and `mean` skip NaN values like nulls, as pandas does, unless
 //! [`AggOptions::skipna`] is `false`. `min` and `max` keep the aggregated
-//! column's data type, skip NaN, and return null for groups without a valid
-//! value. `count` counts the values of a column that are not missing (null,
+//! column's data type and skip NaN. A group without a valid value gives NaN
+//! in a float column, as in pandas, and null in any other;
+//! `AggOptions::all_missing_null(true)` gives null for floats too, as Arrow
+//! does. `count` counts the values of a column that are not missing (null,
 //! or NaN in a float column), like pandas, Arrow and SQL, and `size` the
 //! rows of each group; both are `Int64`. With `skipna` `false`, `count`
 //! takes NaN for a value, as Arrow does.

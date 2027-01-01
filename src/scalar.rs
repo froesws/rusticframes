@@ -24,7 +24,9 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ScalarValue {
-    /// No value (the aggregate of an empty or all-null column).
+    /// No value: `min` and `max` of an empty or all-null column that is not a
+    /// float one (for `Float32` and `Float64` they give NaN, unless
+    /// `AggOptions::all_missing_null(true)` asks for null).
     Null,
     /// A signed 8-bit integer.
     Int8(i8),
