@@ -51,6 +51,8 @@ pub mod io;
 mod kernels;
 pub mod lazy;
 pub mod numeric;
+#[cfg(test)]
+mod numeric_promotion_tests;
 pub mod scalar;
 pub mod series;
 #[cfg(test)]
