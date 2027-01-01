@@ -2,27 +2,27 @@
 //!
 //! Grouping gives every row a dense group id: groups are numbered
 //! `0..n_groups` in key order, and each row stores the id of its group (rows
-//! with a missing key form a group of their own, or belong to no group with
-//! `dropna`). Numeric keys are hashed as exact
+//! with a missing key belong to no group by default, as `dropna` is on, or
+//! form a group of their own without it). Numeric keys are hashed as exact
 //! total-order keys (see `utils::numeric_keys`), string keys as borrowed
 //! `&str`, so no `String` is allocated per row. Aggregations are then one
 //! sequential pass over the rows that updates one accumulator per group.
 //!
 //! Groups are emitted in deterministic key order (numerically for numeric
-//! keys; lexicographically by bytes for strings) with the missing-key group
-//! last, and the key column of aggregation results keeps the original
+//! keys; lexicographically by bytes for strings) with the missing-key group,
+//! when kept, last, and the key column of aggregation results keeps the original
 //! column's data type.
 //!
 //! # Missing keys
 //!
-//! As in pandas, a missing key is a value: by default (`dropna = false`) the
-//! rows with a missing key form one group per key combination, ordered after
-//! all the others, and its key in the result is null. In float columns null
-//! and NaN are the same missing value. [`GroupByOptions`] with
-//! `dropna = true` drops every row with a missing key in any key column
-//! instead (pandas' own default); with `nan_is_null = false` NaN is a value
-//! of its own (after every number, before the null group) and only nulls
-//! are missing.
+//! As in pandas, by default (`dropna = true`) every row with a missing key
+//! (null, or NaN in a float column) in any key column is dropped from the
+//! result. [`GroupByOptions`] with `dropna = false` keeps them instead: the
+//! rows with a missing key form one group per key combination, ordered
+//! after all the others, and its key in the result is null (pandas'
+//! `dropna=False`). In float columns null and NaN are the same missing
+//! value; with `nan_is_null = false` NaN is a value of its own (after every
+//! number, before the null group) and only nulls are missing.
 //!
 //! Values are accumulated in row order within each group, so results do not
 //! depend on the number of groups or threads. `sum` keeps the column's
@@ -258,8 +258,9 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
 
 /// Options for [`DataFrame::group_by_with`].
 ///
-/// The default matches [`DataFrame::group_by`]: missing keys form groups,
-/// and NaN is a missing key like null.
+/// The default matches [`DataFrame::group_by`] and pandas' `groupby`: rows
+/// with a missing key are dropped (`dropna` on), and NaN is a missing key
+/// like null. `dropna(false)` keeps the missing keys as a last group.
 ///
 /// Build it with [`GroupByOptions::new`] (or `default()`) and one method
 /// per field; the methods are `const`, so options can be constants.
@@ -269,16 +270,17 @@ fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> 
 /// ```
 /// use rusticframes::GroupByOptions;
 ///
-/// const DROPNA: GroupByOptions = GroupByOptions::new().dropna(true);
-/// assert!(DROPNA.dropna && DROPNA.nan_is_null);
+/// const KEEP: GroupByOptions = GroupByOptions::new().dropna(false);
+/// assert!(!KEEP.dropna && KEEP.nan_is_null);
+/// assert!(GroupByOptions::default().dropna);
 /// assert_eq!(GroupByOptions::new(), GroupByOptions::default());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct GroupByOptions {
     /// Drop the rows that have a missing key (null, or NaN in a float
-    /// column) in any key column, like pandas' default `dropna=True`. When
-    /// `false` (the default here), missing keys form a group that sorts
+    /// column) in any key column, like pandas' default `dropna=True` (the
+    /// default here). When `false`, missing keys form a group that sorts
     /// after all the others and whose key is null.
     pub dropna: bool,
     /// Treat NaN in float key columns as null (the default, as in pandas).
@@ -305,8 +307,8 @@ impl GroupByOptions {
         }
     }
 
-    /// Sets [`GroupByOptions::dropna`]: drop rows with a missing key (`true`)
-    /// or keep them as a group of their own (`false`, the default).
+    /// Sets [`GroupByOptions::dropna`]: drop rows with a missing key (`true`,
+    /// the default) or keep them as a group of their own (`false`).
     #[must_use]
     pub const fn dropna(mut self, dropna: bool) -> Self {
         self.dropna = dropna;
@@ -327,9 +329,10 @@ impl DataFrame {
     ///
     /// Returns a [`GroupedDataFrame`] that supports `count`, `size`, `sum`,
     /// `mean`, `min`, and `max` aggregation per group. Groups are emitted in
-    /// deterministic key order, with the group of missing keys (null, and NaN
-    /// in float columns) last and keyed by null, like pandas'
-    /// `dropna=False`; use [`DataFrame::group_by_with`] to drop them.
+    /// deterministic key order. Rows with a missing key (null, and NaN in
+    /// float columns) are dropped, like pandas' default `dropna=True`; use
+    /// [`DataFrame::group_by_with`] with `dropna(false)` to keep them as a
+    /// last group keyed by null.
     /// Returns an error for dtypes without grouping semantics.
     ///
     /// # Examples
@@ -353,9 +356,9 @@ impl DataFrame {
     /// Groups are emitted in lexicographic order of the keys, each column in
     /// its own `group_by` order (numeric ascending, booleans false before
     /// true, strings by bytes), a missing key (null, or NaN in a float
-    /// column) being the last value of its column. Missing keys are kept as
-    /// groups (pandas `dropna=False`); see [`DataFrame::group_by_with`] to
-    /// drop them. Aggregation results have one key column per grouping
+    /// column) being the last value of its column. Rows with a missing key
+    /// are dropped (pandas' default `dropna=True`); see
+    /// [`DataFrame::group_by_with`] to keep them as groups. Aggregation results have one key column per grouping
     /// column, in the given order, each keeping its data type (a missing key
     /// shows as null), followed by the aggregate column.
     ///
@@ -392,9 +395,9 @@ impl DataFrame {
     ///
     /// Behaves like [`DataFrame::group_by_columns`], which is
     /// `group_by_with(columns, GroupByOptions::default())`. With
-    /// `dropna: true`, a row with a missing key (null, or NaN in a float
-    /// column) in any key column belongs to no group, as in pandas'
-    /// default; with `dropna: false` missing keys form groups, ordered last
+    /// `dropna: true` (the default), a row with a missing key (null, or NaN
+    /// in a float column) in any key column belongs to no group, as in
+    /// pandas; with `dropna: false` missing keys form groups, ordered last
     /// in their column, and the key of such a group is null.
     /// With `nan_is_null: false`, NaN keys in float columns are values
     /// instead: they form their own group, ordered after every number and
