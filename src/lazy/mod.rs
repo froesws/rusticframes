@@ -613,13 +613,13 @@ impl LazyFrame {
     /// use rusticframes::{DataFrame, GroupByOptions, Series};
     ///
     /// let df = DataFrame::new(vec![Series::from("k", vec![Some(1i32), None, Some(1)])]).unwrap();
-    /// let drop = GroupByOptions::new().dropna(true);
-    /// let lf = df.lazy().group_by_with(&["k"], drop).size();
+    /// let keep = GroupByOptions::new().dropna(false);
+    /// let lf = df.lazy().group_by_with(&["k"], keep).size();
     /// assert_eq!(
     ///     lf.explain(),
-    ///     "AGGREGATE BY [k] [size()] (dropna=true)\n  DATAFRAME [k] (3 rows)\n"
+    ///     "AGGREGATE BY [k] [size()] (dropna=false)\n  DATAFRAME [k] (3 rows)\n"
     /// );
-    /// assert_eq!(lf.collect().unwrap().shape(), (1, 2));
+    /// assert_eq!(lf.collect().unwrap().shape(), (2, 2));
     /// ```
     pub fn group_by_with(&self, columns: &[&str], options: GroupByOptions) -> LazyGroupBy {
         LazyGroupBy {

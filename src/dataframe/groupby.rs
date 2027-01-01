@@ -300,7 +300,7 @@ impl GroupByOptions {
     #[must_use]
     pub const fn new() -> Self {
         GroupByOptions {
-            dropna: false,
+            dropna: true,
             nan_is_null: true,
         }
     }
@@ -413,19 +413,20 @@ impl DataFrame {
     /// let v = Series::from("v", vec![1i32, 2, 3, 4]);
     /// let df = DataFrame::new(vec![k, v]).unwrap();
     ///
-    /// let kept = df.group_by_with(&["k"], GroupByOptions::default()).unwrap();
+    /// let keep = GroupByOptions::new().dropna(false);
+    /// let kept = df.group_by_with(&["k"], keep).unwrap();
     /// let counts = kept.size().unwrap();
     /// assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     /// assert_eq!(counts.row(1).unwrap(), ["null", "2"]); // the NA group, last
     ///
-    /// let drop = GroupByOptions::new().dropna(true);
+    /// let drop = GroupByOptions::default();
     /// let dropped = df.group_by_with(&["k"], drop).unwrap();
     /// assert_eq!(dropped.size().unwrap().shape(), (1, 2));
     ///
     /// // NaN as a value: its own group before the null group.
     /// let x = Series::from("x", vec![Some(1.0f64), Some(f64::NAN), None]);
     /// let df = DataFrame::new(vec![x]).unwrap();
-    /// let nan_value = GroupByOptions::new().nan_is_null(false);
+    /// let nan_value = GroupByOptions::new().dropna(false).nan_is_null(false);
     /// let counts = df.group_by_with(&["x"], nan_value).unwrap().size().unwrap();
     /// assert_eq!(counts.row(1).unwrap(), ["NaN", "1"]);
     /// assert_eq!(counts.row(2).unwrap(), ["null", "1"]);

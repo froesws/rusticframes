@@ -129,7 +129,7 @@ fn test_the_null_key_group_is_kept_or_dropped_the_same_way() {
     let df = df();
     for dropna in [false, true] {
         let options = GroupByOptions::new().dropna(dropna);
-        let suffix = if dropna { " (dropna=true)" } else { "" };
+        let suffix = if dropna { "" } else { " (dropna=false)" };
         let cases = [
             ("c", col("c").is_null()),
             ("c", col("c").is_not_null()),

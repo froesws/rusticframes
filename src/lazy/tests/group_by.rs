@@ -425,16 +425,16 @@ fn test_explain() {
         format!("AGGREGATE BY [k] [size()]\n{base}")
     );
     assert_eq!(
-        explain(GroupByOptions::new().dropna(true)),
-        format!("AGGREGATE BY [k] [size()] (dropna=true)\n{base}")
+        explain(GroupByOptions::new().dropna(false)),
+        format!("AGGREGATE BY [k] [size()] (dropna=false)\n{base}")
     );
     assert_eq!(
         explain(GroupByOptions::new().nan_is_null(false)),
         format!("AGGREGATE BY [k] [size()] (nan_is_null=false)\n{base}")
     );
     assert_eq!(
-        explain(GroupByOptions::new().dropna(true).nan_is_null(false)),
-        format!("AGGREGATE BY [k] [size()] (dropna=true, nan_is_null=false)\n{base}")
+        explain(GroupByOptions::new().dropna(false).nan_is_null(false)),
+        format!("AGGREGATE BY [k] [size()] (dropna=false, nan_is_null=false)\n{base}")
     );
     // Nothing is validated: no key, no aggregate, unknown names.
     assert_eq!(

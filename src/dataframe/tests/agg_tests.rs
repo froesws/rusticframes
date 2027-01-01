@@ -580,7 +580,11 @@ fn test_count_skips_nulls_and_nan_like_pandas() {
     // The key itself can be counted: its missing group counts 0.
     let k = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let df = DataFrame::new(vec![k]).unwrap();
-    let counts = df.group_by("k").unwrap().count("k").unwrap();
+    let counts = df
+        .group_by_with(&["k"], GroupByOptions::new().dropna(false))
+        .unwrap()
+        .count("k")
+        .unwrap();
     assert_eq!(counts.column_names(), ["k", "k_count"]);
     assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     assert_eq!(counts.row(1).unwrap(), ["null", "0"]);

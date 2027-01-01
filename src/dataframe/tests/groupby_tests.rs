@@ -11,6 +11,12 @@ use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, GroupByOptions, Series};
 use std::collections::BTreeMap;
 
+// The options that keep the missing keys as a group (pandas `dropna=False`),
+// which are not the default.
+fn keep() -> GroupByOptions {
+    GroupByOptions::new().dropna(false)
+}
+
 fn as_str(rows: &[[&str; 2]]) -> Vec<Vec<String>> {
     rows.iter()
         .map(|r| r.iter().map(|s| s.to_string()).collect())
@@ -36,7 +42,7 @@ fn test_float_keys_nan_is_the_na_group_last_and_zeros_merge() {
         Series::from("v", vec![1i32; 8]),
     ])
     .unwrap();
-    let counts = df.group_by("k").unwrap().size().unwrap();
+    let counts = df.group_by_with(&["k"], keep()).unwrap().size().unwrap();
     // The zero group shows its first row's key (-0.0); NaN is the missing
     // key: last, shown as null.
     assert_eq!(
@@ -342,7 +348,7 @@ fn test_many_groups_match_a_row_by_row_reference() {
         }
     }
 
-    let g = df.group_by("k").unwrap();
+    let g = df.group_by_with(&["k"], keep()).unwrap();
     let (count, sum, mean) = (g.size().unwrap(), g.sum("v").unwrap(), g.mean("v").unwrap());
     let (min, max) = (g.min("v").unwrap(), g.max("v").unwrap());
     assert_eq!(count.shape().0, reference.len());
@@ -479,9 +485,9 @@ fn null_keys_frame() -> DataFrame {
 // Pandas `dropna=False`: NA is a value of its column, ordered last, and the
 // key columns show null for it.
 #[test]
-fn test_null_keys_form_groups_ordered_last_by_default() {
+fn test_null_keys_form_groups_ordered_last_without_dropna() {
     let df = null_keys_frame();
-    let g = df.group_by_columns(&["a", "b"]).unwrap();
+    let g = df.group_by_with(&["a", "b"], keep()).unwrap();
     assert_eq!(
         rows_of(&g.sum("v").unwrap()),
         vv(&[
@@ -502,15 +508,13 @@ fn test_null_keys_form_groups_ordered_last_by_default() {
             &["null", "null", "1"]
         ])
     );
-    // Explicit default options give the same result.
-    let same = df
-        .group_by_with(&["a", "b"], GroupByOptions::default())
-        .unwrap();
-    assert_eq!(
-        rows_of(&same.sum("v").unwrap()),
+    // `dropna` is the default: without the option the null rows are out.
+    let default = df.group_by_columns(&["a", "b"]).unwrap();
+    assert_ne!(
+        rows_of(&default.sum("v").unwrap()),
         rows_of(&g.sum("v").unwrap())
     );
-    assert!(!GroupByOptions::default().dropna);
+    assert!(GroupByOptions::default().dropna);
 }
 
 // Pandas default `dropna=True`: a null in any key column drops the row.
@@ -569,7 +573,7 @@ fn test_single_key_na_group_for_every_key_dtype() {
     for key in keys {
         let dtype = format!("{:?}", key.dtype());
         let df = DataFrame::new(vec![key, Series::from("v", vec![1i32, 2, 3, 4])]).unwrap();
-        let counts = df.group_by("k").unwrap().size().unwrap();
+        let counts = df.group_by_with(&["k"], keep()).unwrap().size().unwrap();
         assert_eq!(counts.shape(), (3, 2), "{dtype}");
         // Value order, then the NA group (rows 1 and 3), keyed by null.
         assert_eq!(counts.row(2).unwrap(), ["null", "2"], "{dtype}");
@@ -608,7 +612,7 @@ fn test_na_group_aggregates_like_any_other_group() {
         Series::from("v", vec![1.0f64, 2.0, 3.0, 4.0]),
     ])
     .unwrap();
-    let g = df.group_by("k").unwrap();
+    let g = df.group_by_with(&["k"], keep()).unwrap();
     assert_eq!(
         rows_of(&g.sum("v").unwrap()),
         vv(&[&["1", "4"], &["null", "6"]])
@@ -640,9 +644,13 @@ fn test_float_null_and_nan_share_one_na_group_keyed_by_null() {
         Series::from("v", vec![1i32, 2, 3, 4, 5]),
     ])
     .unwrap();
-    let one = df.group_by("a").unwrap().size().unwrap();
+    let one = df.group_by_with(&["a"], keep()).unwrap().size().unwrap();
     assert_eq!(rows_of(&one), vv(&[&["1", "1"], &["null", "4"]]));
-    let two = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
+    let two = df
+        .group_by_with(&["a", "b"], keep())
+        .unwrap()
+        .sum("v")
+        .unwrap();
     assert_eq!(
         rows_of(&two),
         vv(&[&["1", "1", "3"], &["null", "1", "3"], &["null", "2", "9"]])
@@ -669,7 +677,11 @@ fn test_nan_key_is_missing_and_sorts_last() {
         Series::from("v", vec![1i32, 2, 3, 4]),
     ])
     .unwrap();
-    let sum = df.group_by_columns(&["a", "b"]).unwrap().sum("v").unwrap();
+    let sum = df
+        .group_by_with(&["a", "b"], keep())
+        .unwrap()
+        .sum("v")
+        .unwrap();
     assert_eq!(
         rows_of(&sum),
         vv(&[&["1", "1", "2"], &["null", "1", "4"], &["null", "2", "4"]])
@@ -858,7 +870,7 @@ fn nan_frame() -> DataFrame {
 #[test]
 fn test_default_group_by_options() {
     let o = GroupByOptions::default();
-    assert!(!o.dropna);
+    assert!(o.dropna);
     assert!(o.nan_is_null);
 }
 
@@ -1405,7 +1417,7 @@ fn test_dense_integer_key_with_a_second_key() {
         })
         .collect();
     let got = df
-        .group_by_columns(&["k", "t"])
+        .group_by_with(&["k", "t"], keep())
         .unwrap()
         .agg(&[crate::AggExpr::size(), crate::AggExpr::min("row")])
         .unwrap();

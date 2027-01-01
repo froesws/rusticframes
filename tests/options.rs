@@ -67,7 +67,7 @@ fn builders_with_default_values_equal_default() {
         JoinOptions::default()
     );
     assert_eq!(
-        GroupByOptions::default().dropna(false).nan_is_null(true),
+        GroupByOptions::default().dropna(true).nan_is_null(true),
         GroupByOptions::default()
     );
 }
@@ -100,7 +100,7 @@ fn options_are_equal_and_hash_by_their_fields() {
         .collect();
     assert_eq!(groups.len(), 4);
     assert_ne!(
-        GroupByOptions::default().dropna(true),
+        GroupByOptions::default().dropna(false),
         GroupByOptions::default()
     );
 }

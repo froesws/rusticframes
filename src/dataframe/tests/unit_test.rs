@@ -980,7 +980,8 @@ fn test_groupby_string_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some("a"), None, Some("a")]);
     let val = Series::from("v", vec![1i32, 2, 3]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let grouped = df.group_by("k").unwrap();
+    let keep = crate::GroupByOptions::new().dropna(false);
+    let grouped = df.group_by_with(&["k"], keep).unwrap();
     let counts = grouped.size().unwrap();
     assert_eq!(counts.shape().0, 2);
     assert_eq!(counts.row(1).unwrap(), ["null", "1"]);
@@ -1993,7 +1994,8 @@ fn test_groupby_numeric_null_keys_form_a_group() {
     let key = Series::from("k", vec![Some(1i32), None, Some(1)]);
     let val = Series::from("v", vec![10i32, 20, 30]);
     let df = DataFrame::new(vec![key, val]).unwrap();
-    let counts = df.group_by("k").unwrap().size().unwrap();
+    let keep = crate::GroupByOptions::new().dropna(false);
+    let counts = df.group_by_with(&["k"], keep).unwrap().size().unwrap();
     assert_eq!(counts.shape().0, 2);
     assert_eq!(counts.row(0).unwrap(), ["1", "2"]);
     assert_eq!(counts.row(1).unwrap(), ["null", "1"]);

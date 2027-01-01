@@ -79,7 +79,6 @@ fn aggs() -> Vec<AggExpr> {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_dropna_is_on_by_default() {
     assert!(GroupByOptions::default().dropna);
     assert!(GroupByOptions::new().dropna);
@@ -89,7 +88,6 @@ fn test_dropna_is_on_by_default() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_default_group_by_drops_null_and_nan_keys() {
     let df = frame();
     // NaN and null keys are missing: rows 1, 2, 4 and 6 are out.
@@ -107,7 +105,6 @@ fn test_default_group_by_drops_null_and_nan_keys() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_default_aggregates_cover_only_the_kept_rows() {
     let df = frame();
     let out = df.group_by("k").unwrap().agg(&aggs()).unwrap();
@@ -143,7 +140,6 @@ fn test_dropna_false_keeps_the_missing_keys_as_the_last_group() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_default_group_by_on_several_keys_drops_a_row_missing_any_key() {
     let df = frame();
     // Rows 1 to 4 and 6 have a missing key; rows 0, 5 (1, x) and 7 (2, y) stay.
@@ -176,7 +172,6 @@ fn test_default_group_by_on_several_keys_drops_a_row_missing_any_key() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_default_dropna_with_nan_as_a_key_drops_only_the_nulls() {
     let df = frame();
     let g = df
@@ -194,7 +189,6 @@ fn test_default_dropna_with_nan_as_a_key_drops_only_the_nulls() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_default_group_by_of_keys_that_are_all_missing_is_empty_with_the_schema() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![None, Some(NAN), None]),
@@ -223,7 +217,6 @@ fn test_default_group_by_of_keys_that_are_all_missing_is_empty_with_the_schema()
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_lazy_group_by_drops_missing_keys_by_default() {
     for df in [frame(), repeated(6)] {
         for keys in [&["k"][..], &["s"], &["k", "s"]] {
@@ -255,7 +248,6 @@ fn test_lazy_group_by_drops_missing_keys_by_default() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_a_filter_over_a_default_group_by_on_the_key_gives_the_eager_frame() {
     let df = repeated(3);
     for p in [
@@ -289,7 +281,6 @@ fn test_a_filter_over_a_default_group_by_on_the_key_gives_the_eager_frame() {
 // Whatever the morsel cut and the pool, the merge of partial group-bys
 // drops the missing keys, with every rewrite and with none.
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_streamed_default_group_by_drops_missing_keys_in_every_morsel_cut() {
     let df = repeated(3);
     for keys in [&["k"][..], &["s"], &["k", "s"]] {
@@ -310,7 +301,6 @@ fn test_streamed_default_group_by_drops_missing_keys_in_every_morsel_cut() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_streamed_parquet_group_by_drops_missing_keys_by_default() {
     let df = repeated(3);
     for (group_rows, offset_index) in [(3, true), (7, false), (24, true)] {
@@ -345,7 +335,6 @@ fn test_streamed_parquet_group_by_drops_missing_keys_by_default() {
 }
 
 #[test]
-#[ignore = "M5: dropna default not implemented yet"]
 fn test_explain_prints_dropna_only_when_it_is_off() {
     let df = frame();
     let explain = |options| df.lazy().group_by_with(&["k"], options).size().explain();

@@ -4,7 +4,7 @@
 //! error for the others.
 
 use crate::utils::numeric_keys;
-use crate::{AggOptions, DataFrame, RusticFramesError, ScalarValue, Series};
+use crate::{AggOptions, DataFrame, GroupByOptions, RusticFramesError, ScalarValue, Series};
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array};
 use arrow::datatypes::{DataType, TimeUnit};
 use std::sync::Arc;
@@ -347,7 +347,11 @@ fn test_group_by_keys_per_dtype() {
     for dtype in numbers().into_iter().chain(temporal()) {
         let keys = Series::new("k", array(&dtype, &[Some(5), Some(3), Some(5), None]));
         let df = DataFrame::new(vec![keys, Series::from("x", vec![1i32; 4])]).unwrap();
-        let out = df.group_by("k").unwrap().size().unwrap();
+        let out = df
+            .group_by_with(&["k"], GroupByOptions::new().dropna(false))
+            .unwrap()
+            .size()
+            .unwrap();
         let want = array(&dtype, &[Some(3), Some(5), None]);
         assert_eq!(out.columns()[0].data(), &want, "{dtype:?}");
         let counts: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 1]));
