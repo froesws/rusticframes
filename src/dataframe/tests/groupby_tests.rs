@@ -4,8 +4,9 @@
 //! the corners a rewrite could silently change: special key values, group
 //! order, nulls and NaN in the aggregated column, the order in which values
 //! are summed, empty inputs, and the parallel path. Missing keys (null, and
-//! NaN in float columns) form a group ordered last with a null key, unless
-//! `GroupByOptions::dropna` drops them (pandas `dropna=False` / `True`).
+//! NaN in float columns) form a group ordered last with a null key only with
+//! `GroupByOptions::dropna(false)` (pandas `dropna=False`); by default they
+//! are dropped.
 
 use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, GroupByOptions, Series};
