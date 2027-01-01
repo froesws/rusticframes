@@ -90,7 +90,6 @@ fn by_method(column: &Series, op: BinaryOp, value: ScalarValue) -> Series {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn null_scalar_without_nulls_in_the_column() {
     for column in columns(false) {
         for op in OPS {
@@ -105,7 +104,6 @@ fn null_scalar_without_nulls_in_the_column() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn null_elements_stay_null() {
     for column in columns(true) {
         for op in OPS {
@@ -122,7 +120,6 @@ fn null_elements_stay_null() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn borrowed_and_owned_null_agree() {
     let column = columns(true).remove(1);
     for op in OPS {
@@ -142,7 +139,6 @@ fn borrowed_and_owned_null_agree() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn nan_is_not_null() {
     // NaN is a float value, not a null: against a null scalar it is false
     // for `==` and true for `!=`, like every other float.
@@ -158,7 +154,6 @@ fn nan_is_not_null() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn empty_and_all_null_columns() {
     let empty = series(Arc::new(Int32Array::from(Vec::<i32>::new())));
     for op in OPS {
@@ -174,7 +169,6 @@ fn empty_and_all_null_columns() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn long_and_sliced_columns() {
     // Past the kernels' block sizes, and at an offset.
     let values = (0..70_001).map(|i| (i % 7 != 3).then_some(i));
@@ -191,7 +185,6 @@ fn long_and_sliced_columns() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn arrow_option_gives_null_everywhere() {
     let arrow = CompareOptions::new().null_scalar_is_null(true);
     assert!(arrow.null_scalar_is_null);
@@ -208,14 +201,12 @@ fn arrow_option_gives_null_everywhere() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn default_options_are_pandas() {
     assert_eq!(CompareOptions::default(), CompareOptions::new());
     assert!(!CompareOptions::new().null_scalar_is_null);
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn non_null_scalars_are_unchanged_by_the_options() {
     let column = columns(true).remove(1);
     let arrow = CompareOptions::new().null_scalar_is_null(true);
@@ -237,7 +228,6 @@ fn non_null_scalars_are_unchanged_by_the_options() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn compare_with_rejects_other_operators() {
     let column = columns(false).remove(1);
     for op in [BinaryOp::Add, BinaryOp::And, BinaryOp::Or, BinaryOp::Rem] {
@@ -257,7 +247,6 @@ fn compare_with_rejects_other_operators() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn a_null_scalar_filters_like_pandas() {
     let df = DataFrame::new(vec![
         Series::from("k", vec![1i32, 2, 3]),
@@ -280,7 +269,6 @@ fn a_null_scalar_filters_like_pandas() {
 }
 
 #[test]
-#[ignore = "M5: comparison with null scalars not implemented yet"]
 fn mismatched_scalars_are_still_errors() {
     let s = Series::from("x", vec![1i64, 2]);
     assert!(s.equal(ScalarValue::Int32(1)).is_err());

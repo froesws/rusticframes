@@ -6,9 +6,14 @@
 //! Float comparisons follow IEEE and pandas: `-0.0 == 0.0`, and every comparison
 //! with NaN is `false` except `!=`, which is `true` (so `NaN == NaN` is `false`).
 //! Nulls stay null.
+//!
+//! Comparing with [`ScalarValue::Null`](crate::ScalarValue::Null) follows pandas:
+//! `false` for `==`, `<`, `<=`, `>` and `>=` and `true` for `!=` (null where
+//! the column itself is null); [`CompareOptions`] gives Arrow's all-null result.
 
 use crate::dtype::{is_float, with_primitive_type};
 use crate::error::RusticFramesError;
+use crate::expr::BinaryOp;
 use crate::kernels::cmp::{CmpElem, CmpOp};
 use crate::kernels::{self, SimdLevel, simd_level};
 use crate::series::Series;
@@ -21,6 +26,21 @@ use arrow::error::ArrowError;
 /// Options for [`Series::compare_with`].
 ///
 /// The defaults are pandas' behaviour; the other settings give Arrow's.
+///
+/// # Examples
+///
+/// ```
+/// use rusticframes::{BinaryOp, CompareOptions, ScalarValue, Series};
+///
+/// let s = Series::from("x", vec![1i32, 2]);
+/// // pandas: nothing equals a missing value, everything differs from it.
+/// let eq = s.equal(ScalarValue::Null).unwrap();
+/// assert_eq!(eq, Series::from("x", vec![false, false]));
+/// // Arrow: comparing with a null gives null.
+/// let arrow = CompareOptions::new().null_scalar_is_null(true);
+/// let eq = s.compare_with(BinaryOp::Eq, ScalarValue::Null, arrow).unwrap();
+/// assert_eq!(eq.data().null_count(), 2);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CompareOptions {
@@ -70,8 +90,30 @@ pub(crate) fn compare(
     rhs: &dyn Datum,
     op: CmpOp,
 ) -> Result<BooleanArray, RusticFramesError> {
-    let level = simd_level();
+    compare_with_options(lhs, rhs, op, CompareOptions::new())
+}
+
+/// [`compare`] with [`CompareOptions`]. A null scalar (a `Null`-typed
+/// operand) is not compared with anything: the result is `false`, or `true`
+/// for `!=`, wherever the column is not null, and null where it is; with
+/// `null_scalar_is_null`, null everywhere.
+pub(crate) fn compare_with_options(
+    lhs: &Series,
+    rhs: &dyn Datum,
+    op: CmpOp,
+    options: CompareOptions,
+) -> Result<BooleanArray, RusticFramesError> {
     let (right, is_scalar) = rhs.get();
+    if is_scalar && right.data_type() == &DataType::Null {
+        let len = lhs.len();
+        if options.null_scalar_is_null {
+            return Ok(BooleanArray::new_null(len));
+        }
+        let value = matches!(op, CmpOp::Ne);
+        let values = BooleanBuffer::collect_bool(len, |_| value);
+        return Ok(BooleanArray::new(values, lhs.data().logical_nulls()));
+    }
+    let level = simd_level();
     let left: &dyn Array = lhs.data().as_ref();
     if let Some(mask) = kernel_compare(level, left, right, is_scalar, op) {
         return Ok(mask);
@@ -176,14 +218,39 @@ impl Series {
     /// `LtEq`, `Gt` or `GtEq`; any other operator is an error) and
     /// [`CompareOptions`]. With the default options it is the method of the
     /// same operator ([`Series::equal`], [`Series::less_than`], ...).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{BinaryOp, CompareOptions, ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![1i32, 2, 3]);
+    /// let ne = s
+    ///     .compare_with(BinaryOp::NotEq, ScalarValue::Null, CompareOptions::new())
+    ///     .unwrap();
+    /// assert_eq!(ne, Series::from("x", vec![true, true, true]));
+    /// ```
     pub fn compare_with(
         &self,
         op: crate::BinaryOp,
         value: impl crate::IntoDatum,
         options: CompareOptions,
     ) -> Result<Series, RusticFramesError> {
-        let _ = (op, value, options);
-        todo!("M5: comparison with null scalars")
+        let op = match op {
+            BinaryOp::Eq => CmpOp::Eq,
+            BinaryOp::NotEq => CmpOp::Ne,
+            BinaryOp::Lt => CmpOp::Lt,
+            BinaryOp::LtEq => CmpOp::Le,
+            BinaryOp::Gt => CmpOp::Gt,
+            BinaryOp::GtEq => CmpOp::Ge,
+            other => {
+                return Err(RusticFramesError::OperationNotSupported(format!(
+                    "{other:?} is not a comparison"
+                )));
+            }
+        };
+        let mask = compare_with_options(self, &value.into_datum(), op, options)?;
+        Ok(Series::new(self.name(), std::sync::Arc::new(mask)))
     }
 
     impl_comparison_op!(

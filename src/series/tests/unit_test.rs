@@ -3655,12 +3655,10 @@ fn test_scalar_operand_from_an_aggregate() {
 }
 
 #[test]
-fn test_scalar_operand_type_mismatch_and_null_are_errors() {
+fn test_scalar_operand_type_mismatch_is_an_error() {
     let s = Series::from("x", vec![1i64, 2]);
     assert!(s.equal(ScalarValue::Int32(1)).is_err());
     assert!(s.equal(ScalarValue::Float64(1.0)).is_err());
-    assert!(s.equal(ScalarValue::Null).is_err());
-    assert!(s.greater_than(&ScalarValue::Null).is_err());
 }
 
 // pandas' `skipna=True`: NaN in a float column is skipped like a null by

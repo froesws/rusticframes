@@ -186,8 +186,10 @@ scalar_from!(
 /// A `ScalarValue` is a comparison operand for [`Series::equal`],
 /// [`Series::greater_than`] and the other comparison methods, compared in
 /// its own type: the column must have that same type (as with
-/// [`crate::Numeric`]), and comparing with [`ScalarValue::Null`] returns an
-/// error.
+/// [`crate::Numeric`]). Comparing with [`ScalarValue::Null`] gives `false`
+/// for `==`, `<`, `<=`, `>` and `>=` and `true` for `!=`, as in pandas (null
+/// where the column is null); see [`crate::CompareOptions`] for Arrow's
+/// all-null result.
 ///
 /// # Examples
 ///
@@ -215,7 +217,7 @@ impl crate::IntoDatum for &ScalarValue {
 
     fn into_datum(self) -> Self::Datum {
         // Null has no type to compare in: a Null-typed operand, which the
-        // comparison kernels reject for every other column type.
+        // comparison handles before the kernels.
         let array = self
             .to_array()
             .unwrap_or_else(|| arrow::array::new_null_array(&DataType::Null, 1));
