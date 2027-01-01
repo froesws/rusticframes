@@ -434,18 +434,17 @@ fn test_float_min_max_at_the_identity() {
     assert_eq!(f32s.min().unwrap(), ScalarValue::Float32(f32::INFINITY));
     // One with only NaN and nulls has none: NaN, or null for Arrow.
     let arrow = AggOptions::new().all_missing_null(true);
-    for nan in [
-        Series::from("x", vec![f64::NAN, f64::NAN]),
-        Series::from("x", vec![Some(f32::NAN), None]),
+    for (nan, is_f32) in [
+        (Series::from("x", vec![f64::NAN, f64::NAN]), false),
+        (Series::from("x", vec![Some(f32::NAN), None]), true),
     ] {
-        assert!(
-            matches!(nan.min().unwrap(), ScalarValue::Float64(v) if v.is_nan())
-                || matches!(nan.min().unwrap(), ScalarValue::Float32(v) if v.is_nan())
-        );
-        assert!(
-            matches!(nan.max().unwrap(), ScalarValue::Float64(v) if v.is_nan())
-                || matches!(nan.max().unwrap(), ScalarValue::Float32(v) if v.is_nan())
-        );
+        for got in [nan.min().unwrap(), nan.max().unwrap()] {
+            match got {
+                ScalarValue::Float32(v) => assert!(is_f32 && v.is_nan()),
+                ScalarValue::Float64(v) => assert!(!is_f32 && v.is_nan()),
+                other => panic!("expected NaN, got {other:?}"),
+            }
+        }
         assert_eq!(nan.min_with(arrow).unwrap(), ScalarValue::Null);
         assert_eq!(nan.max_with(arrow).unwrap(), ScalarValue::Null);
     }
