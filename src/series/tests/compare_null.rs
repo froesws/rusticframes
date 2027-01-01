@@ -411,3 +411,60 @@ fn null_columns_compared_with_columns_stay_null() {
     let got = left.equal(right.data().clone()).unwrap();
     assert_eq!(mask(&got), [None]);
 }
+
+// Columns whose nulls are not (only) in the array's own null buffer:
+// a dictionary with a null among its values, run-end encoded, `Null`-typed,
+// and the wider string and decimal types.
+fn encoded_columns() -> Vec<Series> {
+    use arrow::array::{
+        Decimal128Array, DictionaryArray, LargeStringArray, NullArray, RunArray, StringArray,
+    };
+    use arrow::datatypes::Int32Type;
+    let values = StringArray::from(vec![Some("a"), None, Some("c")]);
+    let keys = Int32Array::from(vec![0, 1, 2, 1, 0]);
+    let dictionary = DictionaryArray::<Int32Type>::try_new(keys, Arc::new(values)).unwrap();
+    let ends = Int32Array::from(vec![2, 3, 5]);
+    let run_values = Int32Array::from(vec![Some(1), None, Some(3)]);
+    let runs = RunArray::<Int32Type>::try_new(&ends, &run_values).unwrap();
+    vec![
+        series(Arc::new(dictionary)),
+        series(Arc::new(runs)),
+        series(Arc::new(NullArray::new(5))),
+        series(Arc::new(LargeStringArray::from(vec![
+            Some("a"),
+            None,
+            Some("c"),
+            None,
+            Some("e"),
+        ]))),
+        series(Arc::new(
+            Decimal128Array::from(vec![Some(1), None, Some(3), None, Some(5)])
+                .with_precision_and_scale(10, 2)
+                .unwrap(),
+        )),
+    ]
+}
+
+#[test]
+fn encoded_and_null_typed_columns_follow_pandas() {
+    let arrow = CompareOptions::new().null_scalar_is_null(true);
+    for column in encoded_columns() {
+        let nulls = column.data().logical_nulls();
+        let is_null = |i: usize| nulls.as_ref().is_some_and(|n| n.is_null(i));
+        for op in OPS {
+            let want: Vec<Option<bool>> = (0..column.len())
+                .map(|i| (!is_null(i)).then_some(op == BinaryOp::NotEq))
+                .collect();
+            let got = by_method(&column, op, ScalarValue::Null);
+            assert_eq!(mask(&got), want, "{:?} {op:?}", column.dtype());
+            assert_eq!(got.name(), "x");
+            let got = column.compare_with(op, ScalarValue::Null, arrow).unwrap();
+            assert_eq!(
+                got.data().null_count(),
+                column.len(),
+                "{:?}",
+                column.dtype()
+            );
+        }
+    }
+}
