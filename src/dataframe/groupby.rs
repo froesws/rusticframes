@@ -198,6 +198,38 @@ where
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
 }
 
+// The column `column` of an aggregate `agg`, with NaN for the nulls of a
+// `min` or `max` of a float column, unless `all_missing_null`: a null there
+// is a group without a value (the winners skip NaN and nulls), which
+// pandas gives NaN. Other columns are returned as they are.
+fn with_nan_for_all_missing(column: Series, agg: &AggExpr) -> Series {
+    use arrow::array::{Array, AsArray};
+    fn fill<T: ArrowPrimitiveType>(a: &PrimitiveArray<T>, nan: T::Native) -> ArrayRef {
+        let values = a.values();
+        Arc::new(PrimitiveArray::<T>::from_iter_values(
+            (0..a.len()).map(|i| if a.is_null(i) { nan } else { values[i] }),
+        ))
+    }
+    if !matches!(agg.kind, AggKind::Min | AggKind::Max)
+        || agg.options.all_missing_null
+        || column.data().null_count() == 0
+    {
+        return column;
+    }
+    let data = match column.dtype() {
+        DataType::Float32 => fill(
+            column.data().as_ref().as_primitive::<Float32Type>(),
+            f32::NAN,
+        ),
+        DataType::Float64 => fill(
+            column.data().as_ref().as_primitive::<Float64Type>(),
+            f64::NAN,
+        ),
+        _ => return column,
+    };
+    column.with_data(data)
+}
+
 // `keys` with every NaN turned into null, for float arrays that hold a NaN;
 // `None` when there is nothing to change.
 fn nan_as_null(keys: &arrow::array::ArrayRef) -> Option<arrow::array::ArrayRef> {
@@ -601,26 +633,24 @@ impl AggExpr {
 
     /// The minimum of `column` per group, as [`GroupedDataFrame::min`].
     pub fn min(column: &str) -> AggExpr {
-        AggExpr::new(AggKind::Min, Some(column), AggOptions::new())
+        AggExpr::min_with(column, AggOptions::new())
     }
 
     /// The maximum of `column` per group, as [`GroupedDataFrame::max`].
     pub fn max(column: &str) -> AggExpr {
-        AggExpr::new(AggKind::Max, Some(column), AggOptions::new())
+        AggExpr::max_with(column, AggOptions::new())
     }
 
     /// The minimum of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::min_with`].
     pub fn min_with(column: &str, options: AggOptions) -> AggExpr {
-        let _ = (column, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        AggExpr::new(AggKind::Min, Some(column), options)
     }
 
     /// The maximum of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::max_with`].
     pub fn max_with(column: &str, options: AggOptions) -> AggExpr {
-        let _ = (column, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        AggExpr::new(AggKind::Max, Some(column), options)
     }
 
     /// Names the result column `name` instead of the default name.
@@ -657,6 +687,9 @@ impl fmt::Display for AggExpr {
         }
         if self.options.skipna != AggOptions::new().skipna {
             write!(f, ", skipna={}", self.options.skipna)?;
+        }
+        if self.options.all_missing_null != AggOptions::new().all_missing_null {
+            write!(f, ", all_missing_null={}", self.options.all_missing_null)?;
         }
         match self.kind {
             AggKind::Count(CountMode::Null) => f.write_str(", mode=null")?,
@@ -714,7 +747,7 @@ impl GroupedDataFrame {
 
     // The column of one aggregate, named `name`.
     fn aggregate(&self, agg: &AggExpr, name: &str) -> Result<Series, RusticFramesError> {
-        Ok(self.state(agg)?.column(name))
+        Ok(with_nan_for_all_missing(self.state(agg)?.column(name), agg))
     }
 
     // Typed min/max: picks the winning row of each group by exact native
@@ -1140,8 +1173,7 @@ impl GroupedDataFrame {
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (column_name, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.agg_one(AggExpr::min_with(column_name, options))
     }
 
     /// Like [`GroupedDataFrame::max`], with [`AggOptions`].
@@ -1150,7 +1182,6 @@ impl GroupedDataFrame {
         column_name: &str,
         options: AggOptions,
     ) -> Result<DataFrame, RusticFramesError> {
-        let _ = (column_name, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.agg_one(AggExpr::max_with(column_name, options))
     }
 }

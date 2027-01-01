@@ -123,7 +123,6 @@ fn all_aggs(options: AggOptions) -> Vec<AggExpr> {
 }
 
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_grouped_min_max_of_all_missing_floats_is_nan() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -173,7 +172,6 @@ fn test_grouped_min_max_of_all_missing_floats_is_nan() {
 }
 
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_grouped_min_max_of_all_missing_non_floats_stay_null() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -200,7 +198,6 @@ fn test_grouped_min_max_of_all_missing_non_floats_stay_null() {
 // files, in every morsel cut, give the eager frame bit for bit, with the
 // options that give NaN and null.
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_lazy_and_streamed_min_max_of_all_missing_floats_match_eager() {
     let df = frame();
     for options in [AggOptions::new(), AggOptions::new().skipna(false), arrow()] {
@@ -226,7 +223,6 @@ fn test_lazy_and_streamed_min_max_of_all_missing_floats_match_eager() {
 }
 
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_streamed_parquet_min_max_of_all_missing_floats_match_eager() {
     let df = frame();
     for (group_rows, offset_index) in [(3, true), (7, false), (20, true)] {
@@ -250,7 +246,6 @@ fn test_streamed_parquet_min_max_of_all_missing_floats_match_eager() {
 // any thread count, with every rewrite and with none, and with the rows
 // in reverse order (the all-missing morsels of `a` and `b` swap places).
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_merged_min_max_ignore_all_missing_morsels() {
     let mut reversed = ROWS;
     reversed.reverse();

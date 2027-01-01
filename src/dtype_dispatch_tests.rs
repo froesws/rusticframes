@@ -5,7 +5,7 @@
 
 use crate::utils::numeric_keys;
 use crate::{AggOptions, DataFrame, RusticFramesError, ScalarValue, Series};
-use arrow::array::{Array, ArrayRef, Int64Array};
+use arrow::array::{Array, ArrayRef, AsArray, Int64Array};
 use arrow::datatypes::{DataType, TimeUnit};
 use std::sync::Arc;
 
@@ -185,8 +185,19 @@ fn test_series_min_max_per_dtype() {
         assert_eq!(s.min().unwrap(), scalar(&dtype, 1), "{dtype:?}");
         assert_eq!(s.max().unwrap(), scalar(&dtype, 3), "{dtype:?}");
         let empty = series(&dtype, &[None, None]);
-        assert_eq!(empty.min().unwrap(), ScalarValue::Null, "{dtype:?}");
-        assert_eq!(empty.max().unwrap(), ScalarValue::Null, "{dtype:?}");
+        // Floats without a value give NaN, every other dtype null.
+        let none = match dtype {
+            DataType::Float32 => ScalarValue::Float32(f32::NAN),
+            DataType::Float64 => ScalarValue::Float64(f64::NAN),
+            _ => ScalarValue::Null,
+        };
+        for got in [empty.min().unwrap(), empty.max().unwrap()] {
+            match (&got, &none) {
+                (ScalarValue::Float32(a), ScalarValue::Float32(_)) => assert!(a.is_nan()),
+                (ScalarValue::Float64(a), ScalarValue::Float64(_)) => assert!(a.is_nan()),
+                _ => assert_eq!(got, none, "{dtype:?}"),
+            }
+        }
     }
     for dtype in others() {
         let s = series(&dtype, &VALUES);
@@ -284,9 +295,19 @@ fn test_group_mean_per_dtype() {
 fn test_group_min_max_per_dtype() {
     for dtype in numbers().into_iter().chain(temporal()) {
         let g = grouped(&dtype).group_by("k").unwrap();
+        // Group `c` has no value: null, but NaN in a float column.
         let min = aggregate(&g.min("v").unwrap());
-        assert_eq!(&min, &array(&dtype, &[Some(3), Some(1), None]), "{dtype:?}");
         let max = aggregate(&g.max("v").unwrap());
+        if FLOATS.contains(&dtype) {
+            for (got, want) in [(&min, [3.0, 1.0]), (&max, [3.0, 2.0])] {
+                let got = arrow::compute::cast(got, &DataType::Float64).unwrap();
+                let got = got.as_primitive::<arrow::datatypes::Float64Type>();
+                assert_eq!([got.value(0), got.value(1)], want, "{dtype:?}");
+                assert!(got.is_valid(2) && got.value(2).is_nan(), "{dtype:?}");
+            }
+            continue;
+        }
+        assert_eq!(&min, &array(&dtype, &[Some(3), Some(1), None]), "{dtype:?}");
         assert_eq!(&max, &array(&dtype, &[Some(3), Some(2), None]), "{dtype:?}");
     }
     for dtype in others() {
@@ -405,18 +426,28 @@ fn test_number_literals_next_to_each_number_dtype() {
 #[test]
 fn test_float_min_max_at_the_identity() {
     // A float column whose extreme is the kernel's identity (an infinity)
-    // still has that value; one with only NaN has none.
+    // still has that value.
     let f64s = Series::from("x", vec![f64::NEG_INFINITY, f64::NAN]);
     assert_eq!(f64s.min().unwrap(), ScalarValue::Float64(f64::NEG_INFINITY));
     assert_eq!(f64s.max().unwrap(), ScalarValue::Float64(f64::NEG_INFINITY));
     let f32s = Series::from("x", vec![f32::INFINITY, f32::NAN]);
     assert_eq!(f32s.min().unwrap(), ScalarValue::Float32(f32::INFINITY));
+    // One with only NaN and nulls has none: NaN, or null for Arrow.
+    let arrow = AggOptions::new().all_missing_null(true);
     for nan in [
         Series::from("x", vec![f64::NAN, f64::NAN]),
         Series::from("x", vec![Some(f32::NAN), None]),
     ] {
-        assert_eq!(nan.min().unwrap(), ScalarValue::Null);
-        assert_eq!(nan.max().unwrap(), ScalarValue::Null);
+        assert!(
+            matches!(nan.min().unwrap(), ScalarValue::Float64(v) if v.is_nan())
+                || matches!(nan.min().unwrap(), ScalarValue::Float32(v) if v.is_nan())
+        );
+        assert!(
+            matches!(nan.max().unwrap(), ScalarValue::Float64(v) if v.is_nan())
+                || matches!(nan.max().unwrap(), ScalarValue::Float32(v) if v.is_nan())
+        );
+        assert_eq!(nan.min_with(arrow).unwrap(), ScalarValue::Null);
+        assert_eq!(nan.max_with(arrow).unwrap(), ScalarValue::Null);
     }
     // Integers have no NaN: their identity is an ordinary value.
     let ints = Series::from("x", vec![i64::MIN]);

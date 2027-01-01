@@ -1430,10 +1430,10 @@ fn test_min_max_nan_position_independent() {
 }
 
 #[test]
-fn test_min_max_all_nan_returns_none() {
+fn test_min_max_all_nan_returns_nan() {
     let s = Series::from("x", vec![f64::NAN, f64::NAN]);
-    assert_eq!(s.min().unwrap(), ScalarValue::Null);
-    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    assert!(is_nan_scalar(&s.min().unwrap(), true));
+    assert!(is_nan_scalar(&s.max().unwrap(), true));
 }
 
 #[test]
@@ -2548,8 +2548,8 @@ fn test_min_max_float64_chunk_boundaries_with_nan() {
         let min = s.min().unwrap();
         let max = s.max().unwrap();
         if len == 0 {
-            assert_eq!(min, ScalarValue::Null);
-            assert_eq!(max, ScalarValue::Null);
+            assert!(is_nan_scalar(&min, true));
+            assert!(is_nan_scalar(&max, true));
         } else {
             assert_eq!(min, ScalarValue::Float64(-500.0));
             assert_eq!(max, ScalarValue::Float64(len as f64 - 1.0 - 500.0));
@@ -2561,8 +2561,8 @@ fn test_min_max_float64_chunk_boundaries_with_nan() {
 fn test_min_max_float64_all_nan_chunked() {
     let vals: Vec<f64> = vec![f64::NAN; 9];
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), ScalarValue::Null);
-    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    assert!(is_nan_scalar(&s.min().unwrap(), true));
+    assert!(is_nan_scalar(&s.max().unwrap(), true));
 }
 
 #[test]
@@ -2665,8 +2665,8 @@ fn test_min_max_above_parallel_threshold_with_nan_and_nulls() {
 fn test_min_max_above_parallel_threshold_all_nan() {
     let vals: Vec<f64> = vec![f64::NAN; 200_000];
     let s = Series::from("x", vals);
-    assert_eq!(s.min().unwrap(), ScalarValue::Null);
-    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    assert!(is_nan_scalar(&s.min().unwrap(), true));
+    assert!(is_nan_scalar(&s.max().unwrap(), true));
 }
 
 #[test]
@@ -3412,10 +3412,10 @@ fn test_min_max_float_types_keep_their_type() {
     let s = Series::from("x", vec![Some(2.5f64), None, Some(-1.25), Some(f64::NAN)]);
     assert_eq!(s.min().unwrap(), ScalarValue::Float64(-1.25));
     assert_eq!(s.max().unwrap(), ScalarValue::Float64(2.5));
-    // Only NaN and nulls: no value (NaN handling is unchanged).
+    // Only NaN and nulls: no value, so NaN of the column's type.
     let s = Series::from("x", vec![Some(f32::NAN), None]);
-    assert_eq!(s.min().unwrap(), ScalarValue::Null);
-    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    assert!(is_nan_scalar(&s.min().unwrap(), false));
+    assert!(is_nan_scalar(&s.max().unwrap(), false));
 }
 
 #[test]
@@ -3489,8 +3489,8 @@ fn test_min_max_small_cases_are_typed() {
     assert_eq!(s.min().unwrap(), ScalarValue::Int32(1));
     assert_eq!(s.max().unwrap(), ScalarValue::Int32(29));
     let s = Series::from("x", vec![None::<f64>; 200_000]);
-    assert_eq!(s.min().unwrap(), ScalarValue::Null);
-    assert_eq!(s.max().unwrap(), ScalarValue::Null);
+    assert!(is_nan_scalar(&s.min().unwrap(), true));
+    assert!(is_nan_scalar(&s.max().unwrap(), true));
 }
 
 // ---------------------------------------------------------------------------
@@ -4273,7 +4273,6 @@ fn is_nan_scalar(v: &ScalarValue, f64_width: bool) -> bool {
 }
 
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_min_max_of_all_missing_floats_is_nan() {
     use crate::AggOptions;
     let f64_cols = [
@@ -4317,7 +4316,6 @@ fn test_min_max_of_all_missing_floats_is_nan() {
 }
 
 #[test]
-#[ignore = "M5: NaN for min and max of all-missing floats not implemented yet"]
 fn test_min_max_of_all_missing_non_floats_stay_null() {
     use crate::AggOptions;
     let nulls = [

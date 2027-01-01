@@ -1244,14 +1244,12 @@ impl LazyGroupBy {
     /// The minimum of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::min_with`](crate::dataframe::groupby::GroupedDataFrame::min_with).
     pub fn min_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        let _ = (column, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.agg(&[AggExpr::min_with(column, options)])
     }
 
     /// The maximum of `column` per group with [`AggOptions`], as
     /// [`GroupedDataFrame::max_with`](crate::dataframe::groupby::GroupedDataFrame::max_with).
     pub fn max_with(&self, column: &str, options: AggOptions) -> LazyFrame {
-        let _ = (column, options);
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.agg(&[AggExpr::max_with(column, options)])
     }
 }

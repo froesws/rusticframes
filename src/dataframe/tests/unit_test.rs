@@ -599,8 +599,8 @@ fn test_groupby_min_max_nan_above_parallel_threshold() {
         let min_row = mins.row(g).unwrap();
         let max_row = maxs.row(g).unwrap();
         if g == 7 {
-            assert_eq!(min_row[1], "null", "all-NaN group min {g}");
-            assert_eq!(max_row[1], "null", "all-NaN group max {g}");
+            assert_eq!(min_row[1], "NaN", "all-NaN group min {g}");
+            assert_eq!(max_row[1], "NaN", "all-NaN group max {g}");
         } else {
             assert_eq!(min_row[1], "1", "min group {g}");
             assert_eq!(max_row[1], "99", "max group {g}");
@@ -1975,17 +1975,17 @@ fn test_groupby_min_max_timestamp_ms() {
 }
 
 #[test]
-fn test_groupby_min_max_all_nan_group_returns_null() {
+fn test_groupby_min_max_all_nan_group_returns_nan() {
     // A group containing only NaN values has no valid value, so min/max
-    // return null like an empty group (and the dtype stays Float64).
+    // return NaN, as in pandas (and the dtype stays Float64).
     let key = Series::from("k", vec!["a", "a", "b"]);
     let val = Series::from("v", vec![f64::NAN, f64::NAN, 1.0]);
     let df = DataFrame::new(vec![key, val]).unwrap();
     let grouped = df.group_by("k").unwrap();
     let mins = grouped.min("v").unwrap();
     let maxs = grouped.max("v").unwrap();
-    assert_eq!(sorted_rows(&mins), vec![vec!["a", "null"], vec!["b", "1"]]);
-    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "null"], vec!["b", "1"]]);
+    assert_eq!(sorted_rows(&mins), vec![vec!["a", "NaN"], vec!["b", "1"]]);
+    assert_eq!(sorted_rows(&maxs), vec![vec!["a", "NaN"], vec!["b", "1"]]);
 }
 
 #[test]

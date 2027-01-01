@@ -340,7 +340,7 @@ impl State {
                 State::Extreme(column.with_data(values))
             }
         };
-        Ok(whole.column(name))
+        Ok(super::with_nan_for_all_missing(whole.column(name), agg))
     }
 
     // The aggregate's column, named `name`, from the state of one part,

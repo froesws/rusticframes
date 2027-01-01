@@ -93,9 +93,9 @@ impl AggOptions {
     /// column or group without a value give null (`true`) instead of NaN
     /// (`false`, the default).
     #[must_use]
-    pub const fn all_missing_null(self, all_missing_null: bool) -> Self {
-        let _ = (self, all_missing_null);
-        panic!("not yet implemented: M5: NaN for min and max of all-missing floats")
+    pub const fn all_missing_null(mut self, all_missing_null: bool) -> Self {
+        self.all_missing_null = all_missing_null;
+        self
     }
 }
 
@@ -386,23 +386,21 @@ impl Series {
     /// let bytes = Series::from("b", vec![200u8, 7]);
     /// assert_eq!(bytes.min().unwrap(), ScalarValue::UInt8(7));
     ///
-    /// let none = Series::from("n", vec![None::<f64>, None]);
+    /// let none = Series::from("n", vec![None::<i32>, None]);
     /// assert_eq!(none.min().unwrap(), ScalarValue::Null);
     /// ```
     pub fn min(&self) -> Result<ScalarValue, RusticFramesError> {
-        self.min_max(false)
+        self.min_max(false, AggOptions::new())
     }
 
     /// Like [`Series::min`], with [`AggOptions`].
     pub fn min_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
-        let _ = options;
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.min_max(false, options)
     }
 
     /// Like [`Series::max`], with [`AggOptions`].
     pub fn max_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
-        let _ = options;
-        todo!("M5: NaN for min and max of all-missing floats")
+        self.min_max(true, options)
     }
 
     /// Maximum non-null value, in the column's own type.
@@ -427,7 +425,7 @@ impl Series {
     /// assert_eq!(big.max().unwrap(), ScalarValue::UInt64(u64::MAX));
     /// ```
     pub fn max(&self) -> Result<ScalarValue, RusticFramesError> {
-        self.min_max(true)
+        self.min_max(true, AggOptions::new())
     }
 
     /// Number of values that are not missing: neither null nor, in a float
@@ -659,15 +657,31 @@ impl Series {
     }
 
     // Shared min/max dispatch: compares in the native type and wraps the
-    // winner in the matching `ScalarValue` (Null when there is none).
-    fn min_max(&self, is_max: bool) -> Result<ScalarValue, RusticFramesError> {
+    // winner in the matching `ScalarValue` (Null when there is none, but
+    // NaN in a float column unless `options.all_missing_null`).
+    fn min_max(&self, is_max: bool, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
         let level = simd_level();
         let dtype = self.dtype();
+        let none = |nan: ScalarValue| {
+            if options.all_missing_null {
+                ScalarValue::Null
+            } else {
+                nan
+            }
+        };
         with_primitive_type!(
             dtype,
             number,
-            |T| Ok(agg::min_max(level, self.primitive::<T>()?, is_max)
-                .map_or(ScalarValue::Null, ScalarValue::from)),
+            |T| Ok(
+                agg::min_max(level, self.primitive::<T>()?, is_max).map_or_else(
+                    || match dtype {
+                        DataType::Float32 => none(ScalarValue::Float32(f32::NAN)),
+                        DataType::Float64 => none(ScalarValue::Float64(f64::NAN)),
+                        _ => ScalarValue::Null,
+                    },
+                    ScalarValue::from
+                )
+            ),
             with_primitive_type!(
                 dtype,
                 temporal,
