@@ -246,7 +246,7 @@ fn test_group_bys_of_strings_stream_like_eager() {
         &["part"],
     ];
     for keys in keys {
-        for options in [GroupByOptions::new(), GroupByOptions::new().dropna(true)] {
+        for options in [GroupByOptions::new().dropna(false), GroupByOptions::new()] {
             check(
                 &scan().group_by_with(keys, options).agg(&aggs()),
                 eager

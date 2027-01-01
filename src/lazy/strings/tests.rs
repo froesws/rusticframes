@@ -86,7 +86,7 @@ fn test_partials_of_encoded_keys_are_those_of_plain_strings() {
     ];
     for keys in keys {
         for aggs in &aggs {
-            for options in [GroupByOptions::new(), GroupByOptions::new().dropna(true)] {
+            for options in [GroupByOptions::new().dropna(false), GroupByOptions::new()] {
                 let of = |df: &DataFrame, strings: Strings| {
                     let part = strings
                         .partial(df.clone(), keys, options, aggs, 12)
