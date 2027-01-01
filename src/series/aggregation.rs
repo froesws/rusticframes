@@ -36,7 +36,7 @@ use arrow::datatypes::{ArrowPrimitiveType, DataType};
 /// # Examples
 ///
 /// ```
-/// use rusticframes::{AggOptions, Series};
+/// use rusticframes::{AggOptions, ScalarValue, Series};
 ///
 /// const ARROW: AggOptions = AggOptions::new().skipna(false);
 /// assert!(!ARROW.skipna);
@@ -45,6 +45,13 @@ use arrow::datatypes::{ArrowPrimitiveType, DataType};
 /// let s = Series::from("x", vec![1.0, f64::NAN, 2.0]);
 /// assert_eq!(s.mean().unwrap(), 1.5);
 /// assert!(s.mean_with(ARROW).unwrap().is_nan());
+///
+/// // `min` and `max` of a float column with no value are NaN, as in
+/// // pandas; `all_missing_null(true)` gives Arrow's null.
+/// let none = Series::from("x", vec![Some(f64::NAN), None]);
+/// assert!(matches!(none.min().unwrap(), ScalarValue::Float64(v) if v.is_nan()));
+/// let arrow = AggOptions::new().all_missing_null(true);
+/// assert_eq!(none.min_with(arrow).unwrap(), ScalarValue::Null);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -58,9 +65,12 @@ pub struct AggOptions {
     /// and a count takes NaN for a value instead of a missing one.
     /// Nulls are skipped either way.
     pub skipna: bool,
-    /// What `min` and `max` give for a float column (or group) whose
-    /// values are all missing (null or NaN): NaN (`false`, the default, as
-    /// in pandas) or null (`true`).
+    /// What `min` and `max` give for a `Float32` or `Float64` column (or
+    /// group) without a value, that is, with no row or only nulls and NaN:
+    /// NaN (`false`, the default, as in pandas) or null (`true`, Arrow's
+    /// result for a column without a value). Other dtypes have no NaN and
+    /// give null either way; `sum`, `mean` and the rest ignore this field.
+    /// `skipna` does not change `min` and `max`, which skip NaN.
     pub all_missing_null: bool,
 }
 
@@ -90,8 +100,8 @@ impl AggOptions {
     }
 
     /// Sets [`AggOptions::all_missing_null`]: `min` and `max` of a float
-    /// column or group without a value give null (`true`) instead of NaN
-    /// (`false`, the default).
+    /// column or group without a value give null (`true`, Arrow's
+    /// behaviour) instead of NaN (`false`, the default, as in pandas).
     #[must_use]
     pub const fn all_missing_null(mut self, all_missing_null: bool) -> Self {
         self.all_missing_null = all_missing_null;
@@ -372,8 +382,10 @@ impl Series {
     /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
     /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
     /// its unit and timezone (pandas keeps the dtype too). NaN values are
-    /// ignored; an empty column, or one with only nulls and NaN, gives
-    /// [`ScalarValue::Null`].
+    /// ignored; a float column with no value (empty, or only nulls and
+    /// NaN) gives NaN of its type, as in pandas, and other dtypes give
+    /// [`ScalarValue::Null`]. [`Series::min_with`] with
+    /// [`AggOptions::all_missing_null`] gives null for floats too.
     ///
     /// # Examples
     ///
@@ -393,12 +405,40 @@ impl Series {
         self.min_max(false, AggOptions::new())
     }
 
-    /// Like [`Series::min`], with [`AggOptions`].
+    /// Like [`Series::min`], with [`AggOptions`]: with
+    /// [`AggOptions::all_missing_null`] a float column with no value gives
+    /// [`ScalarValue::Null`], as in Arrow, instead of NaN. `min()` is
+    /// `min_with(AggOptions::default())`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![Some(f64::NAN), None]);
+    /// assert!(matches!(s.min().unwrap(), ScalarValue::Float64(v) if v.is_nan()));
+    /// let arrow = AggOptions::new().all_missing_null(true);
+    /// assert_eq!(s.min_with(arrow).unwrap(), ScalarValue::Null);
+    /// ```
     pub fn min_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
         self.min_max(false, options)
     }
 
-    /// Like [`Series::max`], with [`AggOptions`].
+    /// Like [`Series::max`], with [`AggOptions`]: with
+    /// [`AggOptions::all_missing_null`] a float column with no value gives
+    /// [`ScalarValue::Null`], as in Arrow, instead of NaN. `max()` is
+    /// `max_with(AggOptions::default())`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, ScalarValue, Series};
+    ///
+    /// let s = Series::from("x", vec![f32::NAN]);
+    /// assert!(matches!(s.max().unwrap(), ScalarValue::Float32(v) if v.is_nan()));
+    /// let arrow = AggOptions::new().all_missing_null(true);
+    /// assert_eq!(s.max_with(arrow).unwrap(), ScalarValue::Null);
+    /// ```
     pub fn max_with(&self, options: AggOptions) -> Result<ScalarValue, RusticFramesError> {
         self.min_max(true, options)
     }
@@ -410,8 +450,10 @@ impl Series {
     /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
     /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
     /// its unit and timezone (pandas keeps the dtype too). NaN values are
-    /// ignored; an empty column, or one with only nulls and NaN, gives
-    /// [`ScalarValue::Null`].
+    /// ignored; a float column with no value (empty, or only nulls and
+    /// NaN) gives NaN of its type, as in pandas, and other dtypes give
+    /// [`ScalarValue::Null`]. [`Series::max_with`] with
+    /// [`AggOptions::all_missing_null`] gives null for floats too.
     ///
     /// # Examples
     ///

@@ -539,8 +539,9 @@ impl AggKind {
 /// `v_count`, `size`, with `_agg` appended when it equals a key name).
 /// [`AggExpr::alias`] names it instead, like pandas named aggregation.
 ///
-/// It prints as `size()`, `sum(v)`, `sum(v, skipna=false)` (options only
-/// when they differ from the default), `count(v, mode=null)` and
+/// It prints as `size()`, `sum(v)`, `sum(v, skipna=false)`,
+/// `min(v, all_missing_null=true)` (options only when they differ from the
+/// default), `count(v, mode=null)` and
 /// `mean(q) AS avg_qty`.
 ///
 /// # Examples
@@ -631,12 +632,14 @@ impl AggExpr {
         AggExpr::new(AggKind::Mean, Some(column), options)
     }
 
-    /// The minimum of `column` per group, as [`GroupedDataFrame::min`].
+    /// The minimum of `column` per group, as [`GroupedDataFrame::min`]: NaN
+    /// for a group of a float column without a value.
     pub fn min(column: &str) -> AggExpr {
         AggExpr::min_with(column, AggOptions::new())
     }
 
-    /// The maximum of `column` per group, as [`GroupedDataFrame::max`].
+    /// The maximum of `column` per group, as [`GroupedDataFrame::max`]: NaN
+    /// for a group of a float column without a value.
     pub fn max(column: &str) -> AggExpr {
         AggExpr::max_with(column, AggOptions::new())
     }
@@ -1127,7 +1130,10 @@ impl GroupedDataFrame {
     ///
     /// Supports all integer, float, date, and timestamp types. The result
     /// column keeps the input data type (dates stay dates, `Int64` stays
-    /// exact). NaN values are ignored; groups with no valid value are null.
+    /// exact). NaN values are ignored. A group with no valid value is NaN
+    /// in a float column, as in pandas, and null in the others;
+    /// [`GroupedDataFrame::min_with`] and [`GroupedDataFrame::max_with`]
+    /// with [`AggOptions::all_missing_null`] give null for floats too.
     ///
     /// # Examples
     ///
@@ -1149,7 +1155,10 @@ impl GroupedDataFrame {
     ///
     /// Supports all integer, float, date, and timestamp types. The result
     /// column keeps the input data type (dates stay dates, `Int64` stays
-    /// exact). NaN values are ignored; groups with no valid value are null.
+    /// exact). NaN values are ignored. A group with no valid value is NaN
+    /// in a float column, as in pandas, and null in the others;
+    /// [`GroupedDataFrame::min_with`] and [`GroupedDataFrame::max_with`]
+    /// with [`AggOptions::all_missing_null`] give null for floats too.
     ///
     /// # Examples
     ///
@@ -1167,7 +1176,24 @@ impl GroupedDataFrame {
         self.agg_one(AggExpr::max(column_name))
     }
 
-    /// Like [`GroupedDataFrame::min`], with [`AggOptions`].
+    /// Like [`GroupedDataFrame::min`], with [`AggOptions`]: with
+    /// [`AggOptions::all_missing_null`] a group of a float column with no
+    /// value is null, as in Arrow, instead of NaN. `min(c)` is
+    /// `min_with(c, AggOptions::default())`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![f64::NAN, f64::NAN, 2.0]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// assert_eq!(grouped.min("val").unwrap().row(0).unwrap(), ["a", "NaN"]);
+    /// let arrow = AggOptions::new().all_missing_null(true);
+    /// assert_eq!(grouped.min_with("val", arrow).unwrap().row(0).unwrap(), ["a", "null"]);
+    /// ```
     pub fn min_with(
         &self,
         column_name: &str,
@@ -1176,7 +1202,24 @@ impl GroupedDataFrame {
         self.agg_one(AggExpr::min_with(column_name, options))
     }
 
-    /// Like [`GroupedDataFrame::max`], with [`AggOptions`].
+    /// Like [`GroupedDataFrame::max`], with [`AggOptions`]: with
+    /// [`AggOptions::all_missing_null`] a group of a float column with no
+    /// value is null, as in Arrow, instead of NaN. `max(c)` is
+    /// `max_with(c, AggOptions::default())`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rusticframes::{AggOptions, DataFrame, Series};
+    ///
+    /// let cat = Series::from("cat", vec!["a", "a", "b"]);
+    /// let val = Series::from("val", vec![None, Some(f32::NAN), Some(2.0)]);
+    /// let df = DataFrame::new(vec![cat, val]).unwrap();
+    /// let grouped = df.group_by("cat").unwrap();
+    /// assert_eq!(grouped.max("val").unwrap().row(0).unwrap(), ["a", "NaN"]);
+    /// let arrow = AggOptions::new().all_missing_null(true);
+    /// assert_eq!(grouped.max_with("val", arrow).unwrap().row(0).unwrap(), ["a", "null"]);
+    /// ```
     pub fn max_with(
         &self,
         column_name: &str,

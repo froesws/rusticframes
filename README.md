@@ -160,7 +160,7 @@ let s = Series::from("vals", vec![10i32, 20, 30, 40]);
 s.sum().unwrap();                               // ScalarValue::Int64(100), exact
 s.mean().unwrap();                              // 25.0
 s.min().unwrap();                               // ScalarValue::Int32(10), the column's type
-s.max().unwrap();                               // ScalarValue::Int32(40) (ScalarValue::Null if empty)
+s.max().unwrap();                               // ScalarValue::Int32(40) (ScalarValue::Null if empty; NaN for an empty float column)
 s.count();                                      // 4, the values that are not missing
 s.count_non_null();                             // 4, like count() but NaN counts as a value (Arrow)
 s.std().unwrap();                               // sample std dev (NaN if < 2 values)
@@ -336,9 +336,9 @@ let summary = grouped
 // columns: position, avg_salary, salary_max, salary_count, size
 ```
 
-`AggExpr` has `count`, `count_with`, `count_with_options`, `size`, `sum`, `sum_with`, `mean`, `mean_with`, `min` and `max`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
+`AggExpr` has `count`, `count_with`, `count_with_options`, `size`, `sum`, `sum_with`, `mean`, `mean_with`, `min`, `min_with`, `max` and `max_with`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
 
-Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count(c)` counts the values of `c` in each group that are not missing (null, or NaN in a float column), like pandas' `count` and SQL's `count(c)`, as an `Int64` column `c_count`; `count_with(c, CountMode::Null)` counts the missing ones and `count_with(c, CountMode::All)` every row, and `size()` counts the rows of each group (`Int64` column `size`, like pandas' `size`). The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are null. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead, and `count_with_options` with it counts NaN as a value, as Arrow does. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count(c)` counts the values of `c` in each group that are not missing (null, or NaN in a float column), like pandas' `count` and SQL's `count(c)`, as an `Int64` column `c_count`; `count_with(c, CountMode::Null)` counts the missing ones and `count_with(c, CountMode::All)` every row, and `size()` counts the rows of each group (`Int64` column `size`, like pandas' `size`). The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are `NaN` in a float column (null in the other dtypes), as in pandas; `min_with`/`max_with` with `AggOptions::new().all_missing_null(true)` give null for floats too, as Arrow does. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead, and `count_with_options` with it counts NaN as a value, as Arrow does. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
 
 Rows with a missing key (null, or NaN in a float column) form a last group keyed by null, like pandas `dropna=False`; `group_by_with(&["k"], GroupByOptions::new().dropna(true))` drops them instead, and `GroupByOptions::new().nan_is_null(false)` makes NaN a key of its own. `group_by_columns(&["a", "b"])` groups by several columns.
 
@@ -433,7 +433,7 @@ let result = query.collect().unwrap(); // 1-URGENT 194 3, 2-HIGH 47.5 1
 The plan steps are `filter`, `select`, `with_columns`, `group_by` /
 `group_by_columns` / `group_by_with` followed by `agg([...])` or
 `count`/`size`/`sum`/`mean`/`min`/`max` (and `count_with`/
-`count_with_options`/`sum_with`/`mean_with`), `sort_by*`,
+`count_with_options`/`sum_with`/`mean_with`/`min_with`/`max_with`), `sort_by*`,
 `sort_by_columns*`, `top_k*`, `head`, the `join_inner`/`join_left`/
 `join_outer` families (`_on` for several keys, `_with` for `JoinOptions`),
 and `LazyFrame::concat(&[a, b])`. `schema()` gives the result's column
@@ -767,7 +767,7 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 - **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized, and a missing key (null, or NaN in a float column) matches a missing key, as in pandas `merge` (`JoinOptions` changes this). Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
 
-- **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers, `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `min`/`max` return a `ScalarValue` of the column's own type (`Null` when there is no value); `mean`/`std`/`var` return `f64`. Group-by `sum` follows the same families (`Int64`/`UInt64` exact, `Float32`/`Float64` kept) and `mean` is `Float64`; group-by `min`/`max` keep the column's type and return null for empty groups.
+- **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers, `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `min`/`max` return a `ScalarValue` of the column's own type (`Null` when there is no value, but NaN for a float column without one, as in pandas; `min_with`/`max_with` with `all_missing_null(true)` keep the null); `mean`/`std`/`var` return `f64`. Group-by `sum` follows the same families (`Int64`/`UInt64` exact, `Float32`/`Float64` kept) and `mean` is `Float64`; group-by `min`/`max` keep the column's type and return null for groups without a value (NaN in float columns).
 
 - **Runtime-dispatched SIMD kernels.** Each kernel is plain, auto-vectorized Rust compiled once per x86-64 level (SSE2, SSE4.2, AVX2, AVX-512) and selected at runtime. Reductions keep 16 independent accumulators fed in a fixed order and combine fixed 16 384-row blocks in order, so wider vectors and more threads change speed, never results. Columns with nulls are processed 64 rows per validity word, without per-row branches.
 
