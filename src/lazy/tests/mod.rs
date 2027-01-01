@@ -13,6 +13,7 @@ mod group_by;
 mod group_by_dropna;
 mod join;
 mod min_max_nan;
+mod numeric_promotion;
 mod optimize;
 mod predicate;
 mod predicate_concat_group_by;

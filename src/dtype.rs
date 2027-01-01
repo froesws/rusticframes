@@ -109,3 +109,11 @@ pub(crate) fn is_number(dtype: &DataType) -> bool {
 pub(crate) fn unsupported(op: &str, dtype: &DataType) -> RusticFramesError {
     RusticFramesError::OperationNotSupported(format!("{op} not supported for {dtype:?}"))
 }
+
+/// The numeric type two operands of types `left` and `right` are combined
+/// in, numpy's `result_type` (and so pandas'), or `None` unless both are in
+/// the `number` family.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn common_numeric_type(_left: &DataType, _right: &DataType) -> Option<DataType> {
+    todo!("M5: numeric promotion")
+}
