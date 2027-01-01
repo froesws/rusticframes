@@ -7,7 +7,8 @@
 use crate::{BinaryOp, CompareOptions, DataFrame, ScalarValue, Series};
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float32Array, Float64Array, Int8Array,
-    Int32Array, Int64Array, StringArray, TimestampMillisecondArray, UInt64Array,
+    Int32Array, Int64Array, Scalar, StringArray, TimestampMillisecondArray, UInt64Array,
+    new_null_array,
 };
 use std::sync::Arc;
 
@@ -278,4 +279,140 @@ fn mismatched_scalars_are_still_errors() {
         s.compare_with(BinaryOp::Eq, ScalarValue::Int32(1), opts)
             .is_err()
     );
+}
+
+// Typed null scalars (a one-element null array of any dtype) behave like
+// `ScalarValue::Null`.
+
+fn typed_null(dtype: &arrow::datatypes::DataType) -> Scalar<ArrayRef> {
+    Scalar::new(new_null_array(dtype, 1))
+}
+
+fn typed_dtypes() -> Vec<arrow::datatypes::DataType> {
+    use arrow::datatypes::DataType;
+    vec![
+        DataType::Utf8,
+        DataType::Int32,
+        DataType::Float64,
+        DataType::Boolean,
+        DataType::Date32,
+    ]
+}
+
+fn by_method_typed(column: &Series, op: BinaryOp, value: Scalar<ArrayRef>) -> Series {
+    match op {
+        BinaryOp::Eq => column.equal(value),
+        BinaryOp::NotEq => column.not_equal(value),
+        BinaryOp::Lt => column.less_than(value),
+        BinaryOp::LtEq => column.less_than_or_equal(value),
+        BinaryOp::Gt => column.greater_than(value),
+        BinaryOp::GtEq => column.greater_than_or_equal(value),
+        _ => unreachable!(),
+    }
+    .unwrap()
+}
+
+#[test]
+#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
+fn typed_null_scalars_follow_pandas() {
+    for with_null in [false, true] {
+        for column in columns(with_null) {
+            let dtype = column.data().data_type().clone();
+            if !typed_dtypes().contains(&dtype) {
+                continue;
+            }
+            for op in OPS {
+                let got = by_method_typed(&column, op, typed_null(&dtype));
+                assert_eq!(mask(&got), expected(&column, op), "{dtype:?} {op:?}");
+                assert_eq!(got.name(), "x");
+                assert_eq!(got.data().null_count(), usize::from(with_null));
+                let via_options = column
+                    .compare_with(op, typed_null(&dtype), CompareOptions::new())
+                    .unwrap();
+                assert_eq!(got, via_options, "{dtype:?} {op:?}");
+                // The same as the untyped null scalar.
+                assert_eq!(got, by_method(&column, op, ScalarValue::Null));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
+fn typed_null_scalar_arrow_opt_in_is_null_everywhere() {
+    let arrow = CompareOptions::new().null_scalar_is_null(true);
+    for with_null in [false, true] {
+        for column in columns(with_null) {
+            let dtype = column.data().data_type().clone();
+            if !typed_dtypes().contains(&dtype) {
+                continue;
+            }
+            for op in OPS {
+                let got = column.compare_with(op, typed_null(&dtype), arrow).unwrap();
+                assert_eq!(got.len(), 4);
+                assert_eq!(got.data().null_count(), 4, "{dtype:?} {op:?}");
+                assert_eq!(got.name(), "x");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
+fn typed_null_scalar_of_another_dtype_is_still_a_null_scalar() {
+    use arrow::datatypes::DataType;
+    let column = columns(true).remove(1);
+    for op in OPS {
+        let got = by_method_typed(&column, op, typed_null(&DataType::Utf8));
+        assert_eq!(mask(&got), expected(&column, op), "{op:?}");
+    }
+    let arrow = CompareOptions::new().null_scalar_is_null(true);
+    let got = column
+        .compare_with(BinaryOp::Eq, typed_null(&DataType::Utf8), arrow)
+        .unwrap();
+    assert_eq!(got.data().null_count(), 4);
+}
+
+#[test]
+#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
+fn typed_null_float_scalar_and_nan_column() {
+    let s = series(Arc::new(Float64Array::from(vec![
+        Some(1.0),
+        Some(f64::NAN),
+        None,
+    ])));
+    let null = || typed_null(&arrow::datatypes::DataType::Float64);
+    assert_eq!(
+        mask(&by_method_typed(&s, BinaryOp::Eq, null())),
+        [Some(false), Some(false), None]
+    );
+    assert_eq!(
+        mask(&by_method_typed(&s, BinaryOp::NotEq, null())),
+        [Some(true), Some(true), None]
+    );
+}
+
+#[test]
+#[ignore = "M5: typed null scalars follow pandas not implemented yet"]
+fn typed_null_scalar_filters_like_pandas() {
+    let v = series(Arc::new(StringArray::from(vec![
+        Some("a"),
+        None,
+        Some("c"),
+    ])));
+    let dtype = arrow::datatypes::DataType::Utf8;
+    let eq = by_method_typed(&v, BinaryOp::Eq, typed_null(&dtype));
+    assert_eq!(mask(&eq), [Some(false), None, Some(false)]);
+    let ne = by_method_typed(&v, BinaryOp::NotEq, typed_null(&dtype));
+    assert_eq!(mask(&ne), [Some(true), None, Some(true)]);
+}
+
+#[test]
+fn null_columns_compared_with_columns_stay_null() {
+    // Only a scalar operand is a null scalar: a one-row column of nulls is
+    // an ordinary column.
+    let left = series(Arc::new(Int32Array::from(vec![Some(1)])));
+    let right = series(Arc::new(Int32Array::from(vec![None::<i32>])));
+    let got = left.equal(right.data().clone()).unwrap();
+    assert_eq!(mask(&got), [None]);
 }
