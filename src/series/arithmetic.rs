@@ -10,6 +10,7 @@
 //! `rayon` feature). Rows are only re-checked one by one when a kernel
 //! reports a possible error, to find the first offending row.
 
+use crate::dtype::common_numeric_type;
 use crate::error::RusticFramesError;
 use crate::kernels::arith::{self, ArithElem, Op};
 use crate::kernels::simd_level;
@@ -112,7 +113,8 @@ impl Series {
 }
 
 // Performs an element-wise binary arithmetic operation (add/sub/mul/div/mod)
-// between two Series of the same type: Int32, Int64, Float32 or Float64.
+// between two Series in one type: Int32, Int64, Float32 or Float64. Operands
+// of two different numeric types are converted to their common type first.
 // Null values propagate; overflow and division by zero return errors.
 //
 // `Op::Rem` is only supported for the integer types. Calling `.modulo()`
@@ -132,13 +134,27 @@ fn binary_op(s1: &Series, s2: &Series, op: Op) -> Result<Series, RusticFramesErr
         (DataType::Float64, DataType::Float64) if op != Op::Rem => {
             typed_op::<Float64Type>(s1, s2, op, "Float64")
         }
-        _ => Err(RusticFramesError::TypeMismatch(format!(
-            "{} not supported between {:?} and {:?}",
-            op.symbol(),
-            s1.dtype(),
-            s2.dtype()
-        ))),
+        (left, right) => match promoted_type(left, right, op) {
+            Some(common) => binary_op(&s1.cast_to(&common)?, &s2.cast_to(&common)?, op),
+            None => Err(RusticFramesError::TypeMismatch(format!(
+                "{} not supported between {left:?} and {right:?}",
+                op.symbol()
+            ))),
+        },
     }
+}
+
+// The type to convert operands of two different types to, or `None` if they
+// have no common numeric type or `op` does not run in it.
+fn promoted_type(left: &DataType, right: &DataType, op: Op) -> Option<DataType> {
+    if left == right {
+        return None;
+    }
+    common_numeric_type(left, right).filter(|common| match common {
+        DataType::Int32 | DataType::Int64 => true,
+        DataType::Float32 | DataType::Float64 => op != Op::Rem,
+        _ => false,
+    })
 }
 
 fn typed_op<T>(

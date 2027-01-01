@@ -74,6 +74,7 @@
 //! are compared.
 
 use crate::calendar::{civil_from_days, days_from_civil, days_in_month};
+use crate::dtype::common_numeric_type;
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray,
@@ -792,13 +793,13 @@ fn type_mismatch(op: BinaryOp, left: &DataType, right: &DataType) -> RusticFrame
     ))
 }
 
-// `left op right` for two columns of the same type.
+// `left op right` for two columns of the same type, or of two numeric types.
 fn compare_columns(
     op: BinaryOp,
     left: &Series,
     right: &Series,
 ) -> Result<BooleanArray, RusticFramesError> {
-    if left.dtype() != right.dtype() {
+    if left.dtype() != right.dtype() && common_numeric_type(left.dtype(), right.dtype()).is_none() {
         return Err(type_mismatch(op, left.dtype(), right.dtype()));
     }
     apply_comparison(op, left, right.data().clone())
@@ -1010,16 +1011,18 @@ fn literal_operands(
 }
 
 // `left / right` as pandas' true division: two integer operands (of any
-// widths) are divided as `Float64`, and a zero divisor gives inf or NaN
-// instead of an error. Other operands follow `Series::divide`.
+// widths) are divided as `Float64`, two other operands of different numeric
+// types in their common type (a float one), and a zero divisor gives inf or
+// NaN instead of an error. Other operands follow `Series::divide`.
 fn true_divide(left: &Series, right: &Series) -> Result<Series, RusticFramesError> {
-    let (left, right) = if left.dtype().is_integer() && right.dtype().is_integer() {
-        let as_float = |s: &Series| -> Result<Series, RusticFramesError> {
-            Ok(s.derived(s.name(), cast(s.data(), &DataType::Float64)?))
-        };
-        (as_float(left)?, as_float(right)?)
+    let common = if left.dtype().is_integer() && right.dtype().is_integer() {
+        Some(DataType::Float64)
     } else {
-        (left.clone(), right.clone())
+        common_numeric_type(left.dtype(), right.dtype())
+    };
+    let (left, right) = match common {
+        Some(common) => (left.cast_to(&common)?, right.cast_to(&common)?),
+        None => (left.clone(), right.clone()),
     };
     if left.len() == right.len() && left.dtype() == right.dtype() && left.dtype().is_floating() {
         let quotient = arrow::compute::kernels::numeric::div(left.data(), right.data())?;

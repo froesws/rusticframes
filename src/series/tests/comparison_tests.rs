@@ -331,11 +331,11 @@ fn test_special_float_scalars_and_null_scalars() {
 #[test]
 fn test_mismatched_operands_keep_their_errors() {
     let s = Series::from("x", vec![1i32, 2, 3]);
-    let wider: ArrayRef = Arc::new(Int64Array::from(vec![1i64, 2, 3]));
-    let err = s.less_than(wider).unwrap_err().to_string();
+    let text: ArrayRef = Arc::new(arrow::array::StringArray::from(vec!["1", "2", "3"]));
+    let err = s.less_than(text).unwrap_err().to_string();
     assert_eq!(
         err,
-        "arrow error: Invalid argument error: Invalid comparison operation: Int32 < Int64"
+        "arrow error: Invalid argument error: Invalid comparison operation: Int32 < Utf8"
     );
     let shorter: ArrayRef = Arc::new(arrow::array::Int32Array::from(vec![1, 2]));
     let err = s.equal(shorter).unwrap_err().to_string();

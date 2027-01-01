@@ -458,7 +458,6 @@ fn small(dtype: &DataType) -> ArrayRef {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_common_numeric_type_is_numpys() {
     for (l, r, common) in pairs() {
         assert_eq!(common_numeric_type(&l, &r), Some(common), "{l:?} {r:?}");
@@ -472,7 +471,6 @@ fn test_common_numeric_type_is_numpys() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_columns_of_any_two_numeric_types_compare() {
     for (l, r, common) in pairs() {
         let (a, b) = crossed(
@@ -498,7 +496,6 @@ fn test_columns_of_any_two_numeric_types_compare() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_a_column_compares_with_a_scalar_of_any_numeric_type() {
     for (l, r, common) in pairs() {
         let scalars = numbers(&r, &EDGE_INTS, &EDGE_FLOATS);
@@ -523,7 +520,6 @@ fn test_a_column_compares_with_a_scalar_of_any_numeric_type() {
 // pandas compares a signed integer with a UInt64 exactly, although their
 // common type is Float64: above 2^53 that would take neighbours for equal.
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_signed_against_uint64_compares_exactly_above_2_pow_53() {
     const P: i64 = 1 << 53;
     let signed = Series::from("i", vec![P + 1, P, P + 1, -1, i64::MAX, i64::MIN]);
@@ -580,7 +576,6 @@ fn test_signed_against_uint64_compares_exactly_above_2_pow_53() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_series_arithmetic_runs_in_the_common_type() {
     for (op, symbol) in ARITHMETIC {
         for (l, r, common) in arithmetic_pairs(op) {
@@ -593,7 +588,6 @@ fn test_series_arithmetic_runs_in_the_common_type() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_expression_arithmetic_runs_in_the_common_type() {
     for (op, symbol) in ARITHMETIC {
         let pairs = match op {
@@ -620,7 +614,6 @@ fn test_expression_arithmetic_runs_in_the_common_type() {
 // The common type of a signed integer and a UInt64 is Float64, as in
 // pandas, so arithmetic on them rounds above 2^53.
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_int64_with_uint64_arithmetic_loses_precision_like_pandas() {
     let i = Series::from("i", vec![(1i64 << 53) + 1, i64::MAX, -1]);
     let u = Series::from("u", vec![0u64, 0, u64::MAX]);
@@ -639,7 +632,6 @@ fn test_int64_with_uint64_arithmetic_loses_precision_like_pandas() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_overflow_and_zero_divisors_in_the_common_type() {
     let i32s = Series::from("i32", vec![Some(0i32), None, Some(i32::MAX)]);
     let i64s = Series::from("i64", vec![Some(5i64), Some(0), Some(1)]);
@@ -670,7 +662,6 @@ fn test_overflow_and_zero_divisors_in_the_common_type() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_promoted_results_nest_and_meet_literals() {
     let df = DataFrame::new(vec![
         Series::from("i8", vec![1i8, 2]),
@@ -692,7 +683,6 @@ fn test_promoted_results_nest_and_meet_literals() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_promotion_of_empty_and_unequal_columns() {
     let empty = |dtype: &DataType| series("x", dtype).slice(0, 0).unwrap();
     let (i, f) = (empty(&DataType::Int32), empty(&DataType::Float64));

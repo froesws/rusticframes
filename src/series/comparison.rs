@@ -12,13 +12,13 @@
 //! `==`, `<`, `<=`, `>` and `>=` and `true` for `!=` (null where the column
 //! itself is null); [`CompareOptions`] gives Arrow's all-null result.
 
-use crate::dtype::{is_float, with_primitive_type};
+use crate::dtype::{common_numeric_type, is_float, is_integer, with_primitive_type};
 use crate::error::RusticFramesError;
 use crate::expr::BinaryOp;
 use crate::kernels::cmp::{CmpElem, CmpOp};
 use crate::kernels::{self, SimdLevel, simd_level};
 use crate::series::Series;
-use arrow::array::{Array, AsArray, BooleanArray, Datum};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, Scalar};
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow::compute::cast;
 use arrow::datatypes::*;
@@ -129,6 +129,15 @@ pub(crate) fn compare_with_options(
             return Ok(mask);
         }
     }
+    if let Some((left, right)) = promoted(lhs.data(), right, is_scalar)? {
+        // Of one type now.
+        let lhs = lhs.derived(lhs.name(), left);
+        return if is_scalar {
+            compare_with_options(&lhs, &Scalar::new(right), op, options)
+        } else {
+            compare_with_options(&lhs, &right, op, options)
+        };
+    }
     use arrow::compute::kernels::cmp;
     let kernel: Kernel = match op {
         CmpOp::Eq => cmp::eq,
@@ -139,6 +148,39 @@ pub(crate) fn compare_with_options(
         CmpOp::Ge => cmp::gt_eq,
     };
     Ok(kernel(&left, rhs)?)
+}
+
+// Operands of two different numeric types converted to one in which they
+// compare as in pandas, or `None` for any other pair of types. That is their
+// common type, except that integers compare by exact value: a signed integer
+// and a `UInt64`, whose common type is `Float64`, meet in a decimal that
+// holds both. An integer scalar that fits the column's type is converted to
+// it instead, with the same result and without converting the column.
+fn promoted(
+    left: &ArrayRef,
+    right: &dyn Array,
+    is_scalar: bool,
+) -> Result<Option<(ArrayRef, ArrayRef)>, RusticFramesError> {
+    let (l, r) = (left.data_type(), right.data_type());
+    if l == r {
+        return Ok(None);
+    }
+    let Some(mut common) = common_numeric_type(l, r) else {
+        return Ok(None);
+    };
+    if is_integer(l) && is_integer(r) {
+        if is_scalar {
+            // Null if the value does not fit.
+            let narrowed = cast(right, l)?;
+            if narrowed.null_count() == 0 {
+                return Ok(Some((left.clone(), narrowed)));
+            }
+        }
+        if is_float(&common) {
+            common = DataType::Decimal128(20, 0);
+        }
+    }
+    Ok(Some((cast(left, &common)?, cast(right, &common)?)))
 }
 
 // The float type behind both operands when at least one of them is

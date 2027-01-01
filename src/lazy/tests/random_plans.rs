@@ -433,8 +433,8 @@ fn same_dtype_expr(rng: &mut StdRng, df: &DataFrame, dtype: &DataType, depth: us
     }
 }
 
-// A numeric expression and its dtype. Arithmetic keeps to one dtype:
-// mixed numeric dtypes are a `TypeMismatch`. Sometimes nested.
+// A numeric expression and its dtype. Arithmetic keeps to one dtype (the
+// `numeric_promotion` tests mix them). Sometimes nested.
 fn numeric_expr(rng: &mut StdRng, df: &DataFrame) -> Option<(Expr, DataType)> {
     let names = columns(df, is_number);
     if names.is_empty() {

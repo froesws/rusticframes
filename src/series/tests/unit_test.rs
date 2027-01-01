@@ -1932,7 +1932,7 @@ fn test_arithmetic_float32_chunk_boundaries() {
 #[test]
 fn test_arithmetic_float32_mixed_type_errors() {
     let a = Series::from("a", vec![1.0f32, 2.0]);
-    let b = Series::from("b", vec![1i32, 2]);
+    let b = Series::from("b", vec!["1", "2"]);
     assert!(a.add(&b).is_err());
 }
 
@@ -2231,7 +2231,7 @@ fn test_add_int64_null_propagation() {
 #[test]
 fn test_arithmetic_int64_mixed_type_errors() {
     let a = Series::from("a", vec![1i64, 2]);
-    let b = Series::from("b", vec![1.0f64, 2.0]);
+    let b = Series::from("b", vec!["1", "2"]);
     assert!(a.add(&b).is_err());
 }
 
@@ -3659,8 +3659,8 @@ fn test_scalar_operand_from_an_aggregate() {
 #[test]
 fn test_scalar_operand_type_mismatch_is_an_error() {
     let s = Series::from("x", vec![1i64, 2]);
-    assert!(s.equal(ScalarValue::Int32(1)).is_err());
-    assert!(s.equal(ScalarValue::Float64(1.0)).is_err());
+    assert!(s.equal(ScalarValue::Date32(1)).is_err());
+    assert!(s.equal(ScalarValue::Date64(1)).is_err());
 }
 
 // pandas' `skipna=True`: NaN in a float column is skipped like a null by
@@ -4013,7 +4013,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "+ f32: Ok: d + d Float32",
         "+ f64: Ok: c + c Float64",
         "+ u8: TypeMismatch: + not supported between UInt8 and UInt8",
-        "+ mixed: TypeMismatch: + not supported between Int32 and Int64",
+        "+ mixed: Ok: a + b Int64",
         "+ max+1: ArithmeticOverflow: 2147483647 + 1 overflows Int32 at index 1",
         "+ min,-1: ArithmeticOverflow: -2147483648 + -1 overflows Int32 at index 1",
         "+ zero: Ok: a + z Int32",
@@ -4023,7 +4023,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "- f32: Ok: d - d Float32",
         "- f64: Ok: c - c Float64",
         "- u8: TypeMismatch: - not supported between UInt8 and UInt8",
-        "- mixed: TypeMismatch: - not supported between Int32 and Int64",
+        "- mixed: Ok: a - b Int64",
         "- max+1: Ok: m - o Int32",
         "- min,-1: Ok: n - g Int32",
         "- zero: Ok: a - z Int32",
@@ -4033,7 +4033,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "* f32: Ok: d * d Float32",
         "* f64: Ok: c * c Float64",
         "* u8: TypeMismatch: * not supported between UInt8 and UInt8",
-        "* mixed: TypeMismatch: * not supported between Int32 and Int64",
+        "* mixed: Ok: a * b Int64",
         "* max+1: Ok: m * o Int32",
         "* min,-1: ArithmeticOverflow: -2147483648 * -1 overflows Int32 at index 1",
         "* zero: Ok: a * z Int32",
@@ -4043,7 +4043,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "/ f32: Ok: d / d Float32",
         "/ f64: Ok: c / c Float64",
         "/ u8: TypeMismatch: / not supported between UInt8 and UInt8",
-        "/ mixed: TypeMismatch: / not supported between Int32 and Int64",
+        "/ mixed: Ok: a / b Int64",
         "/ max+1: Ok: m / o Int32",
         "/ min,-1: ArithmeticOverflow: -2147483648 / -1 overflows Int32 at index 1",
         "/ zero: DivisionByZero",
@@ -4053,7 +4053,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "% f32: TypeMismatch: % not supported between Float32 and Float32",
         "% f64: TypeMismatch: % not supported between Float64 and Float64",
         "% u8: TypeMismatch: % not supported between UInt8 and UInt8",
-        "% mixed: TypeMismatch: % not supported between Int32 and Int64",
+        "% mixed: Ok: a % b Int64",
         "% max+1: Ok: m % o Int32",
         "% min,-1: ArithmeticOverflow: -2147483648 % -1 overflows Int32 at index 1",
         "% zero: DivisionByZero",

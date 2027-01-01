@@ -537,8 +537,8 @@ fn test_column_against_column_keeps_the_series_rules() {
         Series::from("s", vec!["p", "q"]),
     ])
     .unwrap();
-    let err = (col("a") + col("b")).evaluate(&df).unwrap_err();
-    assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+    let sum = (col("a") + col("b")).evaluate(&df).unwrap();
+    assert_eq!(sum, Series::from("a + b", vec![2i64, 4]));
     let err = (col("s") + col("s")).evaluate(&df).unwrap_err();
     assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
     // A string literal is not coerced to a numeric column.
@@ -943,12 +943,10 @@ fn test_column_against_column_with_equal_types() {
 fn test_column_against_column_with_different_types_is_a_type_mismatch() {
     let df = compare_frame();
     let pairs = [
-        ("i", "a32"), // Int64 against Int32
-        ("i", "x"),   // Int64 against Float64
-        ("s", "i"),   // string against number
-        ("d", "ts"),  // Date32 against Timestamp
-        ("d", "i"),   // date against number
-        ("f32", "x"), // Float32 against Float64
+        ("s", "i"),  // string against number
+        ("d", "ts"), // Date32 against Timestamp
+        ("d", "i"),  // date against number
+        ("x", "s"),  // Float64 against string
     ];
     for (l, r) in pairs {
         for e in [

@@ -50,7 +50,7 @@ fn bad_lists() -> Vec<Vec<Expr>> {
         vec![col("nope")],
         vec![col("i32"), col("i32") + col("nope")],
         vec![col("s") + lit(1)],
-        vec![col("i32") + col("i64")],
+        vec![col("i32") + col("b")],
         vec![!col("s")],
         vec![col("i32").alias("x"), col("f64").alias("x")],
         vec![lit(1).alias("x"), lit(2).alias("x")],

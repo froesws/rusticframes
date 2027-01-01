@@ -272,11 +272,11 @@ fn a_null_scalar_filters_like_pandas() {
 #[test]
 fn mismatched_scalars_are_still_errors() {
     let s = Series::from("x", vec![1i64, 2]);
-    assert!(s.equal(ScalarValue::Int32(1)).is_err());
-    assert!(s.equal(ScalarValue::Float64(1.0)).is_err());
+    assert!(s.equal(ScalarValue::Date32(1)).is_err());
+    assert!(s.equal(ScalarValue::Date64(1)).is_err());
     let opts = CompareOptions::new();
     assert!(
-        s.compare_with(BinaryOp::Eq, ScalarValue::Int32(1), opts)
+        s.compare_with(BinaryOp::Eq, ScalarValue::Date32(1), opts)
             .is_err()
     );
 }

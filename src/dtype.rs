@@ -112,8 +112,57 @@ pub(crate) fn unsupported(op: &str, dtype: &DataType) -> RusticFramesError {
 
 /// The numeric type two operands of types `left` and `right` are combined
 /// in, numpy's `result_type` (and so pandas'), or `None` unless both are in
-/// the `number` family.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn common_numeric_type(_left: &DataType, _right: &DataType) -> Option<DataType> {
-    todo!("M5: numeric promotion")
+/// the `number` family:
+///
+/// - the same type: that type;
+/// - two signed or two unsigned integers: the wider;
+/// - a signed and an unsigned integer: the narrowest signed type holding
+///   both (`Int8` and `UInt8` give `Int16`), or `Float64` next to `UInt64`,
+///   which rounds values above 2^53;
+/// - `Float32` with an integer of 8 or 16 bits: `Float32`;
+/// - any other pair with a float: `Float64`.
+pub(crate) fn common_numeric_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    let (l, r) = (number_width(left)?, number_width(right)?);
+    if left == right {
+        return Some(left.clone());
+    }
+    let wider = if l > r { left } else { right };
+    Some(match (is_float(left), is_float(right)) {
+        (true, true) => DataType::Float64,
+        (false, false) => {
+            let (signed, unsigned) = match (is_signed(left), is_signed(right)) {
+                (true, false) => (l, r),
+                (false, true) => (r, l),
+                _ => return Some(wider.clone()),
+            };
+            match signed.max(unsigned * 2) {
+                2 => DataType::Int16,
+                4 => DataType::Int32,
+                8 => DataType::Int64,
+                _ => DataType::Float64,
+            }
+        }
+        (left_is_float, _) => {
+            let (float, integer) = if left_is_float { (l, r) } else { (r, l) };
+            if float == 4 && integer <= 2 {
+                DataType::Float32
+            } else {
+                DataType::Float64
+            }
+        }
+    })
+}
+
+// The bytes of a value of a type of the `number` family, `None` for others.
+fn number_width(dtype: &DataType) -> Option<usize> {
+    if is_number(dtype) {
+        dtype.primitive_width()
+    } else {
+        None
+    }
+}
+
+// Whether `dtype` is a signed integer (`signed` family).
+fn is_signed(dtype: &DataType) -> bool {
+    with_primitive_type!(dtype, signed, |_T| true, false)
 }

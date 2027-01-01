@@ -69,7 +69,6 @@ fn lazy(lf: LazyFrame) -> LazyFrame {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_mixed_numeric_operands_collect_and_stream_like_eager() {
     let df = frame();
     let lf = lazy(df.clone().lazy());
@@ -79,7 +78,6 @@ fn test_mixed_numeric_operands_collect_and_stream_like_eager() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_mixed_numeric_operands_over_a_parquet_scan() {
     let file = parquet_file(&frame(), 8, true);
     let path = file.path.to_str().unwrap();
@@ -90,7 +88,6 @@ fn test_mixed_numeric_operands_over_a_parquet_scan() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_schema_and_explain_of_mixed_operands() {
     let lf = frame().lazy().filter(col("i32").lt(col("i64"))).select([
         col("i32") + col("i64"),
@@ -129,7 +126,6 @@ fn test_schema_and_explain_of_mixed_operands() {
 // The optimizer moves only steps that cannot fail on values: a promoted
 // integer operation can overflow, a promoted float one cannot.
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_may_fail_follows_the_common_type() {
     let input = frame().head(0);
     assert!(may_fail(&(col("i32") + col("i64")), &input));
@@ -140,7 +136,6 @@ fn test_may_fail_follows_the_common_type() {
 }
 
 #[test]
-#[ignore = "M5: numeric promotion not implemented yet"]
 fn test_a_promoted_overflow_is_the_eager_error() {
     let df = DataFrame::new(vec![
         Series::from("a", (0..20).collect::<Vec<i32>>()),

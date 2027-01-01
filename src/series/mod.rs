@@ -300,6 +300,19 @@ impl Series {
         }
     }
 
+    /// This `Series` converted to `dtype` with Arrow's cast; the array is
+    /// shared, not copied, when it already has that type.
+    pub(crate) fn cast_to(
+        &self,
+        dtype: &arrow::datatypes::DataType,
+    ) -> Result<Self, RusticFramesError> {
+        if self.dtype() == dtype {
+            return Ok(self.clone());
+        }
+        let data = arrow::compute::cast(&self.data, dtype)?;
+        Ok(self.derived(self.name(), data))
+    }
+
     /// Creates a `Series` from a `Vec<T>` and a column name.
     ///
     /// Convenience constructor using the [`IntoSeries`] trait. Supports all
