@@ -125,8 +125,10 @@ let mask = ages.greater_than(Numeric::int32(40)).unwrap();
 An aggregate result (`ScalarValue`) is a comparison operand too, compared
 in its own type: `ages.equal(&ages.max().unwrap())` marks the oldest.
 
-Comparing with `ScalarValue::Null` follows pandas: `false` for `==`, `<`,
-`<=`, `>` and `>=`, `true` for `!=` (and null where the column is null).
+Comparing with a null scalar (`ScalarValue::Null`, or a scalar of any type
+whose value is null, such as `Numeric::null_utf8()`) follows pandas: `false`
+for `==`, `<`, `<=`, `>` and `>=`, `true` for `!=` (and null where the column
+is null).
 `s.compare_with(BinaryOp::Eq, ScalarValue::Null, CompareOptions::new().null_scalar_is_null(true))`
 gives Arrow's null everywhere. Expressions have no null literal.
 
@@ -266,7 +268,7 @@ Textual columns can be compared directly against `&str` or `String` — Arrow's 
 | `Numeric::date64(ms)` | `Date64` |
 | `Numeric::timestamp_millis(ms)` | `Timestamp(Millisecond)` |
 | `Numeric::utf8(text)` | `Utf8` |
-| `Numeric::null_utf8()` | `Utf8` (null) |
+| `Numeric::null_utf8()` | `Utf8` (null; compares like `ScalarValue::Null`) |
 
 ### Sorting
 
