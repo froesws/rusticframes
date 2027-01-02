@@ -143,10 +143,12 @@ impl RangeSet {
         if top as u128 >= max_bits {
             return None;
         }
-        let mut bits = vec![0u64; top as usize / 64 + 1];
+        // Divide before narrowing: the quotient fits the bitmap, the offset
+        // itself may not fit a 32-bit `usize`.
+        let mut bits = vec![0u64; (top as u128 / 64) as usize + 1];
         let mut insert = |v: T::Native| {
-            let at = (Into::<i128>::into(v) - lo) as usize;
-            bits[at / 64] |= 1 << (at % 64);
+            let at = (Into::<i128>::into(v) - lo) as u128;
+            bits[(at / 64) as usize] |= 1 << (at % 64);
         };
         match arr.nulls().filter(|n| n.null_count() > 0) {
             None => arr.values().iter().for_each(|&v| insert(v)),
@@ -173,7 +175,7 @@ impl RangeSet {
             }
             let at = values[i].into() - self.lo;
             (0..=self.top).contains(&at)
-                && self.bits[at as usize / 64] >> (at as usize % 64) & 1 == 1
+                && self.bits[(at as u128 / 64) as usize] >> (at as u128 % 64) & 1 == 1
         })
     }
 }
