@@ -546,3 +546,89 @@ fn test_computed_integer_columns_aggregate_and_nest() {
         assert_bit_identical(&out, &DataFrame::new(vec![odd, sums]).unwrap());
     }
 }
+
+// `MIN % -1` is 0 in every signed width, as in Arrow and numpy: the
+// remainder fits, unlike the quotient of `MIN / -1`.
+const SIGNED: [DataType; 4] = [
+    DataType::Int8,
+    DataType::Int16,
+    DataType::Int32,
+    DataType::Int64,
+];
+
+// Rows of `MIN % -1` among other pairs and nulls, `len` long, with the
+// remainders each row has.
+fn min_rem_columns(dtype: &DataType, len: usize) -> (Series, Series, Vec<Option<i128>>) {
+    let (min, max) = limits(dtype);
+    let pairs = [(min, -1), (7, -1), (min, 1), (min, 3), (max, -1), (-9, 4)];
+    let (mut xs, mut ys, mut want) = (vec![], vec![], vec![]);
+    for i in 0..len {
+        let (x, y) = pairs[i % pairs.len()];
+        // Every seventh row has a null on one side or on both.
+        let null = i % 7 == 5;
+        let (x, y) = (
+            (!(null && i % 2 == 0)).then_some(x),
+            (!(null && i % 3 == 0)).then_some(y),
+        );
+        xs.push(x);
+        ys.push(y);
+        want.push(
+            x.zip(y)
+                .map(|(x, y)| if x == min && y == -1 { 0 } else { x % y }),
+        );
+    }
+    (ints("a", dtype, &xs), ints("b", dtype, &ys), want)
+}
+
+#[test]
+#[ignore = "M5: MIN % -1 giving 0 not implemented yet"]
+fn test_series_min_rem_minus_one_is_zero() {
+    for dtype in SIGNED {
+        let (min, _) = limits(&dtype);
+        let (a, b) = (
+            ints("a", &dtype, &[Some(min)]),
+            ints("b", &dtype, &[Some(-1)]),
+        );
+        let want = ints("a % b", &dtype, &[Some(0)]);
+        assert_eq!(a.modulo(&b).unwrap(), want, "{dtype:?}");
+        for len in LENGTHS {
+            let (a, b, want) = min_rem_columns(&dtype, len + 3);
+            let whole = ints("a % b", &dtype, &want);
+            assert_eq!(a.modulo(&b).unwrap(), whole, "{dtype:?} {len}");
+            // A slice that starts inside a validity word.
+            let (sa, sb) = (a.slice(3, len).unwrap(), b.slice(3, len).unwrap());
+            let part = ints("a % b", &dtype, &want[3..]);
+            assert_eq!(sa.modulo(&sb).unwrap(), part, "{dtype:?} {len} sliced");
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: MIN % -1 giving 0 not implemented yet"]
+fn test_expression_min_rem_minus_one_is_zero() {
+    for dtype in SIGNED {
+        for len in [1, 65, 1_025, 70_000] {
+            let (a, b, want) = min_rem_columns(&dtype, len);
+            let want = ints("a % b", &dtype, &want);
+            let df = DataFrame::new(vec![a, b]).unwrap();
+            let expr = binary(BinaryOp::Rem, col("a"), col("b"));
+            assert_eq!(expr.clone().evaluate(&df).unwrap(), want, "{dtype:?} {len}");
+            let lazy = df.clone().lazy().select([expr]).collect().unwrap();
+            assert_eq!(lazy.column("a % b").unwrap(), &want, "lazy {dtype:?} {len}");
+        }
+    }
+}
+
+// The quotient of `MIN / -1` does not fit, so it stays an error.
+#[test]
+fn test_min_div_minus_one_is_still_an_overflow() {
+    for dtype in SIGNED {
+        let (min, _) = limits(&dtype);
+        let (a, b) = (
+            ints("a", &dtype, &[Some(min)]),
+            ints("b", &dtype, &[Some(-1)]),
+        );
+        let want = format!("ArithmeticOverflow(\"{min} / -1 overflows {dtype:?} at index 0\")");
+        assert_eq!(err_text(a.divide(&b)), want);
+    }
+}
