@@ -964,11 +964,6 @@ fn test_std_var_integer_extremes() {
     assert_eq!(s.std().unwrap(), 2f64.powf(59.5));
 }
 
-// ---------------------------------------------------------------------------
-// ScalarValue as a comparison operand: compared in its own type, with the
-// same IEEE/pandas float rules as any other operand.
-// ---------------------------------------------------------------------------
-
 // pandas' `skipna=True`: NaN in a float column is skipped like a null by
 // `sum` and `mean`, and does not count for the mean's divisor.
 #[test]

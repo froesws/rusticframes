@@ -361,6 +361,11 @@ nan_semantics_tests!(
     Numeric::float32
 );
 
+// ---------------------------------------------------------------------------
+// ScalarValue as a comparison operand: compared in its own type, with the
+// same IEEE/pandas float rules as any other operand.
+// ---------------------------------------------------------------------------
+
 macro_rules! scalar_operand_tests {
     ($($name:ident: $t:ty),* $(,)?) => {$(
         #[test]
