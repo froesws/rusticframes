@@ -8,8 +8,8 @@ use crate::io::test_util::TempFile;
 use crate::numeric_promotion_tests::{ARITHMETIC, arithmetic, binary, err_text, pairs};
 use crate::test_util::{assert_bit_identical, values};
 use crate::{
-    AggExpr, BinaryOp, DataFrame, GroupByOptions, ScalarValue, Series, col, read_csv, read_parquet,
-    write_csv, write_parquet,
+    AggExpr, BinaryOp, DataFrame, Expr, GroupByOptions, ScalarValue, Series, col, lit, read_csv,
+    read_parquet, write_csv, write_parquet,
 };
 use arrow::array::{ArrayRef, ArrowNativeTypeOp, PrimitiveArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
@@ -245,5 +245,235 @@ fn test_scalars_of_every_integer_convert_exactly() {
         assert_eq!(most.as_u64(), Some(max as u64));
         assert_eq!(most.as_f64(), Some(max as f64));
         assert_ne!(most, ScalarValue::Null);
+    }
+}
+
+// What `x op y` gives in the integer dtype `common`, or its error at row 0:
+// a zero divisor, or a result outside the dtype. `MIN % -1` counts as an
+// overflow, as the division it comes from is one.
+fn computed(op: BinaryOp, x: i128, y: i128, common: &DataType) -> Result<i128, String> {
+    let (min, max) = limits(common);
+    let symbol = ARITHMETIC.iter().find(|(o, _)| *o == op).unwrap().1;
+    if matches!(op, BinaryOp::Div | BinaryOp::Rem) && y == 0 {
+        return Err("DivisionByZero".to_string());
+    }
+    let exact = match op {
+        BinaryOp::Add => Some(x + y),
+        BinaryOp::Sub => Some(x - y),
+        // `None`: two UInt64 can have a product above an i128.
+        BinaryOp::Mul => x.checked_mul(y),
+        BinaryOp::Div => Some(x / y),
+        BinaryOp::Rem => (x != min || y != -1).then_some(x % y),
+        _ => unreachable!("not arithmetic"),
+    };
+    exact.filter(|v| (min..=max).contains(v)).ok_or_else(|| {
+        format!("ArithmeticOverflow(\"{x} {symbol} {y} overflows {common:?} at index 0\")")
+    })
+}
+
+// The limits of an integer dtype, their neighbours and small values.
+fn edges(dtype: &DataType) -> Vec<i128> {
+    let (min, max) = limits(dtype);
+    let mut out = vec![min, min + 1, -9, -1, 0, 1, 2, 7, max - 1, max];
+    out.retain(|v| (min..=max).contains(v));
+    out.dedup();
+    out
+}
+
+// Every pair of integers whose common type is an integer too (all but a
+// signed one with a UInt64), with that type.
+fn integer_pairs() -> Vec<(DataType, DataType, DataType)> {
+    let mut out = pairs();
+    out.retain(|(l, r, common)| is_integer(l) && is_integer(r) && is_integer(common));
+    out
+}
+
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_arithmetic_runs_in_every_integer_type() {
+    for (l, r, common) in integer_pairs() {
+        for (op, symbol) in ARITHMETIC {
+            let what = format!("{l:?} {symbol} {r:?}");
+            // The pairs that fail, one at a time; then the others, and
+            // nulls, as one column.
+            let (mut xs, mut ys) = (vec![None, Some(1), None], vec![Some(1), None, None]);
+            let mut want = vec![None; 3];
+            for x in edges(&l) {
+                for y in edges(&r) {
+                    match computed(op, x, y, &common) {
+                        Ok(v) => {
+                            xs.push(Some(x));
+                            ys.push(Some(y));
+                            want.push(Some(v));
+                        }
+                        Err(error) => {
+                            let a = ints("a", &l, &[Some(x)]);
+                            let b = ints("b", &r, &[Some(y)]);
+                            assert_eq!(err_text(arithmetic(op, &a, &b)), error, "{what}");
+                        }
+                    }
+                }
+            }
+            let (a, b) = (ints("a", &l, &xs), ints("b", &r, &ys));
+            let want = ints(&format!("a {symbol} b"), &common, &want);
+            assert_eq!(arithmetic(op, &a, &b).unwrap(), want, "{what}");
+            if op != BinaryOp::Div {
+                let df = DataFrame::new(vec![a, b]).unwrap();
+                let got = binary(op, col("a"), col("b")).evaluate(&df).unwrap();
+                assert_eq!(got, want, "expression {what}");
+            }
+        }
+    }
+}
+
+// One failing row is found wherever it is (in a vector, in the rest after
+// the last one, in a later block of a parallel run), and it is the first.
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_integer_arithmetic_reports_the_first_failing_row() {
+    for dtype in INTEGERS {
+        let (min, max) = limits(&dtype);
+        let failing = [
+            (BinaryOp::Add, max, 1),
+            (BinaryOp::Sub, min, 1),
+            (BinaryOp::Mul, max, 2),
+            (BinaryOp::Div, 1, 0),
+            (BinaryOp::Rem, 1, 0),
+        ];
+        for (op, x, y) in failing {
+            let error = computed(op, x, y, &dtype).unwrap_err();
+            let check = |len: usize, at: usize| {
+                let (mut xs, mut ys) = (vec![Some(2); len], vec![Some(1); len]);
+                for i in [at, len - 1] {
+                    (xs[i], ys[i]) = (Some(x), Some(y));
+                }
+                let (a, b) = (ints("a", &dtype, &xs), ints("b", &dtype, &ys));
+                let want = error.replace("index 0", &format!("index {at}"));
+                assert_eq!(err_text(arithmetic(op, &a, &b)), want, "{dtype:?} {len}");
+            };
+            (0..130).for_each(|at| check(130, at));
+            check(200_000, 0);
+            check(200_000, 123_457);
+            check(200_000, 199_999);
+        }
+    }
+}
+
+// The value under a null is arbitrary: it neither overflows nor divides.
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_integer_arithmetic_ignores_values_under_nulls() {
+    for dtype in INTEGERS {
+        let (min, max) = limits(&dtype);
+        let nulls: Vec<bool> = (0..150).map(|i| i % 3 != 0).collect();
+        let under = |name: &str, null: i128, valid: i128| {
+            let values: Vec<_> = nulls
+                .iter()
+                .map(|&v| if v { valid } else { null })
+                .collect();
+            let values: Vec<_> = values.into_iter().map(Some).collect();
+            let data = ints(name, &dtype, &values).data().to_data();
+            let nulls = arrow::buffer::NullBuffer::from(nulls.clone());
+            let data = data.into_builder().nulls(Some(nulls)).build().unwrap();
+            Series::new(name, arrow::array::make_array(data))
+        };
+        for (op, symbol) in ARITHMETIC {
+            let (x, y) = match op {
+                BinaryOp::Add | BinaryOp::Mul => (max, max),
+                BinaryOp::Sub => (min, max),
+                _ => (min, 0),
+            };
+            let got = arithmetic(op, &under("a", x, 7), &under("b", y, 3)).unwrap();
+            let value = computed(op, 7, 3, &dtype).unwrap();
+            let want: Vec<_> = nulls.iter().map(|&v| v.then_some(value)).collect();
+            assert_eq!(got, ints(&format!("a {symbol} b"), &dtype, &want));
+        }
+    }
+}
+
+// Long columns take the parallel path: the same values as row by row.
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_long_integer_columns_match_the_reference() {
+    const ROWS: i128 = 200_003;
+    for dtype in INTEGERS {
+        let min = limits(&dtype).0;
+        // Between -11 and 11, so that no product leaves an Int8; the
+        // subtrahend is never above the minuend where that is an error.
+        let x = |i: i128| {
+            if min < 0 {
+                i * 7 % 23 - 11
+            } else {
+                i * 7 % 7 + 4
+            }
+        };
+        let y = |i: i128| if min < 0 { i % 11 - 11 } else { i % 4 + 1 };
+        let null = |i: i128, v| (i % 13 != 5).then_some(v);
+        let xs: Vec<_> = (0..ROWS).map(|i| null(i, x(i))).collect();
+        let ys: Vec<_> = (0..ROWS).map(|i| null(i / 2, y(i))).collect();
+        let (a, b) = (ints("a", &dtype, &xs), ints("b", &dtype, &ys));
+        for (op, symbol) in ARITHMETIC {
+            let rows = xs.iter().zip(&ys);
+            let want: Vec<_> = rows
+                .map(|(x, y)| x.zip(*y).map(|(x, y)| computed(op, x, y, &dtype).unwrap()))
+                .collect();
+            let want = ints(&format!("a {symbol} b"), &dtype, &want);
+            assert_eq!(arithmetic(op, &a, &b).unwrap(), want, "{dtype:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_literals_take_the_type_of_every_integer_column() {
+    for dtype in INTEGERS {
+        let (min, max) = limits(&dtype);
+        let df = DataFrame::new(vec![ints("v", &dtype, &[Some(7), None, Some(3)])]).unwrap();
+        let data = |e: Expr| e.evaluate(&df).unwrap().data().clone();
+        let want = |values: &[Option<i128>]| ints("", &dtype, values).data().clone();
+        let v = || col("v");
+        assert_eq!(&data(v() + lit(1)), &want(&[Some(8), None, Some(4)]));
+        assert_eq!(&data(lit(9) - v()), &want(&[Some(2), None, Some(6)]));
+        assert_eq!(&data(v() * lit(2)), &want(&[Some(14), None, Some(6)]));
+        assert_eq!(&data(v() % lit(4)), &want(&[Some(3), None, Some(3)]));
+        assert_eq!(err_text((v() % lit(0)).evaluate(&df)), "DivisionByZero");
+        // A literal the dtype does not hold is an error, as in numpy 2, and
+        // a float one moves the operation to Float64.
+        for outside in [min - 1, max + 1] {
+            let Ok(outside) = i64::try_from(outside) else {
+                continue;
+            };
+            let want = format!(
+                "TypeMismatch(\"literal {outside} cannot be converted to {dtype} without losing \
+                 information\")"
+            );
+            assert_eq!(err_text((v() + lit(outside)).evaluate(&df)), want);
+        }
+        let halves = vec![Some(3.5), None, Some(1.5)];
+        assert_eq!(&data(v() * lit(0.5)), Series::from("", halves).data());
+    }
+}
+
+// Results keep the narrow dtype through nested expressions, and sums of them
+// widen as sums of any other column of that dtype.
+#[test]
+#[ignore = "M5: integer dtype coverage not implemented yet"]
+fn test_computed_integer_columns_aggregate_and_nest() {
+    for dtype in INTEGERS {
+        let df = DataFrame::new(vec![
+            ints("k", &dtype, &[Some(1), Some(2), Some(1), Some(3)]),
+            ints("v", &dtype, &[Some(60), Some(5), Some(60), None]),
+        ])
+        .unwrap();
+        let computed = df
+            .with_columns([
+                (col("k") % lit(2)).alias("odd"),
+                ((col("v") + col("k")) * lit(2)).alias("x"),
+            ])
+            .unwrap();
+        let out = computed.group_by("odd").unwrap().sum("x").unwrap();
+        let odd = ints("odd", &dtype, &[Some(0), Some(1)]);
+        let sums = ints("x_sum", &widest(&dtype), &[Some(14), Some(244)]);
+        assert_bit_identical(&out, &DataFrame::new(vec![odd, sums]).unwrap());
     }
 }

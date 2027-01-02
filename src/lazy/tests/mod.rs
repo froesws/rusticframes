@@ -12,6 +12,7 @@ mod core;
 mod filter_merge;
 mod group_by;
 mod group_by_dropna;
+mod integer_dtypes;
 mod join;
 mod min_max_nan;
 mod numeric_promotion;

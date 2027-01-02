@@ -67,7 +67,8 @@ fn exprs() -> Vec<Expr> {
         }
         out.push(col(l) + lit(1));
         out.push(col(l) * lit(1.5));
-        out.push(lit(2) - col(l));
+        // No negative result, which a UInt8 does not hold.
+        out.push(lit(3) - col(l));
         out.push(col(l) / lit(2));
         out.push(col(l).eq(lit(3)));
         out.push(col(l).gt_eq(lit(0.5)));
