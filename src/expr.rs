@@ -305,8 +305,8 @@ impl Expr {
         }
     }
 
-    // A comparison node `self op other`.
-    fn compare(self, op: BinaryOp, other: Expr) -> Expr {
+    // The node `self op other`.
+    fn binary(self, op: BinaryOp, other: Expr) -> Expr {
         Expr::Binary {
             op,
             left: Box::new(self),
@@ -321,37 +321,37 @@ impl Expr {
     #[must_use]
     #[allow(clippy::should_implement_trait)] // polars-compatible name
     pub fn eq(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::Eq, other)
+        self.binary(BinaryOp::Eq, other)
     }
 
     /// `self != other`, as a boolean mask (null where either side is null).
     #[must_use]
     pub fn neq(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::NotEq, other)
+        self.binary(BinaryOp::NotEq, other)
     }
 
     /// `self < other`, as a boolean mask (null where either side is null).
     #[must_use]
     pub fn lt(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::Lt, other)
+        self.binary(BinaryOp::Lt, other)
     }
 
     /// `self <= other`, as a boolean mask (null where either side is null).
     #[must_use]
     pub fn lt_eq(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::LtEq, other)
+        self.binary(BinaryOp::LtEq, other)
     }
 
     /// `self > other`, as a boolean mask (null where either side is null).
     #[must_use]
     pub fn gt(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::Gt, other)
+        self.binary(BinaryOp::Gt, other)
     }
 
     /// `self >= other`, as a boolean mask (null where either side is null).
     #[must_use]
     pub fn gt_eq(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::GtEq, other)
+        self.binary(BinaryOp::GtEq, other)
     }
 
     /// Logical AND with another boolean expression, with null (Kleene)
@@ -359,7 +359,7 @@ impl Expr {
     /// the `&` operator.
     #[must_use]
     pub fn and(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::And, other)
+        self.binary(BinaryOp::And, other)
     }
 
     /// Logical OR with another boolean expression, with null (Kleene)
@@ -367,7 +367,7 @@ impl Expr {
     /// the `|` operator.
     #[must_use]
     pub fn or(self, other: Expr) -> Expr {
-        self.compare(BinaryOp::Or, other)
+        self.binary(BinaryOp::Or, other)
     }
 
     /// Logical NOT of a boolean expression; nulls stay null. The same as
@@ -517,6 +517,16 @@ impl Expr {
 // The sub-expressions of an expression, for the optimizer's walks: the
 // one place that lists which fields of each kind are sub-expressions.
 impl Expr {
+    /// The expression under any aliases: `col("a")` for
+    /// `col("a").alias("b")`, and itself for one that is not an alias.
+    pub(crate) fn unaliased(&self) -> &Expr {
+        let mut e = self;
+        while let Expr::Alias { expr, .. } = e {
+            e = expr;
+        }
+        e
+    }
+
     /// The direct sub-expressions, left to right.
     pub(crate) fn children(&self) -> [Option<&Expr>; 2] {
         match self {
@@ -571,11 +581,7 @@ macro_rules! impl_operator {
             type Output = Expr;
 
             fn $method(self, rhs: Expr) -> Expr {
-                Expr::Binary {
-                    op: BinaryOp::$op,
-                    left: Box::new(self),
-                    right: Box::new(rhs),
-                }
+                self.binary(BinaryOp::$op, rhs)
             }
         }
     };
@@ -753,9 +759,8 @@ fn evaluate_comparison(
 // The literal an operand is, looking through aliases: `lit(1).alias("one")`
 // is coerced like `lit(1)`.
 pub(crate) fn literal_of(expr: &Expr) -> Option<&Literal> {
-    match expr {
+    match expr.unaliased() {
         Expr::Literal(value) => Some(value),
-        Expr::Alias { expr, .. } => literal_of(expr),
         _ => None,
     }
 }
@@ -1096,12 +1101,7 @@ fn operand_name(expr: &Expr) -> String {
         Expr::Literal(value) => literal_display(value),
         Expr::Column(name) => name.to_string(),
         Expr::Alias { name, .. } => name.to_string(),
-        Expr::Binary { op, left, right } => format!(
-            "({} {} {})",
-            operand_name(left),
-            op.symbol(),
-            operand_name(right)
-        ),
+        Expr::Binary { op, left, right } => format!("({})", binary_name(*op, left, right)),
         Expr::Not(inner) => format!("!{}", operand_name(inner)),
         Expr::IsIn { expr, values } => {
             let list: Vec<String> = values.iter().map(literal_quoted).collect();

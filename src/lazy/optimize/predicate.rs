@@ -511,13 +511,9 @@ impl Pending {
 // The column `expr` passes on unchanged, under its own name or another:
 // `c` for `col(c)` and `col(c).alias(n)`.
 fn bare_column(expr: &Expr) -> Option<&Arc<str>> {
-    let mut e = expr;
-    loop {
-        match e {
-            Expr::Column(c) => return Some(c),
-            Expr::Alias { expr, .. } => e = expr,
-            _ => return None,
-        }
+    match expr.unaliased() {
+        Expr::Column(c) => Some(c),
+        _ => None,
     }
 }
 

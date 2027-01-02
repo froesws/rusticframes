@@ -135,7 +135,7 @@ impl Strings {
         // computes on plain strings.
         let read: Vec<Arc<str>> = exprs
             .iter()
-            .filter(|e| !is_column(e))
+            .filter(|e| !matches!(e.unaliased(), Expr::Column(_)))
             .flat_map(column_refs)
             .collect();
         let df = self.decode_where(df, |name| read.iter().any(|r| r.as_ref() == name))?;
@@ -246,15 +246,6 @@ fn decoded(s: &Series) -> Result<Series, RusticFramesError> {
         }
     }
     Ok(s.with_data(cast(s.data(), &DataType::Utf8)?))
-}
-
-// Whether `expr` is a column, renamed or not.
-fn is_column(expr: &Expr) -> bool {
-    let mut expr = expr;
-    while let Expr::Alias { expr: inner, .. } = expr {
-        expr = inner;
-    }
-    matches!(expr, Expr::Column(_))
 }
 
 struct Parts<'a> {
