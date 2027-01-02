@@ -27,6 +27,7 @@ use super::{
     Series, group_extremes, group_sum_counts, group_sums, group_sums_exact,
 };
 use crate::dtype::{unsupported, with_primitive_type};
+use crate::utils::{PAR_MIN_LEN, par_map};
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, PrimitiveArray, UInt64Array,
 };
@@ -196,8 +197,8 @@ impl GroupedDataFrame {
 /// digits of float sums and means (see the [module documentation](self)).
 /// An error means that the parts cannot be merged (an integer sum leaves
 /// its type, or the partials do not match): aggregate the whole frame for
-/// its result or error. With `rayon`, when several aggregates fail in the
-/// finish, which of their errors is returned is unspecified.
+/// its result or error. When several aggregates fail in the finish, the
+/// error is the first one's.
 pub(crate) fn merge(
     parts: &[Partial],
     keys: &[&str],
@@ -222,7 +223,6 @@ pub(crate) fn merge(
     // keys are dense enough on their own.
     let rows = parts.iter().map(|p| p.rows).sum();
     let partials = DataFrame::new(key_columns)?;
-    #[cfg(feature = "rayon")]
     let partial_rows = partials.shape().0;
     let grouped = partials.grouped(keys, options, rows)?;
     let names = grouped.agg_names(aggs)?;
@@ -235,19 +235,9 @@ pub(crate) fn merge(
         State::concat(&states)?.finish(&grouped, agg, name)
     };
     let jobs: Vec<_> = aggs.iter().zip(&names).enumerate().collect();
-    #[cfg(feature = "rayon")]
-    let columns = if jobs.len() > 1 && partial_rows >= crate::utils::PAR_MIN_LEN {
-        use rayon::prelude::*;
-        jobs.into_par_iter()
-            .map(finish)
-            .collect::<Result<Vec<_>, _>>()
-    } else {
-        jobs.into_iter().map(finish).collect::<Result<Vec<_>, _>>()
-    }?;
-    #[cfg(not(feature = "rayon"))]
-    let columns = jobs
+    let parallel = jobs.len() > 1 && partial_rows >= PAR_MIN_LEN;
+    let columns = par_map(jobs, parallel, finish)
         .into_iter()
-        .map(finish)
         .collect::<Result<Vec<_>, _>>()?;
     grouped.with_keys(columns)
 }

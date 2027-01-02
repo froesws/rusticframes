@@ -12,6 +12,7 @@
 
 use crate::Series;
 use crate::dtype::with_primitive_type;
+use crate::utils::par_map;
 use crate::{DataFrame, RusticFramesError};
 use arrow::array::{ArrayAccessor, BooleanArray, StringArray};
 use arrow::datatypes::DataType;
@@ -851,14 +852,7 @@ fn merge_runs(runs: &[&[u32]], total: &(impl Fn(u32, u32) -> Ordering + Sync)) -
             .collect();
         merge_slices(slices, total)
     };
-    #[cfg(feature = "rayon")]
-    let merged: Vec<Vec<u32>> = {
-        use rayon::prelude::*;
-        (0..parts).into_par_iter().map(part).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let merged: Vec<Vec<u32>> = (0..parts).map(part).collect();
-    merged.concat()
+    par_map((0..parts).collect(), true, part).concat()
 }
 
 // `slices`, each sorted by `total`, merged two by two until one is left.

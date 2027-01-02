@@ -27,6 +27,7 @@
 //! `Utf8`/`Binary` columns grow in place. Any other column keeps its parts
 //! and concatenates them at the end, [`CONCAT_COLUMNS`] at a time.
 
+use crate::utils::par_map;
 use crate::{DataFrame, Series};
 use arrow::array::{Array, ArrayRef, AsArray, BinaryArray, BooleanArray, StringArray, make_array};
 use arrow::array::{ArrayData, BooleanBufferBuilder};
@@ -83,17 +84,8 @@ impl Collector {
                 .iter()
                 .all(|df| column.append(df.columns()[j].data()))
         };
-        #[cfg(feature = "rayon")]
-        {
-            use rayon::prelude::*;
-            let grown: Vec<bool> = self.columns.par_iter_mut().enumerate().map(grow).collect();
-            grown.into_iter().all(|ok| ok)
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            let grown: Vec<bool> = self.columns.iter_mut().enumerate().map(grow).collect();
-            grown.into_iter().all(|ok| ok)
-        }
+        let columns: Vec<(usize, &mut Column)> = self.columns.iter_mut().enumerate().collect();
+        par_map(columns, true, grow).into_iter().all(|ok| ok)
     }
 
     /// The stacked rows, every column named, typed and with the date format
@@ -107,14 +99,7 @@ impl Collector {
             if group.is_empty() {
                 break;
             }
-            #[cfg(feature = "rayon")]
-            let arrays: Vec<Option<ArrayRef>> = {
-                use rayon::prelude::*;
-                group.into_par_iter().map(Column::finish).collect()
-            };
-            #[cfg(not(feature = "rayon"))]
-            let arrays: Vec<Option<ArrayRef>> = group.into_iter().map(Column::finish).collect();
-            for array in arrays {
+            for array in par_map(group, true, Column::finish) {
                 let t = templates.next().expect("one template per column");
                 series.push(t.derived(t.name(), array?));
             }

@@ -12,8 +12,26 @@ use std::sync::Arc;
 /// Minimum column length (in elements) for the parallel kernels to kick in.
 /// Below this threshold the rayon overhead outweighs the gains, so the
 /// scalar paths run instead.
-#[cfg(feature = "rayon")]
 pub(crate) const PAR_MIN_LEN: usize = 65_536;
+
+/// `f` over each of `items`, one task each with the `rayon` feature when
+/// `parallel`, results in the items' order. Every item runs, whatever the
+/// others give: when `f` returns a `Result` or an `Option`, collecting the
+/// results finds the first failure in order, for any thread count.
+pub(crate) fn par_map<T: Send, R: Send>(
+    items: Vec<T>,
+    parallel: bool,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    #[cfg(feature = "rayon")]
+    if parallel {
+        use rayon::prelude::*;
+        return items.into_par_iter().map(&f).collect();
+    }
+    #[cfg(not(feature = "rayon"))]
+    let _ = parallel;
+    items.into_iter().map(f).collect()
+}
 
 /// Builds an index array of `u32` values for use with [`take_rows`].
 /// Returns an error instead of silently truncating indices above `u32::MAX`.

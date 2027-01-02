@@ -97,6 +97,7 @@ use crate::dataframe::groupby::merge;
 use crate::dataframe::join::build::JoinBuild;
 use crate::dataframe::join::{JoinType, SWAP_RATIO};
 use crate::io::parquet::{ScanChunks, read_scan, scan_chunks};
+use crate::utils::par_map;
 use crate::{DataFrame, Expr, RusticFramesError, Series};
 use arrow::array::{Array, AsArray, BooleanArray};
 use arrow::compute::{SlicesIterator, prep_null_mask_filter};
@@ -684,10 +685,12 @@ impl<'a> ReadFilter<'a> {
         // Each morsel's predicate columns filtered, with its mask and its
         // rows.
         let indexed: Vec<(usize, DataFrame)> = tested.into_iter().enumerate().collect();
-        let filtered = each(indexed, |(m, df): (usize, DataFrame)| {
+        let filtered = par_map(indexed, true, |(m, df)| {
             let (kept, mask) = self.filter(i, m, &df)?;
             Some((kept, keep_mask(&mask), df.shape().0))
-        })?;
+        })
+        .into_iter()
+        .collect::<Option<Vec<_>>>()?;
         let keep: Vec<BooleanArray> = filtered.iter().map(|(_, k, _)| k.clone()).collect();
         let rest = chunks.read_selected(i, &self.rest, &keep)?;
         let mut start = 0;
@@ -754,19 +757,6 @@ fn keep_mask(mask: &Series) -> BooleanArray {
         0 => mask.clone(),
         _ => prep_null_mask_filter(mask),
     }
-}
-
-// `f` over each of `items`, in parallel with `rayon`, results in order;
-// `None` if any gives `None`.
-fn each<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> Option<R> + Sync) -> Option<Vec<R>> {
-    #[cfg(feature = "rayon")]
-    let out: Vec<Option<R>> = {
-        use rayon::prelude::*;
-        items.into_par_iter().map(&f).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let out: Vec<Option<R>> = items.into_iter().map(f).collect();
-    out.into_iter().collect()
 }
 
 // The eager chain: each step over the whole result of the one before,
@@ -1234,14 +1224,8 @@ fn run_morsels<P: Send>(
         }
         out
     };
-    #[cfg(feature = "rayon")]
-    let outputs: Vec<Option<P>> = {
-        use rayon::prelude::*;
-        inputs.into_par_iter().enumerate().map(morsel).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let outputs: Vec<Option<P>> = inputs.into_iter().enumerate().map(morsel).collect();
-    outputs.into_iter().collect()
+    let inputs: Vec<(usize, Morsel)> = inputs.into_iter().enumerate().collect();
+    par_map(inputs, true, morsel).into_iter().collect()
 }
 
 /// `(a(), b())`: in parallel with `rayon`.

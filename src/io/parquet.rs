@@ -4,6 +4,7 @@
 //! Writes DataFrames using Snappy-compressed Parquet files.
 use crate::error::RusticFramesError;
 use crate::io::{batch_to_dataframe, df_to_record_batch, open_nonempty, single_batch};
+use crate::utils::par_map;
 use crate::{DataFrame, Series};
 use arrow::array::{Array, BooleanArray, RecordBatch};
 use arrow::datatypes::{DataType, Schema, SchemaRef};
@@ -660,16 +661,10 @@ impl ScanChunks {
         let decode = |c: usize| catch_unwind(AssertUnwindSafe(|| column(c))).ok().flatten();
         // Elsewhere than on Unix and Windows, readers share the file's
         // cursor (see `FileAt`), so they take turns.
-        #[cfg(feature = "rayon")]
-        let decoded: Vec<Option<T>> = if cfg!(any(unix, windows)) {
-            use rayon::prelude::*;
-            columns.par_iter().map(|&c| decode(c)).collect()
-        } else {
-            columns.iter().map(|&c| decode(c)).collect()
-        };
-        #[cfg(not(feature = "rayon"))]
-        let decoded: Vec<Option<T>> = columns.iter().map(|&c| decode(c)).collect();
-        decoded.into_iter().collect()
+        let parallel = cfg!(any(unix, windows));
+        par_map(columns.to_vec(), parallel, decode)
+            .into_iter()
+            .collect()
     }
 }
 
