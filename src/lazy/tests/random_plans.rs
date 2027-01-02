@@ -784,9 +784,11 @@ fn op_of_kind(rng: &mut StdRng, df: &DataFrame, step: usize, kind: usize) -> Opt
         JOIN if rows <= 40 => {
             let left_on = some_columns(rng, df, 2);
             let how = *pick(rng, &[How::Inner, How::Left, How::Outer]);
-            let options = JoinOptions::new()
-                .nulls_equal(rng.random_bool(0.7))
-                .nan_is_null(rng.random_bool(0.7));
+            let options = JoinOptions {
+                nulls_equal: rng.random_bool(0.7),
+                nan_is_null: rng.random_bool(0.7),
+                sort_outer: rng.random_bool(0.3),
+            };
             let (right, right_on) = if rng.random_bool(0.25) {
                 (None, left_on.clone())
             } else {

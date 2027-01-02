@@ -83,6 +83,10 @@ pub struct JoinOptions {
     /// `nulls_equal` rule, so it matches null and NaN, or nothing. When
     /// `false`, NaN is a value: it matches NaN and never matches null.
     pub nan_is_null: bool,
+    /// Sort the rows of an outer join by their keys (the default), as pandas
+    /// `merge(how="outer")` does. Not implemented yet: outer joins ignore it
+    /// and keep the left rows' order, then the unmatched right rows'.
+    pub sort_outer: bool,
 }
 
 impl Default for JoinOptions {
@@ -99,6 +103,7 @@ impl JoinOptions {
         JoinOptions {
             nulls_equal: true,
             nan_is_null: true,
+            sort_outer: true,
         }
     }
 
@@ -116,6 +121,15 @@ impl JoinOptions {
     pub const fn nan_is_null(mut self, nan_is_null: bool) -> Self {
         self.nan_is_null = nan_is_null;
         self
+    }
+
+    /// Sets [`JoinOptions::sort_outer`]: sort an outer join's rows by their
+    /// keys (`true`, the default, as in pandas) or leave them in the order of
+    /// the left rows, then of the unmatched right rows (`false`).
+    #[must_use]
+    pub fn sort_outer(self, sort_outer: bool) -> Self {
+        let _ = sort_outer;
+        todo!("M5: outer join order")
     }
 }
 

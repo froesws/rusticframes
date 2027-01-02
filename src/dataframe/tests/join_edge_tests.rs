@@ -18,6 +18,15 @@ use std::sync::Arc;
 // The length from which columns are processed in parallel with `rayon`.
 const PAR_MIN_LEN: usize = 65_536;
 
+// The default options, with outer joins left in the order of the reference
+// join: left order, then the unmatched right rows.
+fn found_order() -> JoinOptions {
+    JoinOptions {
+        sort_outer: false,
+        ..JoinOptions::new()
+    }
+}
+
 const HOWS: [RefHow; 3] = [RefHow::Inner, RefHow::Left, RefHow::Outer];
 
 fn eager(
@@ -174,7 +183,7 @@ fn test_left_sides_around_the_block_and_parallel_lengths_join_like_the_reference
         for (seed, nl) in (1..).zip(sizes) {
             // A right side that is not much longer: no swap.
             let (left, right) = frames(seed, kind, nl, 200, 300);
-            for options in [JoinOptions::new(), JoinOptions::new().nulls_equal(false)] {
+            for options in [found_order(), found_order().nulls_equal(false)] {
                 let on = (kind.on(), kind.on());
                 assert_eager_is_reference(
                     &left,
@@ -197,7 +206,7 @@ fn test_joins_are_the_same_on_pools_of_1_3_and_22_threads() {
         for kind in [Keys::Int64, Keys::Utf8, Keys::Two] {
             let (left, right) = frames(seed as u64 + 20, kind, nl, nr, 100_000);
             let on = (kind.on(), kind.on());
-            let options = JoinOptions::new();
+            let options = found_order();
             for how in HOWS {
                 let want = reference_join(&left, &right, on.0, on.1, how, options);
                 let results = on_each_pool(|| eager(&left, &right, on, how, options));
@@ -231,11 +240,11 @@ fn test_the_side_the_map_is_built_on_changes_nothing_at_the_swap_limit() {
                     let (left, right) = frames(seed, kind, nl, nr, 3 * small as u64);
                     let on = (kind.on(), kind.on());
                     let what = format!("{kind:?} {nl}x{nr}");
-                    assert_eager_is_reference(&left, &right, on, JoinOptions::new(), &what);
+                    assert_eager_is_reference(&left, &right, on, found_order(), &what);
                     // Every left row without a match, and then the same
                     // with a left side whose keys are all matched.
                     let unmatched = frame(&mut Lcg(seed), kind, "l", &vec![Some(10_000u64); nl]);
-                    assert_eager_is_reference(&unmatched, &right, on, JoinOptions::new(), &what);
+                    assert_eager_is_reference(&unmatched, &right, on, found_order(), &what);
                 }
             }
         }
@@ -252,7 +261,7 @@ fn test_outer_joins_where_everything_nothing_or_no_left_row_matches() {
         ])
         .unwrap()
     };
-    let options = JoinOptions::new();
+    let options = found_order();
     let on: (&[&str], &[&str]) = (&["k"], &["k"]);
     // Everything matches, in another order, once each, then repeated.
     let left = ids(vec![5, 4, 3, 2, 1]);

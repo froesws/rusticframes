@@ -125,3 +125,22 @@ fn agg_options_builder_sets_skipna() {
     let all: HashSet<AggOptions> = BOOLS.map(|b| AggOptions::new().skipna(b)).into();
     assert_eq!(all.len(), 2);
 }
+
+#[test]
+#[ignore = "M5: outer join order not implemented yet"]
+fn join_options_builder_sets_sort_outer() {
+    let d = JoinOptions::default();
+    // pandas' default: an outer join's rows are sorted by key.
+    assert!(d.sort_outer);
+    for sort_outer in BOOLS {
+        let o = JoinOptions::new().sort_outer(sort_outer);
+        assert_eq!(o.sort_outer, sort_outer);
+        assert_eq!(
+            (o.nulls_equal, o.nan_is_null),
+            (d.nulls_equal, d.nan_is_null)
+        );
+    }
+    assert_eq!(d.sort_outer(true), d);
+    assert_ne!(d.sort_outer(false), d);
+    assert!(!d.sort_outer(false).nulls_equal(false).sort_outer);
+}

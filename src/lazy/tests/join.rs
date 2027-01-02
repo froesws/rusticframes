@@ -56,14 +56,25 @@ pub(super) fn every_join_options() -> Vec<JoinOptions> {
     let mut out = Vec::new();
     for nulls_equal in [true, false] {
         for nan_is_null in [true, false] {
-            out.push(
-                JoinOptions::new()
-                    .nulls_equal(nulls_equal)
-                    .nan_is_null(nan_is_null),
-            );
+            for sort_outer in [true, false] {
+                out.push(JoinOptions {
+                    nulls_equal,
+                    nan_is_null,
+                    sort_outer,
+                });
+            }
         }
     }
     out
+}
+
+/// The default options but for outer joins, which are left in the order
+/// their rows are found in, so that they stream.
+pub(super) fn streamed_join_options() -> JoinOptions {
+    JoinOptions {
+        sort_outer: false,
+        ..JoinOptions::new()
+    }
 }
 
 #[test]
@@ -333,6 +344,12 @@ fn test_explain() {
         explain(JoinOptions::new().nulls_equal(false).nan_is_null(false)),
         format!("JOIN LEFT ON [a = b, c = d] (nulls_equal=false, nan_is_null=false)\n{inputs}")
     );
+    let (on_l, on_r): (&[&str], &[&str]) = (&["a"], &["b"]);
+    let explain = |options| l.join_outer_with(&r, on_l, on_r, options).explain();
+    assert_eq!(
+        explain(JoinOptions::new()),
+        format!("JOIN OUTER ON [a = b]\n{inputs}")
+    );
     // Left input, then right input, each subtree indented under the join.
     let nested = l
         .filter(col("a").gt(lit(0)))
@@ -357,5 +374,26 @@ fn test_explain() {
     assert_eq!(
         l.join_inner_on(&r, &[], &[]).explain(),
         format!("JOIN INNER ON []\n{inputs}")
+    );
+}
+
+#[test]
+#[ignore = "M5: outer join order not implemented yet"]
+fn test_explain_shows_sort_outer_when_it_is_off() {
+    let df = DataFrame::new(vec![Series::from("a", vec![1i32, 2])]).unwrap();
+    let lf = df.lazy();
+    let explain = |options| lf.join_outer_with(&lf, &["a"], &["a"], options).explain();
+    let inputs = "  DATAFRAME [a] (2 rows)\n".repeat(2);
+    assert_eq!(
+        explain(JoinOptions::new().sort_outer(true)),
+        format!("JOIN OUTER ON [a = a]\n{inputs}")
+    );
+    assert_eq!(
+        explain(JoinOptions::new().sort_outer(false)),
+        format!("JOIN OUTER ON [a = a] (sort_outer=false)\n{inputs}")
+    );
+    assert_eq!(
+        explain(JoinOptions::new().nulls_equal(false).sort_outer(false)),
+        format!("JOIN OUTER ON [a = a] (nulls_equal=false, sort_outer=false)\n{inputs}")
     );
 }

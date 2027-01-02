@@ -1,6 +1,7 @@
 //! Multi-column joins. Expected values come from pandas `merge` on the
-//! same inputs, except for row order (left order, then unmatched right rows
-//! for outer joins). A missing key (null, and NaN in float columns) matches
+//! same inputs. Outer joins are checked here in the order they are found in
+//! (`sort_outer: false`: left order, then unmatched right rows); pandas' order
+//! is checked in `outer_order_tests`. A missing key (null, and NaN in float columns) matches
 //! a missing key on the other side, as in pandas.
 
 use super::join_reference::{RefHow, ref_pairs, row_ids};
@@ -66,7 +67,7 @@ fn test_two_key_left_join() {
 #[test]
 fn test_two_key_outer_join_fills_both_keys_for_right_only_rows() {
     let out = left()
-        .join_outer_on(&right(), &["a", "b"], &["a", "b"])
+        .join_outer_with(&right(), &["a", "b"], &["a", "b"], opts(true, true))
         .unwrap();
     assert_eq!(
         rows(&out),
@@ -212,7 +213,8 @@ fn test_null_in_a_key_column_matches_null_in_the_same_column() {
     for out in [
         l.join_inner_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
         l.join_left_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
-        l.join_outer_on(&r, &["a", "b"], &["a", "b"]).unwrap(),
+        l.join_outer_with(&r, &["a", "b"], &["a", "b"], opts(true, true))
+            .unwrap(),
     ] {
         assert_eq!(rows(&out), want);
     }
@@ -225,7 +227,9 @@ fn test_null_in_a_key_column_matches_null_in_the_same_column() {
     .unwrap();
     let inner = l.join_inner_on(&r2, &["a", "b"], &["a", "b"]).unwrap();
     assert_eq!(rows(&inner), vv(&[&["1", "x", "1", "20"]]));
-    let outer = l.join_outer_on(&r2, &["a", "b"], &["a", "b"]).unwrap();
+    let outer = l
+        .join_outer_with(&r2, &["a", "b"], &["a", "b"], opts(true, true))
+        .unwrap();
     assert_eq!(
         rows(&outer),
         vv(&[
@@ -264,15 +268,19 @@ fn test_null_and_nan_are_one_missing_key_in_float_columns() {
         rows(&left),
         vv(&want.iter().map(|r| &r[..]).collect::<Vec<_>>())
     );
-    let outer = l.join_outer(&r, "k", "k").unwrap();
+    let outer = l
+        .join_outer_with(&r, &["k"], &["k"], opts(true, true))
+        .unwrap();
     want.push(["2", "null", "30"]);
     assert_eq!(
         rows(&outer),
         vv(&want.iter().map(|r| &r[..]).collect::<Vec<_>>())
     );
-    // The multi-key path agrees.
-    let two = l.join_outer_on(&r, &["k"], &["k"]).unwrap();
-    assert_eq!(rows(&two), rows(&outer));
+    // The multi-key path agrees, in the default order too.
+    assert_eq!(
+        rows(&l.join_outer_on(&r, &["k"], &["k"]).unwrap()),
+        rows(&l.join_outer(&r, "k", "k").unwrap())
+    );
     // Float32 keys too, against Float64.
     let l32 = DataFrame::new(vec![
         Series::from("k", vec![Some(f32::NAN), None]),
@@ -568,10 +576,12 @@ fn test_large_multi_key_inner_join_matches_a_nested_loop() {
 // JoinOptions: `nulls_equal` and `nan_is_null`, in all four combinations.
 // ---------------------------------------------------------------------------
 
+// Outer joins stay in left order, then the unmatched right rows.
 fn opts(nulls_equal: bool, nan_is_null: bool) -> JoinOptions {
     JoinOptions {
         nulls_equal,
         nan_is_null,
+        sort_outer: false,
     }
 }
 
@@ -600,7 +610,7 @@ fn strs(rows: &[[&str; 3]]) -> Vec<Vec<String>> {
 #[test]
 fn test_default_join_options_are_pandas() {
     let o = JoinOptions::default();
-    assert!(o.nulls_equal && o.nan_is_null);
+    assert!(o.nulls_equal && o.nan_is_null && o.sort_outer);
     let (l, r) = float_key_frames();
     assert_eq!(
         rows(&l.join_outer_with(&r, &["k"], &["k"], o).unwrap()),
@@ -1105,7 +1115,7 @@ fn test_long_joins_gather_every_column_like_rows_picked_by_index() {
         Series::from("r", (0..nr as i64).collect::<Vec<_>>()),
     ])
     .unwrap();
-    let o = JoinOptions::default();
+    let o = opts(true, true);
     let ln: Vec<_> = lk
         .iter()
         .map(|&k| ref_norm(RefKey::Int64, k, card, o))

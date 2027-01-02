@@ -3,7 +3,7 @@
 //! of its left one, and must give what the eager join gives over the whole
 //! left input, bit for bit, with the eager join's errors, on every pool.
 
-use super::join::{JOINS, KEYS, every_join_options, right_exprs};
+use super::join::{JOINS, KEYS, every_join_options, right_exprs, streamed_join_options};
 use super::streaming::{
     TINY, assert_same_outcome, assert_streams_like_whole_steps, check, compare, forty_rows,
     overflowing, parquet_file,
@@ -41,7 +41,7 @@ fn test_joins_stream_like_eager() {
     let right = fixture().select(right_exprs()).unwrap();
     for (left_on, right_on) in KEYS {
         for options in every_join_options() {
-            for (_, lazy, eager) in JOINS {
+            for (how, lazy, eager) in JOINS {
                 let lf = lazy(
                     &left.lazy().filter(keep_all()),
                     &right.lazy(),
@@ -52,7 +52,12 @@ fn test_joins_stream_like_eager() {
                 let want = left
                     .filter(keep_all())
                     .and_then(|l| eager(&l, &right, left_on, right_on, options));
-                check_probed(&lf, want);
+                // An outer join sorted by its keys needs its whole inputs.
+                if how == "outer" && options.sort_outer {
+                    check(&lf, want);
+                } else {
+                    check_probed(&lf, want);
+                }
             }
         }
     }
@@ -122,7 +127,7 @@ fn test_chains_through_joins_stream_like_eager() {
         .unwrap();
     for (_, lazy, eager) in JOINS {
         for (_, lazy2, eager2) in JOINS {
-            let opts = JoinOptions::default();
+            let opts = streamed_join_options();
             let lf = lazy(
                 &left
                     .lazy()
@@ -267,7 +272,7 @@ fn test_joins_over_parquet_scans_stream_like_eager() {
                 )
             });
         for (_, lazy, join) in JOINS {
-            let opts = JoinOptions::default();
+            let opts = streamed_join_options();
             let lf = lazy(
                 &scan().filter(col("i32").gt(lit(-3))),
                 &right,
@@ -317,7 +322,7 @@ fn test_default_morsels_stream_large_joins() {
     ];
     for source in sources {
         for (_, lazy, eager) in JOINS {
-            let opts = JoinOptions::default();
+            let opts = streamed_join_options();
             let keep = || (col("id") % lit(3)).neq(lit(0));
             let lf = lazy(
                 &source.clone().filter(keep()),
@@ -395,7 +400,7 @@ fn test_streamed_joins_in_tiny_morsels_on_every_pool() {
                 &right.lazy(),
                 &["s"],
                 &["s"],
-                JoinOptions::default(),
+                streamed_join_options(),
             )
             .group_by("s")
             .agg(&[AggExpr::size().alias("n"), AggExpr::sum("f64").alias("t")]);
@@ -461,5 +466,75 @@ fn test_failing_join_inputs_give_the_eager_chains_error() {
             );
             compare(&lf, whole);
         }
+    }
+}
+
+#[test]
+#[ignore = "M5: outer join order not implemented yet"]
+fn test_sorted_outer_joins_over_streamed_chains_come_in_pandas_order() {
+    // The keys and the row numbers pandas 3.0.3 gives for
+    // `l.merge(r, on="k", how="outer")`, in every size of morsels, in memory
+    // and over scans; the steps under the join and after it stream.
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![Some(3i32), None, Some(1), Some(2), Some(1)]),
+        Series::from("l", vec![0i64, 1, 2, 3, 4]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![Some(4i32), Some(1), Some(0), None, Some(1)]),
+        Series::from("r", vec![0i64, 1, 2, 3, 4]),
+    ])
+    .unwrap();
+    let (n, k) = (None, Some);
+    let want = DataFrame::new(vec![
+        Series::from(
+            "k",
+            vec![k(0i32), k(1), k(1), k(1), k(1), k(2), k(3), k(4), n],
+        ),
+        Series::from(
+            "l",
+            vec![
+                None,
+                Some(2i64),
+                Some(2),
+                Some(4),
+                Some(4),
+                Some(3),
+                Some(0),
+                None,
+                Some(1),
+            ],
+        ),
+        Series::from(
+            "r",
+            vec![
+                Some(2i64),
+                Some(1),
+                Some(4),
+                Some(1),
+                Some(4),
+                None,
+                None,
+                Some(0),
+                Some(3),
+            ],
+        ),
+    ])
+    .unwrap();
+    let files = [parquet_file(&left, 2, true), parquet_file(&right, 3, true)];
+    let scan = |i: usize| scan_parquet(files[i].path.to_str().unwrap()).unwrap();
+    let keep = || col("k").is_null().or(col("k").gt(lit(-1)));
+    for (l, r) in [(left.lazy(), right.lazy()), (scan(0), scan(1))] {
+        let joined = l.filter(keep()).join_outer(&r.filter(keep()), "k", "k");
+        check(&joined, Ok(want.clone()));
+        for n in [1, 4, 20] {
+            check(&joined.head(n), Ok(want.head(n)));
+        }
+        let after = joined.filter(col("l").is_not_null()).select([col("r")]);
+        check(
+            &after,
+            want.filter(col("l").is_not_null())
+                .and_then(|f| f.select([col("r")])),
+        );
     }
 }

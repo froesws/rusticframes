@@ -7,6 +7,7 @@ mod groupby_tests;
 mod join_edge_tests;
 pub(crate) mod join_reference;
 mod join_tests;
+mod outer_order_tests;
 mod sort_tests;
 mod unit_test;
 mod zero_row_tests;
