@@ -217,7 +217,7 @@ const DENSE_RANGE_FACTOR: usize = 2;
 
 /// Smallest and largest valid value of an integer or temporal array, as
 /// `i128`; `None` when it has no valid value.
-pub(super) fn value_range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
+pub(crate) fn value_range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
 where
     T: arrow::datatypes::ArrowPrimitiveType,
     T::Native: Kernels + Into<i128>,
