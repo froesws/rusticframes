@@ -53,6 +53,18 @@ fn others() -> Vec<DataType> {
     vec![DataType::Utf8, DataType::Boolean]
 }
 
+// Dtypes without a `sum`: strings (booleans sum, see
+// `series/tests/agg_bool_string`).
+fn without_sum() -> Vec<DataType> {
+    vec![DataType::Utf8]
+}
+
+// Dtypes without a `min` or `max`: `Utf8` and `Boolean` have them now, and
+// `LargeUtf8` does not.
+fn without_min_max() -> Vec<DataType> {
+    vec![DataType::LargeUtf8]
+}
+
 // `values` as an array of `dtype` (small integers survive every cast).
 fn array(dtype: &DataType, values: &[Option<i64>]) -> ArrayRef {
     let ints: ArrayRef = Arc::new(Int64Array::from(values.to_vec()));
@@ -122,7 +134,7 @@ fn test_series_sum_per_dtype() {
     assert_eq!(f32s.sum().unwrap(), ScalarValue::Float32(6.0));
     let f64s = series(&DataType::Float64, &VALUES);
     assert_eq!(f64s.sum().unwrap(), ScalarValue::Float64(6.0));
-    for dtype in temporal().into_iter().chain(others()) {
+    for dtype in temporal().into_iter().chain(without_sum()) {
         let s = series(&dtype, &VALUES);
         assert_eq!(err_text(s.sum()), not_supported("sum()", &dtype));
         let skip = AggOptions::new().skipna(false);
@@ -199,7 +211,7 @@ fn test_series_min_max_per_dtype() {
             }
         }
     }
-    for dtype in others() {
+    for dtype in without_min_max() {
         let s = series(&dtype, &VALUES);
         assert_eq!(err_text(s.min()), not_supported("min()", &dtype));
         assert_eq!(err_text(s.max()), not_supported("max()", &dtype));
@@ -236,7 +248,7 @@ fn test_group_sum_per_dtype() {
             let want = array(&want_type, &[Some(3), Some(3), Some(0)]);
             assert_eq!(&aggregate(&out), &want, "{dtype:?}");
         }
-        for dtype in temporal().into_iter().chain(others()) {
+        for dtype in temporal().into_iter().chain(without_sum()) {
             let g = grouped(&dtype).group_by("k").unwrap();
             assert_eq!(
                 err_text(g.sum_with("v", options)),
@@ -310,7 +322,7 @@ fn test_group_min_max_per_dtype() {
         assert_eq!(&min, &array(&dtype, &[Some(3), Some(1), None]), "{dtype:?}");
         assert_eq!(&max, &array(&dtype, &[Some(3), Some(2), None]), "{dtype:?}");
     }
-    for dtype in others() {
+    for dtype in without_min_max() {
         let g = grouped(&dtype).group_by("k").unwrap();
         assert_eq!(err_text(g.min("v")), not_supported("min()", &dtype));
         assert_eq!(err_text(g.max("v")), not_supported("max()", &dtype));

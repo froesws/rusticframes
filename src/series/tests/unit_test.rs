@@ -3296,7 +3296,6 @@ fn test_sum_float_empty_and_all_null_is_zero() {
 fn test_sum_unsupported_dtype_still_errors() {
     for s in [
         Series::from("x", vec!["a", "b"]),
-        Series::from("x", vec![true, false]),
         Series::from_date32("x", vec![1, 2]),
     ] {
         assert!(matches!(

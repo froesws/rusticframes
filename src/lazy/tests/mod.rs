@@ -6,6 +6,7 @@
 //! with the same error), and its `schema()` must describe the collected
 //! frame, over the fixture, its first row and its zero-row head.
 
+mod agg_bool_string;
 mod concat;
 mod core;
 mod filter_merge;

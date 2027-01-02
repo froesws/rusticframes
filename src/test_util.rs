@@ -128,3 +128,46 @@ pub(crate) fn rows(df: &DataFrame) -> Vec<Vec<String>> {
 pub(crate) fn values(s: &Series) -> Vec<String> {
     (0..s.len()).map(|i| s.value_at(i).unwrap()).collect()
 }
+
+/// Rows of key, boolean and string for the boolean and string aggregation
+/// tests, one group per letter. `a`: missing values first, then values;
+/// `b`: values, then missing ones last (and an empty string); `c` and
+/// `d`: nothing but nulls; `e`: a single valid boolean and two strings
+/// that differ in code point order and UTF-16 order; `f`: values only.
+/// In morsels of 1 to 3 rows the first or last morsel of a group holds
+/// only nulls, and every morsel of `c` and `d` does.
+pub(crate) const BOOL_STRING_ROWS: [(&str, Option<bool>, Option<&str>); 20] = [
+    ("a", None, None),
+    ("a", None, None),
+    ("c", None, None),
+    ("a", Some(true), Some("b")),
+    ("b", Some(false), Some("")),
+    ("c", None, None),
+    ("d", None, None),
+    ("a", Some(false), Some("é")),
+    ("e", Some(true), Some("\u{1F600}")),
+    ("b", Some(true), Some("Z")),
+    ("c", None, None),
+    ("d", None, None),
+    ("b", None, None),
+    ("e", Some(true), Some("\u{ffff}")),
+    ("b", None, None),
+    ("f", Some(false), Some("aa")),
+    ("c", None, None),
+    ("e", None, None),
+    ("b", None, None),
+    ("f", Some(false), Some("a")),
+];
+
+/// A frame of columns `k` (`Utf8`), `b` (`Boolean`) and `s` (`Utf8`) with
+/// `rows`, such as [`BOOL_STRING_ROWS`].
+pub(crate) fn bool_string_frame(
+    rows: &[(&'static str, Option<bool>, Option<&'static str>)],
+) -> DataFrame {
+    DataFrame::new(vec![
+        Series::from("k", rows.iter().map(|r| r.0).collect::<Vec<_>>()),
+        Series::from("b", rows.iter().map(|r| r.1).collect::<Vec<_>>()),
+        Series::from("s", rows.iter().map(|r| r.2).collect::<Vec<_>>()),
+    ])
+    .unwrap()
+}

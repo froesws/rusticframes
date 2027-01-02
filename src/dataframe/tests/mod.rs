@@ -1,6 +1,7 @@
 //! Tests of the eager `DataFrame` API, one file per group of operations.
 //! `join_reference` is the slow reference join the join tests compare to.
 
+mod agg_bool_string;
 mod agg_tests;
 mod groupby_bits_tests;
 mod groupby_tests;

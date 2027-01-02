@@ -1067,7 +1067,8 @@ fn test_groupby_mean_unsupported_type() {
 #[test]
 fn test_groupby_min_unsupported_type() {
     let cat = Series::from("cat", vec!["a", "b"]);
-    let val = Series::from("val", vec!["x", "y"]);
+    let large = arrow::array::LargeStringArray::from(vec!["x", "y"]);
+    let val = Series::new("val", std::sync::Arc::new(large));
     let df = DataFrame::new(vec![cat, val]).unwrap();
     let grouped = df.group_by("cat").unwrap();
     let err = grouped.min("val");
