@@ -5,6 +5,7 @@
 //! a missing key on the other side, as in pandas.
 
 use super::join_reference::{RefHow, ref_pairs, row_ids};
+use super::unit_test::{make_int_df, sorted_rows, ts_series};
 use crate::test_util::{Lcg, names, rows, vv};
 use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
 
@@ -1348,4 +1349,751 @@ fn test_multi_key_joins_on_integer_key_ranges_match_a_reference() {
             }
         }
     }
+}
+
+// Helper for join tests: creates a departments DataFrame (4 rows, 2 cols).
+fn load_departments() -> DataFrame {
+    let dept_id = Series::from("department_id", vec![10i32, 20, 30, 50]);
+    let dept_name = Series::from(
+        "department_name",
+        vec!["Engineering", "Marketing", "Sales", "Finance"],
+    );
+    DataFrame::new(vec![dept_id, dept_name]).unwrap()
+}
+
+// Helper for join tests: creates an employees DataFrame (5 rows, 3 cols).
+fn load_employees() -> DataFrame {
+    let emp_id = Series::from("employee_id", vec![1i32, 2, 3, 4, 5]);
+    let emp_name = Series::from(
+        "employee_name",
+        vec!["Alice", "Bob", "Charlie", "David", "Eve"],
+    );
+    let dept_id = Series::from("department_id", vec![10i32, 20, 40, 10, 30]);
+    DataFrame::new(vec![emp_id, emp_name, dept_id]).unwrap()
+}
+
+#[test]
+fn test_join_inner_basic() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_inner(&dept, "department_id", "department_id")
+        .unwrap();
+
+    assert_eq!(result.shape().0, 4);
+    let cols = result.column_names();
+    assert!(cols.contains(&"employee_name"));
+    assert!(cols.contains(&"department_name"));
+    assert!(!cols.contains(&"employee_id_right"));
+
+    let mut names: Vec<_> = (0..result.shape().0)
+        .map(|i| {
+            let r = result.row(i).unwrap();
+            format!("{}|{}", r[1], r[3])
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "Alice|Engineering",
+            "Bob|Marketing",
+            "David|Engineering",
+            "Eve|Sales",
+        ]
+    );
+}
+
+#[test]
+fn test_join_inner_no_matches_returns_empty() {
+    let emp = load_employees();
+    let small = make_int_df(vec![("id", vec![99i32]), ("x", vec![0])]);
+    let result = emp.join_inner(&small, "employee_id", "id").unwrap();
+    assert_eq!(result.shape().0, 0);
+}
+
+#[test]
+fn test_join_inner_one_to_many() {
+    let left = make_int_df(vec![("a", vec![1i32, 2]), ("b", vec![10, 20])]);
+    let right = DataFrame::new(vec![
+        Series::from("a", vec![1i32, 1, 2]),
+        Series::from("c", vec!["foo", "bar", "baz"]),
+    ])
+    .unwrap();
+    let result = left.join_inner(&right, "a", "a").unwrap();
+    assert_eq!(result.shape().0, 3);
+}
+
+#[test]
+fn test_join_left_keeps_unmatched() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_left(&dept, "department_id", "department_id")
+        .unwrap();
+
+    assert_eq!(result.shape().0, 5);
+    let charlie = result.rows(&[2]).unwrap();
+    assert_eq!(charlie[0][1], "Charlie");
+    assert_eq!(charlie[0][3], "null");
+}
+
+#[test]
+fn test_join_left_all_right_cols_null_for_unmatched() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_left(&dept, "department_id", "department_id")
+        .unwrap();
+
+    let row3 = result.row(2).unwrap();
+    assert_eq!(row3[1], "Charlie");
+    assert!(row3[3] == "null");
+}
+
+#[test]
+fn test_join_inner_above_parallel_threshold() {
+    // Left side long enough to take the parallel path when the `rayon`
+    // feature is enabled; output must keep left-row order either way.
+    let len = 200_000usize;
+    let left_ids: Vec<i32> = (0..len).map(|i| i as i32).collect();
+    let left_vals: Vec<i32> = (0..len).map(|i| (i % 1000) as i32).collect();
+    let left = DataFrame::new(vec![
+        Series::from("id", left_ids),
+        Series::from("v", left_vals),
+    ])
+    .unwrap();
+
+    let right_ids: Vec<i32> = (0..len).step_by(2).map(|i| i as i32).collect();
+    let right_vals: Vec<i32> = right_ids.iter().map(|i| i * 10).collect();
+    let right = DataFrame::new(vec![
+        Series::from("id", right_ids),
+        Series::from("w", right_vals),
+    ])
+    .unwrap();
+
+    let joined = left.join_inner(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len / 2, 3));
+    // Spot-check that left-row order is preserved in the output.
+    let first = joined.row(0).unwrap();
+    assert_eq!(first[0], "0");
+    assert_eq!(first[2], "0");
+    let last = joined.row(len / 2 - 1).unwrap();
+    assert_eq!(last[0], (len - 2).to_string());
+}
+
+#[test]
+fn test_join_left_above_parallel_threshold_with_unmatched() {
+    // Every third left row matches; the rest must produce null right columns
+    // while the output keeps left-row order.
+    let len = 200_000usize;
+    let left_ids: Vec<i32> = (0..len).map(|i| i as i32).collect();
+    let left = DataFrame::new(vec![Series::from("id", left_ids)]).unwrap();
+    let right_ids: Vec<i32> = (0..len).step_by(3).map(|i| i as i32).collect();
+    let right = DataFrame::new(vec![
+        Series::from("id", right_ids),
+        Series::from("w", vec![1i32; (0..len).step_by(3).count()]),
+    ])
+    .unwrap();
+
+    let joined = left.join_left(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[1], "1");
+    assert_eq!(joined.row(1).unwrap()[1], "null");
+    assert_eq!(joined.row(2).unwrap()[1], "null");
+    assert_eq!(joined.row(3).unwrap()[1], "1");
+}
+
+#[test]
+fn test_join_outer_above_parallel_threshold() {
+    // Outer join through the parallel scan, including the sequential
+    // right-only row append: half the left rows match, half are unmatched,
+    // and one right row has no left counterpart.
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "id",
+        (0..len).map(|i| i as i32).collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", (0..100_000).collect::<Vec<i32>>()),
+        Series::from("w", vec![7i32; 100_000]),
+    ])
+    .unwrap();
+
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[1], "7");
+    assert_eq!(joined.row(99_999).unwrap()[1], "7");
+    assert_eq!(joined.row(100_000).unwrap()[0], "100000");
+    assert_eq!(joined.row(100_000).unwrap()[1], "null");
+    assert_eq!(joined.row(len - 1).unwrap()[0], "199999");
+    assert_eq!(joined.row(len - 1).unwrap()[1], "null");
+}
+
+#[test]
+fn test_join_outer_above_parallel_threshold_right_only_rows() {
+    // The right-only row (id 300000) must be appended after the matched
+    // and unmatched-left rows, with the key overlaid on the key column.
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "id",
+        (0..len).map(|i| i as i32).collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", (0..100_000).chain([300_000]).collect::<Vec<i32>>()),
+        Series::from("w", vec![7i32; 100_001]),
+    ])
+    .unwrap();
+
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (len + 1, 2));
+    let last = joined.row(len).unwrap();
+    assert_eq!(last[0], "300000");
+    assert_eq!(last[1], "7");
+}
+
+#[test]
+fn test_join_inner_string_keys_above_parallel_threshold() {
+    let len = 200_000usize;
+    let left = DataFrame::new(vec![Series::from(
+        "k",
+        (0..len)
+            .map(|i| format!("key-{}", i % 100_000))
+            .collect::<Vec<_>>(),
+    )])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from(
+            "k",
+            (0..100_000)
+                .map(|i| format!("key-{}", i))
+                .collect::<Vec<_>>(),
+        ),
+        Series::from("w", vec![3i32; 100_000]),
+    ])
+    .unwrap();
+
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (len, 2));
+    assert_eq!(joined.row(0).unwrap()[0], "key-0");
+    assert_eq!(joined.row(1).unwrap()[0], "key-1");
+    assert_eq!(joined.row(len - 1).unwrap()[0], "key-99999");
+}
+
+#[test]
+fn test_join_outer_keeps_all_both_sides() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_outer(&dept, "department_id", "department_id")
+        .unwrap();
+
+    let rows = result.shape().0;
+    assert!(rows >= 5);
+    assert!(rows <= 7);
+
+    let seen_depts: Vec<String> = (0..rows)
+        .map(|i| {
+            let r = result.row(i).unwrap();
+            format!("{}|{}", r[3], r[1])
+        })
+        .collect();
+
+    assert!(seen_depts.contains(&"Finance|null".to_string()));
+    assert!(seen_depts.contains(&"null|Charlie".to_string()));
+}
+
+#[test]
+fn test_join_outer_unmatched_right_row() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_outer(&dept, "department_id", "department_id")
+        .unwrap();
+
+    let finance_row = (0..result.shape().0)
+        .find(|&i| {
+            let r = result.row(i).unwrap();
+            r[3] == "Finance"
+        })
+        .map(|i| result.row(i).unwrap());
+
+    assert!(finance_row.is_some());
+    let fr = finance_row.unwrap();
+    assert_eq!(fr[3], "Finance");
+    assert_eq!(fr[1], "null");
+}
+
+#[test]
+fn test_join_outer_unmatched_left_row() {
+    let emp = load_employees();
+    let dept = load_departments();
+    let result = emp
+        .join_outer(&dept, "department_id", "department_id")
+        .unwrap();
+
+    let charlie_row = (0..result.shape().0)
+        .find(|&i| {
+            let r = result.row(i).unwrap();
+            r[1] == "Charlie"
+        })
+        .map(|i| result.row(i).unwrap());
+
+    assert!(charlie_row.is_some());
+    let cr = charlie_row.unwrap();
+    assert_eq!(cr[1], "Charlie");
+    assert_eq!(cr[3], "null");
+}
+
+#[test]
+fn test_join_outer_null_left_key_keeps_null() {
+    // Regression: the outer-join key overlay used to read the raw buffer
+    // value for null left keys instead of producing a null.
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![Some(1i32), None]),
+        Series::from("lv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![Some(1i32), Some(2)]),
+        Series::from("rv", vec![100i32, 200]),
+    ])
+    .unwrap();
+
+    let joined = left.join_outer(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 3);
+
+    let rows: Vec<Vec<String>> = (0..joined.shape().0)
+        .map(|i| joined.row(i).unwrap())
+        .collect();
+    // Unmatched left row with null key: key column stays null.
+    assert!(rows.contains(&vec![
+        "null".to_string(),
+        "20".to_string(),
+        "null".to_string()
+    ]));
+    // Right-only row overlays the right key value.
+    assert!(rows.contains(&vec![
+        "2".to_string(),
+        "null".to_string(),
+        "200".to_string()
+    ]));
+}
+
+#[test]
+fn test_join_column_collision_renames() {
+    let left = make_int_df(vec![("id", vec![1i32]), ("name", vec![10])]);
+    let right = make_int_df(vec![("id", vec![1i32]), ("name", vec![20])]);
+    let result = left.join_inner(&right, "id", "id").unwrap();
+    let cols = result.column_names();
+    assert!(cols.contains(&"name"));
+    assert!(cols.contains(&"name_right"));
+}
+
+#[test]
+fn test_join_column_collision_double_rename_unique() {
+    let left = make_int_df(vec![("id", vec![1i32]), ("name", vec![10])]);
+    let right = make_int_df(vec![
+        ("id", vec![1i32]),
+        ("name", vec![20]),
+        ("name_right", vec![30]),
+    ]);
+    let result = left.join_inner(&right, "id", "id").unwrap();
+    let cols = result.column_names();
+    assert!(cols.contains(&"name"));
+    assert!(cols.contains(&"name_right"));
+    assert!(cols.contains(&"name_right_right"));
+    assert_eq!(cols.len(), 4);
+}
+
+#[test]
+fn test_join_string_null_key_does_not_match_literal_null() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![Some("null"), None]),
+        Series::from("lv", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![Some("null")]),
+        Series::from("rv", vec![10i32]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 1);
+}
+
+#[test]
+fn test_join_error_key_not_found() {
+    let df = load_employees();
+    let err = df.join_inner(&df, "missing", "employee_id");
+    assert!(err.is_err());
+    assert!(matches!(err, Err(RusticFramesError::ColumnNotFound(_))));
+}
+
+#[test]
+fn test_join_with_date64_key() {
+    let left = DataFrame::new(vec![
+        Series::from_date64("d", vec![0, 86400000, 2 * 86400000]),
+        Series::from("val", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from_date64("d", vec![0, 2 * 86400000]),
+        Series::from("score", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "d", "d").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_with_timestamp_ms_key() {
+    let left = DataFrame::new(vec![
+        Series::from_timestamp_ms("ts", vec![0, 1000, 2000]),
+        Series::from("val", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from_timestamp_ms("ts", vec![0, 2000]),
+        Series::from("score", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "ts", "ts").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_with_timestamp_second_key() {
+    let left = DataFrame::new(vec![
+        Series::new(
+            "ts",
+            std::sync::Arc::new(arrow::array::TimestampSecondArray::from(vec![0i64, 1, 2])),
+        ),
+        Series::from("val", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::new(
+            "ts",
+            std::sync::Arc::new(arrow::array::TimestampSecondArray::from(vec![0i64, 2])),
+        ),
+        Series::from("score", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "ts", "ts").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_utf8_numeric_key_domain_error() {
+    let left = DataFrame::new(vec![Series::from("k", vec!["a", "b"])]).unwrap();
+    let right = DataFrame::new(vec![Series::from("k", vec![1i32, 2])]).unwrap();
+    let err = left.join_inner(&right, "k", "k").unwrap_err();
+    assert!(matches!(err, RusticFramesError::TypeMismatch(_)));
+}
+
+#[test]
+fn test_join_cross_numeric_domain_unified() {
+    // Int32 and Float64 keys compare in the f64 domain: 1 == 1.0.
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 2]),
+        Series::from("lv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0f64, 3.0]),
+        Series::from("rv", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap(), vec!["1", "10", "100"]);
+}
+
+#[test]
+fn test_join_on_string_key_inner() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec!["a", "b", "c"]),
+        Series::from("lv", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec!["a", "c", "d"]),
+        Series::from("rv", vec![10i32, 30, 40]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_on_string_key_outer() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec!["a", "b"]),
+        Series::from("lv", vec![1i32, 2]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec!["b", "c"]),
+        Series::from("rv", vec![20i32, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_outer(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+}
+
+#[test]
+fn test_join_on_string_key_left() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec!["a", "b", "c"]),
+        Series::from("lv", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec!["a", "c"]),
+        Series::from("rv", vec![10i32, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_left(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+}
+
+#[test]
+fn test_join_on_float64_key_inner() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![1.0, 2.0, 3.0]),
+        Series::from("lv", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0, 3.0]),
+        Series::from("rv", vec![100i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_on_float64_key_outer() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![1.0, 2.0]),
+        Series::from("lv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![2.0, 3.0]),
+        Series::from("rv", vec![200i32, 300]),
+    ])
+    .unwrap();
+    let joined = left.join_outer(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+}
+
+#[test]
+fn test_join_on_float32_key_inner() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![1.0f32, 2.0]),
+        Series::from("lv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0f32, 2.0]),
+        Series::from("rv", vec![100i32, 200]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_on_boolean_key_inner() {
+    let left = DataFrame::new(vec![
+        Series::from("k", vec![true, false, true]),
+        Series::from("lv", vec![1i32, 2, 3]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![true, false]),
+        Series::from("rv", vec![10i32, 20]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+}
+
+#[test]
+fn test_join_int64_non_key_columns() {
+    let left = DataFrame::new(vec![
+        Series::from("id", vec![1i32, 2, 3]),
+        Series::from("big", vec![100i64, 200, 300]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![1i32, 3]),
+        Series::from("score", vec![10i64, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (2, 3));
+}
+
+#[test]
+fn test_join_int64_ids_above_2_pow_53_do_not_merge() {
+    let base = 1i64 << 53;
+    let left = DataFrame::new(vec![
+        Series::from("id", vec![base, base + 1]),
+        Series::from("l", vec!["x", "y"]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![base + 1]),
+        Series::from("r", vec!["only-y"]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap()[1], "y");
+}
+
+#[test]
+fn test_join_uint64_near_max_is_exact() {
+    let left = DataFrame::new(vec![Series::from("id", vec![u64::MAX, u64::MAX - 1])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![u64::MAX]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    assert_eq!(left.join_inner(&right, "id", "id").unwrap().shape().0, 1);
+}
+
+#[test]
+fn test_join_int_float_match_only_exact_values() {
+    let left = DataFrame::new(vec![Series::from("k", vec![1i64, 2, (1i64 << 53) + 1])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1.0f64, 2.5, (1i64 << 53) as f64]),
+        Series::from("v", vec![10i32, 20, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_inner(&right, "k", "k").unwrap();
+    assert_eq!(joined.shape().0, 1);
+    assert_eq!(joined.row(0).unwrap(), vec!["1", "10"]);
+}
+
+#[test]
+fn test_join_rejects_mixed_temporal_units() {
+    use arrow::datatypes::TimeUnit;
+    let left = DataFrame::new(vec![Series::from_date32("k", vec![19701])]).unwrap();
+    let right = DataFrame::new(vec![
+        ts_series("k", TimeUnit::Second, vec![19701]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    for res in [
+        left.join_inner(&right, "k", "k"),
+        left.join_left(&right, "k", "k"),
+        left.join_outer(&right, "k", "k"),
+    ] {
+        assert!(matches!(res, Err(RusticFramesError::TypeMismatch(_))));
+    }
+
+    let ms = DataFrame::new(vec![ts_series("k", TimeUnit::Millisecond, vec![1])]).unwrap();
+    let s = DataFrame::new(vec![ts_series("k", TimeUnit::Second, vec![1])]).unwrap();
+    assert!(ms.join_inner(&s, "k", "k").is_err());
+}
+
+#[test]
+fn test_join_rejects_bool_with_int() {
+    let left = DataFrame::new(vec![Series::from("k", vec![true, false])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![1i32, 0]),
+        Series::from("v", vec![1i32, 2]),
+    ])
+    .unwrap();
+    assert!(matches!(
+        left.join_inner(&right, "k", "k"),
+        Err(RusticFramesError::TypeMismatch(_))
+    ));
+}
+
+#[test]
+fn test_join_timestamps_same_unit_different_tz_match() {
+    use arrow::array::TimestampSecondArray;
+    let utc = Series::new(
+        "k",
+        std::sync::Arc::new(TimestampSecondArray::from(vec![10i64]).with_timezone("UTC")),
+    );
+    let naive = ts_series("k", arrow::datatypes::TimeUnit::Second, vec![10]);
+    let left = DataFrame::new(vec![utc]).unwrap();
+    let right = DataFrame::new(vec![naive, Series::from("v", vec![1i32])]).unwrap();
+    assert_eq!(left.join_inner(&right, "k", "k").unwrap().shape().0, 1);
+    assert_eq!(left.join_outer(&right, "k", "k").unwrap().shape().0, 1);
+}
+
+#[test]
+fn test_join_outer_int32_with_int64_keys() {
+    let left = DataFrame::new(vec![
+        Series::from("id", vec![1i32, 2]),
+        Series::from("l", vec!["a", "b"]),
+    ])
+    .unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("id", vec![2i64, 3]),
+        Series::from("r", vec![20i32, 30]),
+    ])
+    .unwrap();
+    let joined = left.join_outer(&right, "id", "id").unwrap();
+    assert_eq!(joined.shape(), (3, 3));
+    let id = joined.column("id").unwrap();
+    assert_eq!(id.dtype(), &arrow::datatypes::DataType::Int64);
+    assert_eq!(
+        sorted_rows(&joined),
+        vec![
+            vec!["1", "a", "null"],
+            vec!["2", "b", "20"],
+            vec!["3", "null", "30"]
+        ]
+    );
+}
+
+#[test]
+fn test_join_outer_mixed_widths_and_signedness() {
+    // u32 x i8 -> Int64; u8 x u16 -> UInt16; i32 x f32 -> Float64.
+    let cases: Vec<(Series, Series, arrow::datatypes::DataType)> = vec![
+        (
+            Series::from("k", vec![1u32, 4_000_000_000]),
+            Series::from("k", vec![-1i8, 1]),
+            arrow::datatypes::DataType::Int64,
+        ),
+        (
+            Series::from("k", vec![1u8]),
+            Series::from("k", vec![1u16, 300]),
+            arrow::datatypes::DataType::UInt16,
+        ),
+        (
+            Series::from("k", vec![1i32]),
+            Series::from("k", vec![1.0f32, 2.5]),
+            arrow::datatypes::DataType::Float64,
+        ),
+    ];
+    for (l, r, expected) in cases {
+        let left = DataFrame::new(vec![l]).unwrap();
+        let right = DataFrame::new(vec![r, Series::from("v", vec![0i32, 1])]).unwrap();
+        let joined = left.join_outer(&right, "k", "k").unwrap();
+        assert_eq!(joined.column("k").unwrap().dtype(), &expected);
+        assert_eq!(joined.column("k").unwrap().data().null_count(), 0);
+    }
+}
+
+#[test]
+fn test_join_outer_uint64_overflowing_int64_errors_instead_of_wrapping() {
+    let left = DataFrame::new(vec![Series::from("k", vec![-1i64])]).unwrap();
+    let right = DataFrame::new(vec![
+        Series::from("k", vec![u64::MAX]),
+        Series::from("v", vec![1i32]),
+    ])
+    .unwrap();
+    assert!(left.join_outer(&right, "k", "k").is_err());
 }

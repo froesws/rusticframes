@@ -6,6 +6,7 @@
 
 use crate::test_util::{Lcg, rows};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions};
+use arrow::array::Array;
 use std::cmp::Ordering;
 
 fn id_column(n: usize) -> Series {
@@ -1180,4 +1181,390 @@ fn test_merged_short_runs_are_the_whole_sort() {
             "{len}"
         );
     }
+}
+
+#[test]
+fn test_sort_above_parallel_threshold_asc() {
+    // Long enough to take the parallel sort when the `rayon` feature is
+    // enabled; the result must be sorted either way.
+    let len = 200_000usize;
+    let vals: Vec<i32> = (0..len).map(|i| ((len - i - 1) % 100_000) as i32).collect();
+    let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
+    let sorted = df.sort_by_asc("v").unwrap();
+    let col = sorted.column("v").unwrap();
+    let arr = col.as_primitive::<arrow::array::Int32Array>().unwrap();
+    for i in 1..len {
+        assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
+    }
+}
+
+#[test]
+fn test_sort_above_parallel_threshold_desc_with_nulls() {
+    let len = 200_000usize;
+    let vals: Vec<Option<f64>> = (0..len)
+        .map(|i| match i % 5 {
+            0 => None,
+            1 => Some(f64::NAN),
+            _ => Some((i % 50_000) as f64),
+        })
+        .collect();
+    let df = DataFrame::new(vec![Series::from("v", vals)]).unwrap();
+    let sorted = df.sort_by_desc("v").unwrap();
+    let col = sorted.column("v").unwrap();
+    let arr = col.as_primitive::<arrow::array::Float64Array>().unwrap();
+    // Values descending, then the missing ones (null and NaN) last.
+    let n_missing = 2 * len / 5;
+    assert!(!arr.is_null(0));
+    assert_eq!(arr.value(0), 49_999.0);
+    for i in 0..len - n_missing {
+        assert!(!arr.is_null(i) && !arr.value(i).is_nan(), "row {i}");
+    }
+    for i in len - n_missing..len {
+        assert!(arr.is_null(i) || arr.value(i).is_nan(), "row {i}");
+    }
+    for i in 1..len - n_missing {
+        assert!(
+            arr.value(i - 1) >= arr.value(i),
+            "out of order at {i}: {} >= {}",
+            arr.value(i - 1),
+            arr.value(i)
+        );
+    }
+}
+
+#[test]
+fn test_sort_string_keys_above_parallel_threshold() {
+    let len = 200_000usize;
+    let keys: Vec<String> = (0..len)
+        .map(|i| format!("k{:06}", (len - i - 1) % 50_000))
+        .collect();
+    let df = DataFrame::new(vec![Series::from("s", keys)]).unwrap();
+    let sorted = df.sort_by_asc("s").unwrap();
+    let col = sorted.column("s").unwrap();
+    let arr = col.as_primitive::<arrow::array::StringArray>().unwrap();
+    for i in 1..len {
+        assert!(arr.value(i - 1) <= arr.value(i), "out of order at {i}");
+    }
+}
+
+#[test]
+fn test_sort_preserves_row_integrity() {
+    let s1 = Series::from("age", vec![30, 25, 35, 25, 40]);
+    let s2 = Series::from("name", vec!["Alice", "Bob", "Charlie", "David", "Eve"]);
+    let df = DataFrame::new(vec![s1, s2]).unwrap();
+
+    let sorted = df.sort_by_asc("age").unwrap();
+
+    // Verify that names follow their corresponding ages
+    let ages_col = sorted.column("age").unwrap();
+    let names_col = sorted.column("name").unwrap();
+
+    // Check names are with their correct ages after sort
+    assert_eq!(ages_col.value_to_string(0), "25");
+    assert_eq!(ages_col.value_to_string(1), "25");
+
+    // Names should be Bob and David in some order (both age 25)
+    let name_0 = names_col.value_to_string(0);
+    let name_1 = names_col.value_to_string(1);
+    assert!((name_0 == "Bob" && name_1 == "David") || (name_0 == "David" && name_1 == "Bob"));
+}
+
+#[test]
+fn test_sort_uniform_values() {
+    let s1 = Series::from("val", vec![5, 5, 5, 5, 5]);
+    let s2 = Series::from("idx", vec![0, 1, 2, 3, 4]);
+    let df = DataFrame::new(vec![s1, s2]).unwrap();
+
+    let sorted = df.sort_by_asc("val").unwrap();
+    assert_eq!(sorted.shape(), (5, 2));
+
+    // All values should still be 5
+    let vals = sorted.column("val").unwrap();
+    for i in 0..5 {
+        assert_eq!(vals.value_to_string(i), "5");
+    }
+}
+
+#[test]
+fn test_sort_descending_strings() {
+    let s1 = Series::from("names", vec!["Charlie", "Alice", "Bob", "David"]);
+    let df = DataFrame::new(vec![s1]).unwrap();
+
+    let sorted = df.sort_by_desc("names").unwrap();
+    let names = sorted.column("names").unwrap();
+
+    // Should be in reverse alphabetical order
+    let v0 = names.value_to_string(0);
+    let v1 = names.value_to_string(1);
+    let v2 = names.value_to_string(2);
+    let v3 = names.value_to_string(3);
+
+    assert!(v0 >= v1);
+    assert!(v1 >= v2);
+    assert!(v2 >= v3);
+}
+
+#[test]
+fn test_sort_by_int64() {
+    let s = Series::from("x", vec![3i64, 1, 2]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "3");
+}
+
+#[test]
+fn test_sort_by_float32() {
+    let s = Series::from("x", vec![3.0f32, 1.0, 2.0]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "3");
+}
+
+#[test]
+fn test_sort_large_ascending_int32() {
+    let mut vals: Vec<i32> = (0..20).rev().collect();
+    let s = Series::from("x", vals.clone());
+    let labels: Vec<String> = (0..20).map(|i| format!("n{}", i)).collect();
+    let l = Series::from("label", labels);
+    let df = DataFrame::new(vec![s, l]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    vals.sort();
+    for (i, &expected) in vals.iter().enumerate() {
+        let val: i32 = sorted.row(i).unwrap()[0].parse().unwrap();
+        assert_eq!(val, expected, "mismatch at position {}", i);
+    }
+}
+
+#[test]
+fn test_sort_large_descending_string() {
+    let vals: Vec<&str> = vec![
+        "pear",
+        "apple",
+        "banana",
+        "kiwi",
+        "orange",
+        "grape",
+        "mango",
+        "lemon",
+        "cherry",
+        "apricot",
+        "plum",
+        "fig",
+        "date",
+        "elderberry",
+        "coconut",
+        "lime",
+        "papaya",
+        "tangerine",
+        "pomegranate",
+        "strawberry",
+    ];
+    let s = Series::from("fruits", vals);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_desc("fruits").unwrap();
+    for i in 1..sorted.shape().0 {
+        let prev = sorted.row(i - 1).unwrap()[0].clone();
+        let curr = sorted.row(i).unwrap()[0].clone();
+        assert!(
+            prev >= curr,
+            "desc sort fail at {}: '{}' < '{}'",
+            i,
+            prev,
+            curr
+        );
+    }
+}
+
+#[test]
+fn test_sort_float32_with_nan() {
+    let s = Series::from("x", vec![1.0f32, f32::NAN, 2.0f32, f32::NAN, 0.5f32]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.shape(), (5, 1));
+}
+
+#[test]
+fn test_sort_float64_with_nan() {
+    let s = Series::from("x", vec![1.0f64, f64::NAN, 2.0f64, f64::NAN, 0.5f64]);
+    let df = DataFrame::new(vec![s]).unwrap();
+
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.shape(), (5, 1));
+    // NaN is a missing value and sorts last in both directions.
+    assert_eq!(sorted.row(0).unwrap()[0], "0.5");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "2");
+    assert_eq!(sorted.row(3).unwrap()[0], "NaN");
+    assert_eq!(sorted.row(4).unwrap()[0], "NaN");
+
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "0.5");
+    assert_eq!(sorted.row(3).unwrap()[0], "NaN");
+    assert_eq!(sorted.row(4).unwrap()[0], "NaN");
+}
+
+#[test]
+fn test_sort_by_boolean_column() {
+    let key = Series::from("key", vec![true, false, true]);
+    let val = Series::from("val", vec![1i32, 2, 3]);
+    let df = DataFrame::new(vec![key, val]).unwrap();
+    let sorted = df.sort_by_asc("key").unwrap();
+    assert_eq!(sorted.shape(), (3, 2));
+}
+
+#[test]
+fn test_sort_int64_descending() {
+    let s = Series::from("x", vec![1i64, 5, 3]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "5");
+    assert_eq!(sorted.row(1).unwrap()[0], "3");
+    assert_eq!(sorted.row(2).unwrap()[0], "1");
+}
+
+#[test]
+fn test_sort_nulls_last_ascending_int() {
+    let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+}
+
+#[test]
+fn test_sort_nulls_last_descending_int() {
+    let s = Series::from("x", vec![Some(2i32), None, Some(1)]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+}
+
+#[test]
+fn test_sort_nulls_last_ascending_float() {
+    let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "1");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+}
+
+#[test]
+fn test_sort_nulls_last_descending_float() {
+    let s = Series::from("x", vec![Some(2.0f64), None, Some(1.0)]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "2");
+    assert_eq!(sorted.row(1).unwrap()[0], "1");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+}
+
+#[test]
+fn test_sort_nulls_last_string() {
+    let s = Series::from("x", vec![Some("b"), None, Some("a")]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "a");
+    assert_eq!(sorted.row(1).unwrap()[0], "b");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "b");
+    assert_eq!(sorted.row(1).unwrap()[0], "a");
+    assert_eq!(sorted.row(2).unwrap()[0], "null");
+}
+
+#[test]
+fn test_sort_float32_descending() {
+    let s = Series::from("x", vec![1.0f32, 3.0, 2.0]);
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_desc("x").unwrap();
+    assert_eq!(sorted.row(0).unwrap()[0], "3");
+    assert_eq!(sorted.row(1).unwrap()[0], "2");
+    assert_eq!(sorted.row(2).unwrap()[0], "1");
+}
+
+#[test]
+fn test_sort_empty_dataframe() {
+    let s = Series::from("x", Vec::<i32>::new());
+    let df = DataFrame::new(vec![s]).unwrap();
+    let sorted = df.sort_by_asc("x").unwrap();
+    assert_eq!(sorted.shape(), (0, 1));
+}
+
+#[test]
+fn test_sort_timestamp_second() {
+    let ts = Series::new(
+        "ts",
+        std::sync::Arc::new(arrow::array::TimestampSecondArray::from(vec![
+            30i64, 10, 20,
+        ])),
+    );
+    let df = DataFrame::new(vec![ts]).unwrap();
+
+    let sorted = df.sort_by_asc("ts").unwrap();
+    let arr = sorted
+        .column("ts")
+        .unwrap()
+        .as_primitive::<arrow::array::TimestampSecondArray>()
+        .unwrap();
+    let vals: Vec<i64> = (0..arr.len()).map(|i| arr.value(i)).collect();
+    assert_eq!(vals, vec![10, 20, 30]);
+
+    let sorted = df.sort_by_desc("ts").unwrap();
+    let arr = sorted
+        .column("ts")
+        .unwrap()
+        .as_primitive::<arrow::array::TimestampSecondArray>()
+        .unwrap();
+    let vals: Vec<i64> = (0..arr.len()).map(|i| arr.value(i)).collect();
+    assert_eq!(vals, vec![30, 20, 10]);
+}
+
+#[test]
+fn test_sort_timestamp_microsecond() {
+    let ts = Series::new(
+        "ts",
+        std::sync::Arc::new(arrow::array::TimestampMicrosecondArray::from(vec![
+            3_000_000i64,
+            1_000_000,
+            2_000_000,
+        ])),
+    );
+    let df = DataFrame::new(vec![ts]).unwrap();
+    let sorted = df.sort_by_asc("ts").unwrap();
+    let arr = sorted
+        .column("ts")
+        .unwrap()
+        .as_primitive::<arrow::array::TimestampMicrosecondArray>()
+        .unwrap();
+    let vals: Vec<i64> = (0..arr.len()).map(|i| arr.value(i)).collect();
+    assert_eq!(vals, vec![1_000_000, 2_000_000, 3_000_000]);
+}
+
+#[test]
+fn test_sort_timestamp_nanosecond() {
+    let ts = Series::new(
+        "ts",
+        std::sync::Arc::new(arrow::array::TimestampNanosecondArray::from(vec![
+            30i64, 10, 20,
+        ])),
+    );
+    let df = DataFrame::new(vec![ts]).unwrap();
+    let sorted = df.sort_by_asc("ts").unwrap();
+    let arr = sorted
+        .column("ts")
+        .unwrap()
+        .as_primitive::<arrow::array::TimestampNanosecondArray>()
+        .unwrap();
+    let vals: Vec<i64> = (0..arr.len()).map(|i| arr.value(i)).collect();
+    assert_eq!(vals, vec![10, 20, 30]);
 }
