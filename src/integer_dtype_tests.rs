@@ -386,6 +386,83 @@ fn test_integer_arithmetic_ignores_values_under_nulls() {
     }
 }
 
+// Lengths around a validity word, a kernel block and the parallel threshold.
+const LENGTHS: [usize; 9] = [1, 63, 64, 65, 130, 1_025, 16_385, 65_535, 65_601];
+
+// A null holds a 0, as Arrow builders leave it, so that it underflows or
+// divides by zero without being an error: nulls on the left, on the right and
+// on both sides, in whole columns and in slices that start inside a word.
+#[test]
+fn test_nullable_integer_arithmetic_matches_the_reference() {
+    for dtype in INTEGERS {
+        for len in LENGTHS {
+            let column = |name: &str, period: usize, value: fn(usize) -> i128| {
+                let row = |i: usize| (i % period != period - 1).then(|| value(i));
+                let values: Vec<_> = (0..len + 3).map(row).collect();
+                (ints(name, &dtype, &values), values)
+            };
+            // One null in every `period` rows: 1 is a column of nulls.
+            let none = usize::MAX;
+            for (left, right) in [(7, none), (none, 7), (7, 5), (1, none), (none, 1)] {
+                let (a, xs) = column("a", left, |i| (i % 5 + 6) as i128);
+                let (b, ys) = column("b", right, |i| (i % 6 + 1) as i128);
+                for start in [0, 3] {
+                    let (a, b) = (a.slice(start, len).unwrap(), b.slice(start, len).unwrap());
+                    let rows = || xs[start..].iter().zip(&ys[start..]).take(len);
+                    for (op, symbol) in ARITHMETIC {
+                        let value = |x, y| computed(op, x, y, &dtype).unwrap();
+                        let want: Vec<_> = rows()
+                            .map(|(x, y)| x.zip(*y).map(|(x, y)| value(x, y)))
+                            .collect();
+                        let want = ints(&format!("a_slice {symbol} b_slice"), &dtype, &want);
+                        let got = arithmetic(op, &a, &b).unwrap();
+                        assert_eq!(got, want, "{dtype:?} {len} {left} {right} {start}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Null rows that would fail come before, between and after the valid ones
+// that do: the error names the first valid one.
+#[test]
+fn test_nullable_integer_arithmetic_reports_the_first_valid_failing_row() {
+    for dtype in INTEGERS {
+        let (min, max) = limits(&dtype);
+        let failing = [
+            (BinaryOp::Add, max, 1),
+            (BinaryOp::Sub, min, 1),
+            (BinaryOp::Mul, max, 2),
+            (BinaryOp::Div, 1, 0),
+            (BinaryOp::Rem, 1, 0),
+        ];
+        for (op, x, y) in failing {
+            let error = computed(op, x, y, &dtype).unwrap_err();
+            let check = |len: usize, at: usize| {
+                let (mut xs, mut ys) = (vec![Some(x); len], vec![Some(y); len]);
+                for i in 0..len {
+                    // Every other row is valid and fine, but for two.
+                    match i % 4 {
+                        _ if i == at || i == len - 1 => {}
+                        0 => xs[i] = None,
+                        2 => ys[i] = None,
+                        _ => (xs[i], ys[i]) = (Some(2), Some(1)),
+                    }
+                }
+                let (a, b) = (ints("a", &dtype, &xs), ints("b", &dtype, &ys));
+                let want = error.replace("index 0", &format!("index {at}"));
+                assert_eq!(err_text(arithmetic(op, &a, &b)), want, "{dtype:?} {len}");
+            };
+            (0..130).for_each(|at| check(130, at));
+            for len in LENGTHS {
+                check(len, len / 2);
+                check(len, len - 1);
+            }
+        }
+    }
+}
+
 // Long columns take the parallel path: the same values as row by row.
 #[test]
 fn test_long_integer_columns_match_the_reference() {
