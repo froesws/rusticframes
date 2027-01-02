@@ -177,19 +177,17 @@ where
     let a = s1.downcast::<PrimitiveArray<T>>()?;
     let b = s2.downcast::<PrimitiveArray<T>>()?;
     let level = simd_level();
-    let (result, mut flags) = arith::binary(level, op, a, b).ok_or_else(|| {
+    let (result, flags) = arith::binary(level, op, a, b).ok_or_else(|| {
         RusticFramesError::TypeMismatch(format!(
             "{} not supported for {:?}",
             op.symbol(),
             T::DATA_TYPE
         ))
     })?;
-    // Zero divisors in null rows are not errors: drop that flag cheaply
-    // before falling back to the row-by-row scan.
-    if flags == arith::ZERO_DIVISOR && !arith::has_valid_zero(level, b, result.nulls()) {
-        flags = 0;
-    }
+    // Overflows and zero divisors in null rows are not errors: rule them out
+    // cheaply before falling back to the row-by-row scan.
     if flags != 0
+        && arith::has_valid_error(level, op, a, b, result.nulls(), flags)
         && let Some(err) = first_error(a, b, op)
     {
         return Err(err);
@@ -200,10 +198,8 @@ where
     ))
 }
 
-// Slow path, run only when a kernel flagged a possible error: finds the
-// first valid row with a zero divisor or an overflowing result. Flags can
-// come from null slots holding arbitrary values, in which case there is no
-// error and `None` is returned.
+// Slow path, run only when a valid row has an error: finds the first one
+// with a zero divisor or an overflowing result.
 #[cold]
 fn first_error<T>(a: &PrimitiveArray<T>, b: &PrimitiveArray<T>, op: Op) -> Option<RusticFramesError>
 where

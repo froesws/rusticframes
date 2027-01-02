@@ -3,10 +3,11 @@
 //! Each kernel computes every row, valid or not, straight into the output
 //! buffer (no per-row builder calls or validity checks), and reports through
 //! a flag word whether any row *might* need an error: a zero divisor or an
-//! integer overflow. Such rows can be null slots holding arbitrary values, so
-//! the caller first filters zero divisors that sit in null rows (Arrow stores
-//! zeros there) with a vectorized check, and only re-checks rows one by one
-//! when an error is real.
+//! integer overflow. Such rows can be null slots holding arbitrary values
+//! (usually the zeros of the Arrow builders, which are zero divisors and make
+//! unsigned differences negative), so the caller asks [`has_valid_error`],
+//! also vectorized, whether a valid row has one, and only re-checks rows one
+//! by one when an error is real.
 
 use super::{BLOCK_WORDS, SimdLevel, block_validity, map_blocks, multiversion};
 use arrow::array::{Array, ArrowNativeTypeOp, PrimitiveArray};
@@ -428,12 +429,16 @@ where
     Some((PrimitiveArray::new(ScalarBuffer::from(out), nulls), flags))
 }
 
-/// Whether a row that is valid in `nulls` (all rows when `None`) has a zero
-/// in `b`. Used to discard zero-divisor flags raised by null rows.
-pub(crate) fn has_valid_zero<T>(
+/// Whether the non-zero `flags` that [`binary`] returned for `op` come from a
+/// row that is valid in `nulls` (all rows when `None`), not only from null
+/// rows.
+pub(crate) fn has_valid_error<T>(
     level: SimdLevel,
+    op: Op,
+    a: &PrimitiveArray<T>,
     b: &PrimitiveArray<T>,
     nulls: Option<&NullBuffer>,
+    flags: u8,
 ) -> bool
 where
     T: ArrowPrimitiveType,
@@ -442,14 +447,49 @@ where
     let Some(nulls) = nulls.filter(|n| n.null_count() > 0) else {
         return true;
     };
-    let values: &[T::Native] = b.values();
-    map_blocks(values.len(), |r| {
+    let (x, y): (&[T::Native], &[T::Native]) = (a.values(), b.values());
+    map_blocks(y.len(), |r| {
         let mut words = [0u64; BLOCK_WORDS];
         let valid = block_validity(nulls, r.clone(), &mut words);
-        T::Native::valid_zero(level, &values[r], valid)
+        if flags == ZERO_DIVISOR {
+            T::Native::valid_zero(level, &y[r], valid)
+        } else {
+            valid_flags(level, op, &x[r.clone()], &y[r], valid) != 0
+        }
     })
     .into_iter()
-    .any(|z| z)
+    .any(|error| error)
+}
+
+// The flags of `op` over the valid rows alone: the kernel runs again on
+// copies of the operands with a 1 in every null row, as `1 op 1` raises no
+// flag for any operation or type.
+fn valid_flags<N: ArithElem>(level: SimdLevel, op: Op, x: &[N], y: &[N], valid: &[u64]) -> u8 {
+    const WORDS: usize = 16;
+    const ROWS: usize = WORDS * 64;
+    let Some(kernel) = N::kernel(op) else {
+        return 0;
+    };
+    let (mut xs, mut ys) = ([N::ONE; ROWS], [N::ONE; ROWS]);
+    let mut out = [const { MaybeUninit::uninit() }; ROWS];
+    let mut flags = 0;
+    for ((x, y), valid) in x.chunks(ROWS).zip(y.chunks(ROWS)).zip(valid.chunks(WORDS)) {
+        let len = x.len();
+        let (xs, ys) = (&mut xs[..len], &mut ys[..len]);
+        xs.copy_from_slice(x);
+        ys.copy_from_slice(y);
+        for (w, &bits) in valid.iter().enumerate() {
+            let rows = len - w * 64;
+            let mut nulls = !bits & (u64::MAX >> (64 - rows.min(64)));
+            while nulls != 0 {
+                let row = w * 64 + nulls.trailing_zeros() as usize;
+                (xs[row], ys[row]) = (N::ONE, N::ONE);
+                nulls &= nulls - 1;
+            }
+        }
+        flags |= kernel(level, xs, ys, &mut out[..len]);
+    }
+    flags
 }
 
 // Runs `f` over matching chunks of `out`, `x` and `y` and ORs the flags it
