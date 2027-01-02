@@ -23,9 +23,14 @@
 //! are equal or both are missing. Left and outer joins still keep rows
 //! without a match.
 //!
+//! Inner and left joins give the left rows in order, each with its matching
+//! right rows in theirs. Outer joins sort their rows by key, as pandas does
+//! (see [`DataFrame::join_outer`]).
+//!
 //! [`JoinOptions`] (with the `join_*_with` methods) changes this:
 //! `nulls_equal: false` makes a null key match nothing, and
 //! `nan_is_null: false` makes NaN a value that matches only NaN.
+//! `sort_outer: false` leaves an outer join's rows unsorted.
 //!
 //! # Examples
 //!
@@ -58,8 +63,8 @@ use build::{JoinBuild, RowPairs};
 /// Options for [`DataFrame::join_inner_with`], [`DataFrame::join_left_with`]
 /// and [`DataFrame::join_outer_with`].
 ///
-/// The default is pandas `merge`: missing keys match each other, and NaN is
-/// the same missing value as null.
+/// The default is pandas `merge`: missing keys match each other, NaN is the
+/// same missing value as null, and outer joins are sorted by key.
 ///
 /// Build it with [`JoinOptions::new`] (or `default()`) and one method per
 /// field; the methods are `const`, so options can be constants.
@@ -685,7 +690,24 @@ impl DataFrame {
         self.join_inner_on(other, &[left_on], &[right_on])
     }
 
-    /// Outer join: returns all rows from both DataFrames.
+    /// Outer join: returns all rows from both DataFrames, sorted by key.
+    ///
+    /// The order is that of pandas `merge(how="outer")`: ascending by the
+    /// joined key columns, the first one first. Strings compare by code
+    /// point, `false` comes before `true` and `-0.0` ties with `0.0`. Rows
+    /// with equal keys keep the order of the left rows, each with its
+    /// matching right rows in theirs. Missing keys (null, and NaN in float
+    /// columns) come last, but first in a timestamp key column, as pandas
+    /// sorts NaT before every `datetime64`; dates, which are Python objects
+    /// in pandas, have them last.
+    ///
+    /// An integer key column joined with a float one is sorted as the
+    /// `Float64` column it becomes, so integers above 2^53 that round to one
+    /// value tie.
+    ///
+    /// [`DataFrame::join_outer_with`] with [`JoinOptions::sort_outer`] off
+    /// skips the sort, which takes about as long as the join itself: the
+    /// rows are then the left ones in order, and the unmatched right ones.
     ///
     /// # Examples
     ///
@@ -702,6 +724,12 @@ impl DataFrame {
     /// ]).unwrap();
     /// let joined = left.join_outer(&right, "id", "id").unwrap();
     /// assert_eq!(joined.shape(), (3, 3));
+    ///
+    /// // The rows are in key order, whichever side they come from.
+    /// let other = DataFrame::new(vec![Series::from("id", vec![3i32, 0, 1])]).unwrap();
+    /// let joined = left.join_outer(&other, "id", "id").unwrap();
+    /// let ids: Vec<_> = (0..4).map(|i| joined.row(i).unwrap()[0].clone()).collect();
+    /// assert_eq!(ids, ["0", "1", "2", "3"]);
     /// ```
     pub fn join_outer(
         &self,
@@ -880,7 +908,8 @@ impl DataFrame {
 
     /// Outer join on several key columns per side; see
     /// [`DataFrame::join_inner_on`] for the key rules and
-    /// [`DataFrame::join_outer`] for the output layout. Every left key
+    /// [`DataFrame::join_outer`] for the output layout and the order of the
+    /// rows. Every left key
     /// column is filled from its right counterpart for right-only rows.
     ///
     /// # Examples
@@ -911,8 +940,11 @@ impl DataFrame {
     }
 
     /// Outer join on several key columns per side, with [`JoinOptions`]; see
-    /// [`DataFrame::join_inner_with`] for the options. Unmatched rows of
-    /// both sides are kept.
+    /// [`DataFrame::join_inner_with`] for the options on missing keys.
+    /// Unmatched rows of both sides are kept. Missing keys that match nothing
+    /// (`nulls_equal: false`) are sorted like the others, and NaN as a value
+    /// (`nan_is_null: false`) comes after every number and before null;
+    /// `sort_outer: false` skips the sort (see [`DataFrame::join_outer`]).
     ///
     /// # Examples
     ///
@@ -930,6 +962,14 @@ impl DataFrame {
     /// let strict = JoinOptions::new().nulls_equal(false);
     /// let joined = left.join_outer_with(&right, &["k"], &["k"], strict).unwrap();
     /// assert_eq!(joined.shape().0, 3); // 1/1, left null, right null
+    ///
+    /// // Unsorted: the left rows, then the unmatched right ones.
+    /// let left = DataFrame::new(vec![Series::from("k", vec![2i32, 1])]).unwrap();
+    /// let right = DataFrame::new(vec![Series::from("k", vec![0i32, 1])]).unwrap();
+    /// let found = JoinOptions::new().sort_outer(false);
+    /// let joined = left.join_outer_with(&right, &["k"], &["k"], found).unwrap();
+    /// let keys: Vec<_> = (0..3).map(|i| joined.row(i).unwrap()[0].clone()).collect();
+    /// assert_eq!(keys, ["2", "1", "0"]);
     /// ```
     pub fn join_outer_with(
         &self,

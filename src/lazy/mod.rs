@@ -218,8 +218,9 @@
 //! # Streaming
 //!
 //! [`collect`](LazyFrame::collect) streams by default: each chain of
-//! filters, `select`s, `with_columns` and inner, left and outer joins over
-//! one source (a Parquet scan, a frame, or the result of a step that needs
+//! filters, `select`s, `with_columns` and joins (but outer joins that sort
+//! their rows by key, [`JoinOptions::sort_outer`], the default) over one
+//! source (a Parquet scan, a frame, or the result of a step that needs
 //! its whole input; a join's chain is the one of its left input) runs as a
 //! pipeline when it has a filter or a join, or ends in a group-by (one
 //! without steps included). The source is cut into slices of 65,536 rows,
@@ -242,16 +243,17 @@
 //! without a filter or a join that does not end in a group-by keeps every
 //! row: it runs as without streaming, which shares the columns it does not
 //! change. Steps that need their whole input (sort, top-k, head, concat)
-//! run over the collected rows, as without streaming, and so is a join's
-//! right input collected.
+//! run over the collected rows, as without streaming, and so does an outer
+//! join that sorts its rows; a join's right input is collected too.
 //!
 //! A join's right input runs first, in parallel with the chain's source
 //! and the other joins' right inputs (a scan source reads its first
 //! chunks meanwhile); the join then builds a table of the right rows once,
 //! and each slice of the left input looks its keys up in it. Its rows come
 //! in the eager join's order: the left rows in order, each with its
-//! matching right rows in theirs, then, for an outer join, the right rows
-//! no slice matched, in their order, through the steps after the join.
+//! matching right rows in theirs, then, for an outer join (with
+//! `sort_outer` off), the right rows no slice matched, in their order,
+//! through the steps after the join.
 //! The eager join builds its table on the left input instead when the
 //! right one has more than twice as many rows; its result is the same,
 //! as it puts the pairs back in the order above. Building on the smaller
@@ -813,7 +815,8 @@ impl LazyFrame {
         self.join_left_on(other, &[left_on], &[right_on])
     }
 
-    /// Outer join on one key column per side, as [`DataFrame::join_outer`].
+    /// Outer join on one key column per side, as [`DataFrame::join_outer`],
+    /// its rows sorted by key.
     pub fn join_outer(&self, other: &LazyFrame, left_on: &str, right_on: &str) -> LazyFrame {
         self.join_outer_on(other, &[left_on], &[right_on])
     }
@@ -911,7 +914,8 @@ impl LazyFrame {
     }
 
     /// Outer join on several key columns with [`JoinOptions`], as
-    /// [`DataFrame::join_outer_with`].
+    /// [`DataFrame::join_outer_with`]. It streams only with
+    /// [`JoinOptions::sort_outer`] off.
     pub fn join_outer_with(
         &self,
         other: &LazyFrame,

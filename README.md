@@ -374,6 +374,8 @@ Three join types supported. The right-hand join key column is excluded from the 
 
 Both key columns must be in the same domain: strings, numbers (any integer or float width), booleans, or one temporal type and unit; mixing them is an error. Numbers compare by exact value: `Int32 1`, `Int64 1` and `Float64 1.0` match each other, and integers above 2^53 stay distinct. A missing key matches a missing key on the other side, like pandas `merge` (in float columns null and NaN are the same missing value); `join_inner_with`/`join_left_with`/`join_outer_with` with `JoinOptions::new().nulls_equal(false)` make a null key match nothing, and `.nan_is_null(false)` makes NaN match only NaN. `join_inner_on`/`join_left_on`/`join_outer_on` join on several key columns.
 
+The rows come in pandas' order. Inner and left joins keep the left rows in order, each with its matching right rows in theirs. Outer joins are sorted by key, ascending, with missing keys last (but first in a timestamp key column, as pandas puts NaT first), and rows with equal keys keep the order of the left rows, then of the right ones. `JoinOptions::new().sort_outer(false)` skips that sort and gives the left rows in order, then the unmatched right rows; it is about twice as fast and lets a lazy outer join stream.
+
 ```rust
 let employees  = read_csv("employees.csv").unwrap();
 let departments = read_csv("departments.csv").unwrap();
@@ -681,9 +683,10 @@ Not yet in this release:
 
 - **Streaming only for some steps**: `collect()` streams by default (see
   `OptimizeOptions::streaming`). A chain of `filter`, `select`,
-  `with_columns` and inner, left and outer joins over one source (a frame,
-  a Parquet scan, or the output of a sort or other step that needs its
-  whole input) runs over slices of 65,536 rows in parallel when it has a
+  `with_columns` and joins (inner, left, and outer with
+  `JoinOptions::sort_outer(false)`) over one source (a frame,
+  a Parquet scan, or the output of a sort, a sorted outer join or other
+  step that needs its whole input) runs over slices of 65,536 rows in parallel when it has a
   filter or a join, or ends in a group-by, and a group-by aggregates each
   slice and merges the partial results. A join collects its right input
   (while the chain's source and the other joins' right inputs run), builds
