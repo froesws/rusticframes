@@ -174,7 +174,12 @@ column, or one with only nulls and NaN, is 0; `mean()` is then `NaN`, and
 `sum`/`mean`/`std`/`var` accept every integer width, `Float32` and
 `Float64`; `sum` also takes `Boolean` columns (the number of true values, an
 `Int64`), and `min`/`max` take `Boolean` (false before true) and `Utf8`
-columns (by code point), all as in pandas. `count()` counts the values that are not missing (null, or NaN
+columns (by code point), as in pandas, with one difference: `skipna`
+changes nothing for them, as for integers. `sum_with(AggOptions::new().skipna(false))`
+of a boolean column with a null still gives the count of true values (pandas'
+nullable `boolean` dtype gives `<NA>`), and `min`/`max` of boolean and string
+columns with nulls skip the nulls whatever `skipna` says (pandas gives `<NA>`
+with `skipna=False`). `count()` counts the values that are not missing (null, or NaN
 in a float column), like pandas' `count`, for any dtype;
 `count_with(CountMode::Null)` counts the missing ones and
 `count_with(CountMode::All)` every element, like `len()`.
@@ -798,7 +803,7 @@ RusticFrames is built on Apache Arrow, chosen for its columnar memory layout, ze
 
 - **Exact numeric keys, typed join domains.** Integers, dates and timestamps are keyed exactly over the full `i64`/`u64` range; numbers of any width match by value (`Int32 1 == Int64 1 == Float64 1.0`), negative zero is normalized, and a missing key (null, or NaN in a float column) matches a missing key, as in pandas `merge` (`JoinOptions` changes this). Join keys must share a domain (numbers, booleans, strings, or one temporal type and unit); mixing e.g. `Date32` with `Timestamp` is an error.
 
-- **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers, `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `min`/`max` return a `ScalarValue` of the column's own type (`Null` when there is no value, but NaN for a float column without one, as in pandas; `min_with`/`max_with` with `all_missing_null(true)` keep the null); `mean`/`std`/`var` return `f64`. Group-by `sum` follows the same families (`Int64`/`UInt64` exact, `Float32`/`Float64` kept) and `mean` is `Float64`; group-by `min`/`max` keep the column's type and return null for groups without a value (NaN in float columns).
+- **Aggregation output types.** `sum` returns a `ScalarValue` in the result type pandas uses (`Int64` for signed integers and booleans (the number of true values), `UInt64` for unsigned, `Float32`/`Float64` for floats), computed exactly and erroring instead of wrapping on overflow; `min`/`max` return a `ScalarValue` of the column's own type, including `Boolean` and `Utf8` columns (`Null` when there is no value, but NaN for a float column without one, as in pandas; `min_with`/`max_with` with `all_missing_null(true)` keep the null); `mean`/`std`/`var` return `f64`. Group-by `sum` follows the same families (`Int64` for signed integers and booleans, `UInt64` exact, `Float32`/`Float64` kept) and `mean` is `Float64`; group-by `min`/`max` keep the column's type and return null for groups without a value (NaN in float columns).
 
 - **Runtime-dispatched SIMD kernels.** Each kernel is plain, auto-vectorized Rust compiled once per x86-64 level (SSE2, SSE4.2, AVX2, AVX-512) and selected at runtime. Reductions keep 16 independent accumulators fed in a fixed order and combine fixed 16 384-row blocks in order, so wider vectors and more threads change speed, never results. Columns with nulls are processed 64 rows per validity word, without per-row branches.
 
