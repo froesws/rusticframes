@@ -330,11 +330,10 @@ impl Series {
     /// assert_eq!(dates.len(), 3);
     /// ```
     pub fn from_date32(name: &str, days_since_epoch: Vec<i32>) -> Series {
-        Series {
-            name: name.to_string(),
-            data: Arc::new(arrow::array::Date32Array::from(days_since_epoch)),
-            date_format: None,
-        }
+        Series::new(
+            name,
+            Arc::new(arrow::array::Date32Array::from(days_since_epoch)),
+        )
     }
 
     /// Creates a `Date64` series from milliseconds since Unix epoch.
@@ -348,11 +347,10 @@ impl Series {
     /// assert_eq!(dates.len(), 2);
     /// ```
     pub fn from_date64(name: &str, ms_since_epoch: Vec<i64>) -> Series {
-        Series {
-            name: name.to_string(),
-            data: Arc::new(arrow::array::Date64Array::from(ms_since_epoch)),
-            date_format: None,
-        }
+        Series::new(
+            name,
+            Arc::new(arrow::array::Date64Array::from(ms_since_epoch)),
+        )
     }
 
     /// Creates a timestamp-without-timezone (`Timestamp(Millisecond)`) series.
@@ -366,13 +364,12 @@ impl Series {
     /// assert_eq!(ts.len(), 2);
     /// ```
     pub fn from_timestamp_ms(name: &str, ms_since_epoch: Vec<i64>) -> Series {
-        Series {
-            name: name.to_string(),
-            data: Arc::new(arrow::array::TimestampMillisecondArray::from(
+        Series::new(
+            name,
+            Arc::new(arrow::array::TimestampMillisecondArray::from(
                 ms_since_epoch,
             )),
-            date_format: None,
-        }
+        )
     }
 
     /// Returns the column name of this `Series`.
@@ -724,7 +721,7 @@ impl Series {
 ///
 /// Implemented for all common Rust types (`i8`-`i64`, `u8`-`u64`, `f32`, `f64`,
 /// `bool`, `&str`, `String`) and their `Option` variants. Uses the
-/// `impl_into_series_for_numerics!` macro for numeric types.
+/// `impl_into_series!` macro for every type but `String`.
 ///
 /// # Examples
 ///
@@ -749,20 +746,6 @@ pub trait IntoSeries {
     fn into_series(self, name: &str) -> Series;
 }
 
-impl IntoSeries for Vec<&str> {
-    fn into_series(self, name: &str) -> Series {
-        let array = arrow::array::StringArray::from(self);
-        Series::new(name, Arc::new(array))
-    }
-}
-
-impl IntoSeries for Vec<Option<&str>> {
-    fn into_series(self, name: &str) -> Series {
-        let array = arrow::array::StringArray::from(self);
-        Series::new(name, Arc::new(array))
-    }
-}
-
 impl IntoSeries for Vec<String> {
     fn into_series(self, name: &str) -> Series {
         let array = arrow::array::StringArray::from(self);
@@ -770,7 +753,7 @@ impl IntoSeries for Vec<String> {
     }
 }
 
-macro_rules! impl_into_series_for_numerics {
+macro_rules! impl_into_series {
     ($T:ty, $A:ty) => {
         impl IntoSeries for Vec<$T> {
             fn into_series(self, name: &str) -> Series {
@@ -787,17 +770,18 @@ macro_rules! impl_into_series_for_numerics {
     };
 }
 
-impl_into_series_for_numerics!(bool, arrow::array::BooleanArray);
-impl_into_series_for_numerics!(i8, arrow::array::Int8Array);
-impl_into_series_for_numerics!(i16, arrow::array::Int16Array);
-impl_into_series_for_numerics!(i32, arrow::array::Int32Array);
-impl_into_series_for_numerics!(i64, arrow::array::Int64Array);
-impl_into_series_for_numerics!(u8, arrow::array::UInt8Array);
-impl_into_series_for_numerics!(u16, arrow::array::UInt16Array);
-impl_into_series_for_numerics!(u32, arrow::array::UInt32Array);
-impl_into_series_for_numerics!(u64, arrow::array::UInt64Array);
-impl_into_series_for_numerics!(f32, arrow::array::Float32Array);
-impl_into_series_for_numerics!(f64, arrow::array::Float64Array);
+impl_into_series!(&str, arrow::array::StringArray);
+impl_into_series!(bool, arrow::array::BooleanArray);
+impl_into_series!(i8, arrow::array::Int8Array);
+impl_into_series!(i16, arrow::array::Int16Array);
+impl_into_series!(i32, arrow::array::Int32Array);
+impl_into_series!(i64, arrow::array::Int64Array);
+impl_into_series!(u8, arrow::array::UInt8Array);
+impl_into_series!(u16, arrow::array::UInt16Array);
+impl_into_series!(u32, arrow::array::UInt32Array);
+impl_into_series!(u64, arrow::array::UInt64Array);
+impl_into_series!(f32, arrow::array::Float32Array);
+impl_into_series!(f64, arrow::array::Float64Array);
 
 impl std::fmt::Display for Series {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
