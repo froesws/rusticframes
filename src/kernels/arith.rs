@@ -50,44 +50,72 @@ impl Op {
 
 type Kernel<N> = fn(SimdLevel, &[N], &[N], &mut [MaybeUninit<N>]) -> u8;
 
+// The loops below, one trait per group of operations that a macro writes.
+// Each method applies its operation to every row, writes every element of
+// `out` and returns the flag bits; `#[inline(always)]` in every impl lets
+// `multiversion!` compile it for each SIMD level.
+
+trait AddSub: Sized {
+    fn add(a: &[Self], b: &[Self], out: &mut [MaybeUninit<Self>]) -> u8;
+    fn sub(a: &[Self], b: &[Self], out: &mut [MaybeUninit<Self>]) -> u8;
+}
+
+trait Mul: Sized {
+    fn mul(a: &[Self], b: &[Self], out: &mut [MaybeUninit<Self>]) -> u8;
+}
+
+trait Div: Sized {
+    fn div(a: &[Self], b: &[Self], out: &mut [MaybeUninit<Self>]) -> u8;
+}
+
+trait Rem: Sized {
+    fn rem(a: &[Self], b: &[Self], out: &mut [MaybeUninit<Self>]) -> u8;
+}
+
 // ------------------------------------------------------------- floats --
 
 macro_rules! float_bodies {
-    ($t:ty, $add:ident, $sub:ident, $mul:ident, $div:ident) => {
-        #[inline(always)]
-        fn $add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                o.write(x + y);
+    ($t:ty) => {
+        impl AddSub for $t {
+            #[inline(always)]
+            fn add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    o.write(x + y);
+                }
+                0
             }
-            0
+            #[inline(always)]
+            fn sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    o.write(x - y);
+                }
+                0
+            }
         }
-        #[inline(always)]
-        fn $sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                o.write(x - y);
+        impl Mul for $t {
+            #[inline(always)]
+            fn mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    o.write(x * y);
+                }
+                0
             }
-            0
         }
-        #[inline(always)]
-        fn $mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                o.write(x * y);
+        impl Div for $t {
+            #[inline(always)]
+            fn div(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut zero = false;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    zero |= y == 0.0;
+                    o.write(x / y);
+                }
+                if zero { ZERO_DIVISOR } else { 0 }
             }
-            0
-        }
-        #[inline(always)]
-        fn $div(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut zero = false;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                zero |= y == 0.0;
-                o.write(x / y);
-            }
-            if zero { ZERO_DIVISOR } else { 0 }
         }
     };
 }
-float_bodies!(f64, add_f64, sub_f64, mul_f64, div_f64);
-float_bodies!(f32, add_f32, sub_f32, mul_f32, div_f32);
+float_bodies!(f64);
+float_bodies!(f32);
 
 // ----------------------------------------------------------- integers --
 
@@ -96,144 +124,156 @@ float_bodies!(f32, add_f32, sub_f32, mul_f32, div_f32);
 // `(x ^ r) & (y ^ r)`; for `r = x - y`, the sign bit of `(x ^ y) & (x ^ r)`.
 // OR-ing those words over the whole slice keeps the loop vectorizable.
 macro_rules! signed_bodies {
-    ($t:ty, $add:ident, $sub:ident) => {
-        #[inline(always)]
-        fn $add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut sign: $t = 0;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let r = x.wrapping_add(y);
-                sign |= (x ^ r) & (y ^ r);
-                o.write(r);
+    ($t:ty) => {
+        impl AddSub for $t {
+            #[inline(always)]
+            fn add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut sign: $t = 0;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let r = x.wrapping_add(y);
+                    sign |= (x ^ r) & (y ^ r);
+                    o.write(r);
+                }
+                if sign < 0 { OVERFLOW } else { 0 }
             }
-            if sign < 0 { OVERFLOW } else { 0 }
-        }
-        #[inline(always)]
-        fn $sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut sign: $t = 0;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let r = x.wrapping_sub(y);
-                sign |= (x ^ y) & (x ^ r);
-                o.write(r);
+            #[inline(always)]
+            fn sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut sign: $t = 0;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let r = x.wrapping_sub(y);
+                    sign |= (x ^ y) & (x ^ r);
+                    o.write(r);
+                }
+                if sign < 0 { OVERFLOW } else { 0 }
             }
-            if sign < 0 { OVERFLOW } else { 0 }
         }
     };
 }
-signed_bodies!(i8, add_i8, sub_i8);
-signed_bodies!(i16, add_i16, sub_i16);
-signed_bodies!(i32, add_i32, sub_i32);
-signed_bodies!(i64, add_i64, sub_i64);
+signed_bodies!(i8);
+signed_bodies!(i16);
+signed_bodies!(i32);
+signed_bodies!(i64);
 
 // The same for unsigned types, where overflow is the carry out of the top
 // bit: for `r = x + y`, the top bit of `(x & y) | ((x | y) & !r)`; for
 // `r = x - y`, the borrow, the top bit of `(!x & y) | ((!x | y) & r)`.
 macro_rules! unsigned_bodies {
-    ($t:ty, $add:ident, $sub:ident) => {
-        #[inline(always)]
-        fn $add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut carry: $t = 0;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let r = x.wrapping_add(y);
-                carry |= (x & y) | ((x | y) & !r);
-                o.write(r);
+    ($t:ty) => {
+        impl AddSub for $t {
+            #[inline(always)]
+            fn add(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut carry: $t = 0;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let r = x.wrapping_add(y);
+                    carry |= (x & y) | ((x | y) & !r);
+                    o.write(r);
+                }
+                if carry > <$t>::MAX / 2 { OVERFLOW } else { 0 }
             }
-            if carry > <$t>::MAX / 2 { OVERFLOW } else { 0 }
-        }
-        #[inline(always)]
-        fn $sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut borrow: $t = 0;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let r = x.wrapping_sub(y);
-                borrow |= (!x & y) | ((!x | y) & r);
-                o.write(r);
+            #[inline(always)]
+            fn sub(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut borrow: $t = 0;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let r = x.wrapping_sub(y);
+                    borrow |= (!x & y) | ((!x | y) & r);
+                    o.write(r);
+                }
+                if borrow > <$t>::MAX / 2 { OVERFLOW } else { 0 }
             }
-            if borrow > <$t>::MAX / 2 { OVERFLOW } else { 0 }
         }
     };
 }
-unsigned_bodies!(u8, add_u8, sub_u8);
-unsigned_bodies!(u16, add_u16, sub_u16);
-unsigned_bodies!(u32, add_u32, sub_u32);
-unsigned_bodies!(u64, add_u64, sub_u64);
+unsigned_bodies!(u8);
+unsigned_bodies!(u16);
+unsigned_bodies!(u32);
+unsigned_bodies!(u64);
 
 // Integer division has no SIMD instruction; this stays scalar but still
 // avoids the per-row builder and branches on errors.
 macro_rules! division_bodies {
-    ($t:ty, $div:ident, $rem:ident) => {
-        #[inline(always)]
-        fn $div(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut flags = 0u8;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let (r, over) = x.overflowing_div(if y == 0 { 1 } else { y });
-                flags |= u8::from(y == 0) | (u8::from(over) << 1);
-                o.write(r);
+    ($t:ty) => {
+        impl Div for $t {
+            #[inline(always)]
+            fn div(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut flags = 0u8;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let (r, over) = x.overflowing_div(if y == 0 { 1 } else { y });
+                    flags |= u8::from(y == 0) | (u8::from(over) << 1);
+                    o.write(r);
+                }
+                flags
             }
-            flags
         }
-        #[inline(always)]
-        fn $rem(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut flags = 0u8;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                // `MIN % -1` is 0 and fits: no overflow, unlike `MIN / -1`.
-                o.write(x.wrapping_rem(if y == 0 { 1 } else { y }));
-                flags |= u8::from(y == 0);
+        impl Rem for $t {
+            #[inline(always)]
+            fn rem(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut flags = 0u8;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    // `MIN % -1` is 0 and fits: no overflow, unlike `MIN / -1`.
+                    o.write(x.wrapping_rem(if y == 0 { 1 } else { y }));
+                    flags |= u8::from(y == 0);
+                }
+                flags
             }
-            flags
         }
     };
 }
-division_bodies!(i8, div_i8, rem_i8);
-division_bodies!(i16, div_i16, rem_i16);
-division_bodies!(i32, div_i32, rem_i32);
-division_bodies!(i64, div_i64, rem_i64);
-division_bodies!(u8, div_u8, rem_u8);
-division_bodies!(u16, div_u16, rem_u16);
-division_bodies!(u32, div_u32, rem_u32);
-division_bodies!(u64, div_u64, rem_u64);
+division_bodies!(i8);
+division_bodies!(i16);
+division_bodies!(i32);
+division_bodies!(i64);
+division_bodies!(u8);
+division_bodies!(u16);
+division_bodies!(u32);
+division_bodies!(u64);
 
 // Products of up to 32 bits are exact in the type of twice the width; the
 // result overflowed iff narrowing it back changes the value. For i32,
 // `vpmuldq`/`pmuldq` do this four to eight at a time.
 macro_rules! narrow_mul_bodies {
-    ($t:ty, $wide:ty, $mul:ident) => {
-        #[inline(always)]
-        fn $mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut lost: $wide = 0;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let wide = <$wide>::from(x) * <$wide>::from(y);
-                let r = wide as $t;
-                lost |= <$wide>::from(r) ^ wide;
-                o.write(r);
+    ($t:ty, $wide:ty) => {
+        impl Mul for $t {
+            #[inline(always)]
+            fn mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut lost: $wide = 0;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let wide = <$wide>::from(x) * <$wide>::from(y);
+                    let r = wide as $t;
+                    lost |= <$wide>::from(r) ^ wide;
+                    o.write(r);
+                }
+                if lost != 0 { OVERFLOW } else { 0 }
             }
-            if lost != 0 { OVERFLOW } else { 0 }
         }
     };
 }
-narrow_mul_bodies!(i8, i16, mul_i8);
-narrow_mul_bodies!(i16, i32, mul_i16);
-narrow_mul_bodies!(i32, i64, mul_i32);
-narrow_mul_bodies!(u8, u16, mul_u8);
-narrow_mul_bodies!(u16, u32, mul_u16);
-narrow_mul_bodies!(u32, u64, mul_u32);
+narrow_mul_bodies!(i8, i16);
+narrow_mul_bodies!(i16, i32);
+narrow_mul_bodies!(i32, i64);
+narrow_mul_bodies!(u8, u16);
+narrow_mul_bodies!(u16, u32);
+narrow_mul_bodies!(u32, u64);
 
 // No SIMD instruction yields the high half of a 64-bit product, so the
 // overflow check stays scalar.
 macro_rules! wide_mul_bodies {
-    ($t:ty, $mul:ident) => {
-        #[inline(always)]
-        fn $mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
-            let mut over = false;
-            for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let (r, o_) = x.overflowing_mul(y);
-                over |= o_;
-                o.write(r);
+    ($t:ty) => {
+        impl Mul for $t {
+            #[inline(always)]
+            fn mul(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
+                let mut over = false;
+                for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+                    let (r, o_) = x.overflowing_mul(y);
+                    over |= o_;
+                    o.write(r);
+                }
+                if over { OVERFLOW } else { 0 }
             }
-            if over { OVERFLOW } else { 0 }
         }
     };
 }
-wide_mul_bodies!(i64, mul_i64);
-wide_mul_bodies!(u64, mul_u64);
+wide_mul_bodies!(i64);
+wide_mul_bodies!(u64);
 
 // Whether some valid row holds a zero. Builds a 64-bit "is zero" mask per
 // validity word with constant shifts, which vectorizes to compares + movmsk.
@@ -264,17 +304,21 @@ pub(crate) trait ArithElem: ArrowNativeTypeOp + Send + Sync {
     fn valid_zero(level: SimdLevel, y: &[Self], valid: &[u64]) -> bool;
 }
 
+// Implements `ArithElem` for types that share a list of operations, each
+// with the trait method that is its loop, or `None` if there is none.
 macro_rules! dispatchers {
-    ($t:ty, [$(($op:ident, $body:ident)),*]) => {
+    ($($t:ty),*; $ops:tt) => {
+        $(dispatchers!(@impl $t, $ops);)*
+    };
+    (@impl $t:ty, {$($op:ident => $body:path),* $(; $missing:ident => None)?}) => {
         impl ArithElem for $t {
             fn kernel(op: Op) -> Option<Kernel<$t>> {
-                $(
-                    multiversion!(fn $body(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 = self::bodies::$body;);
-                )*
                 match op {
-                    $(Op::$op => Some($body),)*
-                    #[allow(unreachable_patterns)]
-                    _ => None,
+                    $(Op::$op => {
+                        multiversion!(fn kernel(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 = $body;);
+                        Some(kernel)
+                    })*
+                    $(Op::$missing => None,)?
                 }
             }
             fn valid_zero(level: SimdLevel, y: &[$t], valid: &[u64]) -> bool {
@@ -285,115 +329,20 @@ macro_rules! dispatchers {
     };
 }
 
-// Re-export the bodies under one path for the dispatcher macro.
-mod bodies {
-    pub(super) use super::{
-        add_f32, add_f64, add_i8, add_i16, add_i32, add_i64, add_u8, add_u16, add_u32, add_u64,
-        div_f32, div_f64, div_i8, div_i16, div_i32, div_i64, div_u8, div_u16, div_u32, div_u64,
-        mul_f32, mul_f64, mul_i8, mul_i16, mul_i32, mul_i64, mul_u8, mul_u16, mul_u32, mul_u64,
-        rem_i8, rem_i16, rem_i32, rem_i64, rem_u8, rem_u16, rem_u32, rem_u64, sub_f32, sub_f64,
-        sub_i8, sub_i16, sub_i32, sub_i64, sub_u8, sub_u16, sub_u32, sub_u64,
-    };
-}
-
-dispatchers!(
-    f64,
-    [
-        (Add, add_f64),
-        (Sub, sub_f64),
-        (Mul, mul_f64),
-        (Div, div_f64)
-    ]
-);
-dispatchers!(
-    f32,
-    [
-        (Add, add_f32),
-        (Sub, sub_f32),
-        (Mul, mul_f32),
-        (Div, div_f32)
-    ]
-);
-dispatchers!(
-    i8,
-    [
-        (Add, add_i8),
-        (Sub, sub_i8),
-        (Mul, mul_i8),
-        (Div, div_i8),
-        (Rem, rem_i8)
-    ]
-);
-dispatchers!(
-    i16,
-    [
-        (Add, add_i16),
-        (Sub, sub_i16),
-        (Mul, mul_i16),
-        (Div, div_i16),
-        (Rem, rem_i16)
-    ]
-);
-dispatchers!(
-    i32,
-    [
-        (Add, add_i32),
-        (Sub, sub_i32),
-        (Mul, mul_i32),
-        (Div, div_i32),
-        (Rem, rem_i32)
-    ]
-);
-dispatchers!(
-    i64,
-    [
-        (Add, add_i64),
-        (Sub, sub_i64),
-        (Mul, mul_i64),
-        (Div, div_i64),
-        (Rem, rem_i64)
-    ]
-);
-dispatchers!(
-    u8,
-    [
-        (Add, add_u8),
-        (Sub, sub_u8),
-        (Mul, mul_u8),
-        (Div, div_u8),
-        (Rem, rem_u8)
-    ]
-);
-dispatchers!(
-    u16,
-    [
-        (Add, add_u16),
-        (Sub, sub_u16),
-        (Mul, mul_u16),
-        (Div, div_u16),
-        (Rem, rem_u16)
-    ]
-);
-dispatchers!(
-    u32,
-    [
-        (Add, add_u32),
-        (Sub, sub_u32),
-        (Mul, mul_u32),
-        (Div, div_u32),
-        (Rem, rem_u32)
-    ]
-);
-dispatchers!(
-    u64,
-    [
-        (Add, add_u64),
-        (Sub, sub_u64),
-        (Mul, mul_u64),
-        (Div, div_u64),
-        (Rem, rem_u64)
-    ]
-);
+dispatchers!(f64, f32; {
+    Add => AddSub::add,
+    Sub => AddSub::sub,
+    Mul => Mul::mul,
+    Div => Div::div;
+    Rem => None
+});
+dispatchers!(i8, i16, i32, i64, u8, u16, u32, u64; {
+    Add => AddSub::add,
+    Sub => AddSub::sub,
+    Mul => Mul::mul,
+    Div => Div::div,
+    Rem => Rem::rem
+});
 
 /// Applies `op` to every row of `a` and `b` (same length) and returns the
 /// result with the union of both null masks, plus the flag bits.
