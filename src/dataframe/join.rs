@@ -54,6 +54,7 @@
 pub(crate) mod build;
 
 use super::sort::ascending_order;
+use crate::dtype::{common_numeric_type, is_integer};
 use crate::utils::{KeyColumn, KeyDomain, NA_KEY, indices_to_u32, key_domain, nan_key, take_rows};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions};
 use arrow::array::{Array, AsArray, UInt32Array};
@@ -273,47 +274,21 @@ fn swapped_pairs(
 }
 
 // Common output type for an outer-join key column whose two sides have
-// different (but join-compatible) types. Integers widen to the smallest
-// type holding both sides; a signed/`UInt64` mix goes to `Int64` (values
-// that do not fit make the cast fail rather than wrap); any float side
-// gives `Float64`. Temporal keys with the same unit but different timezones
-// keep the left type.
+// different (but join-compatible) types. Two integers give the numeric
+// promotion's type, except that a signed/`UInt64` mix goes to `Int64`
+// (values that do not fit make the cast fail rather than wrap), so that an
+// integer key stays one; any float side gives `Float64`, also where the
+// promotion stops at `Float32`. Temporal keys with the same unit but
+// different timezones keep the left type.
 fn common_key_type(left: &DataType, right: &DataType) -> DataType {
-    use DataType::*;
     if left == right {
         return left.clone();
     }
-    // (is_signed, bit width) for integer types.
-    let int_info = |t: &DataType| match t {
-        Int8 => Some((true, 8)),
-        Int16 => Some((true, 16)),
-        Int32 => Some((true, 32)),
-        Int64 => Some((true, 64)),
-        UInt8 => Some((false, 8)),
-        UInt16 => Some((false, 16)),
-        UInt32 => Some((false, 32)),
-        UInt64 => Some((false, 64)),
-        _ => None,
-    };
-    match (int_info(left), int_info(right)) {
-        (Some((ls, lw)), Some((rs, rw))) => {
-            let signed = ls || rs;
-            // An unsigned side needs one extra bit when stored as signed.
-            let need = |s: bool, w: u32| if signed && !s { w * 2 } else { w };
-            let width = need(ls, lw).max(need(rs, rw));
-            match (signed, width) {
-                (true, 8) => Int8,
-                (true, 16) => Int16,
-                (true, 32) => Int32,
-                (true, _) => Int64,
-                (false, 8) => UInt8,
-                (false, 16) => UInt16,
-                (false, 32) => UInt32,
-                (false, _) => UInt64,
-            }
-        }
-        (None, None) if !left.is_numeric() => left.clone(),
-        _ => Float64,
+    match common_numeric_type(left, right) {
+        None => left.clone(),
+        Some(common) if is_integer(&common) => common,
+        Some(_) if is_integer(left) && is_integer(right) => DataType::Int64,
+        Some(_) => DataType::Float64,
     }
 }
 
