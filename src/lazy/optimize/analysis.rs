@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 /// The names of the columns `expr` reads, each once, in the order of their
 /// first reference (left operand before right).
-pub(crate) fn column_refs(expr: &Expr) -> Vec<Arc<str>> {
+pub(in crate::lazy) fn column_refs(expr: &Expr) -> Vec<Arc<str>> {
     let mut out: Vec<Arc<str>> = Vec::new();
     // Iterative, so a deep expression cannot overflow the stack here.
     let mut todo = vec![expr];
@@ -35,7 +35,7 @@ pub(crate) fn column_refs(expr: &Expr) -> Vec<Arc<str>> {
 /// A `+`, `-`, `*` or `%` whose operands do not even evaluate on
 /// `input` counts as one that may fail; elsewhere a type error is not
 /// looked for, since `collect` reports it before any rule runs.
-pub(crate) fn may_fail(expr: &Expr, input: &DataFrame) -> bool {
+pub(in crate::lazy) fn may_fail(expr: &Expr, input: &DataFrame) -> bool {
     // Iterative, so a deep expression cannot overflow the stack here.
     let mut todo = vec![expr];
     while let Some(e) = todo.pop() {
@@ -179,7 +179,7 @@ pub(in crate::lazy) fn evaluate_over(
 /// Whether the aggregate `agg` over a frame with `input`'s schema can fail
 /// because of the values: an integer sum can overflow (a count of true
 /// values, the sum of booleans, cannot).
-pub(crate) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
+pub(in crate::lazy) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
     match agg.kind() {
         AggKind::Count(_) | AggKind::Size | AggKind::Mean | AggKind::Min | AggKind::Max => false,
         AggKind::Sum => agg.column().is_none_or(|c| {
@@ -194,7 +194,7 @@ pub(crate) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
 /// inputs' zero-row results, in [`LogicalPlan::inputs`] order) can fail
 /// because of the values. Size limits (more rows than a `u32` index
 /// reaches) are not counted: removing rows can only avoid them.
-pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
+pub(in crate::lazy) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
     match node {
         LogicalPlan::Filter { predicate, .. } => may_fail(predicate, inputs[0]),
         LogicalPlan::Select { exprs, .. } | LogicalPlan::WithColumns { exprs, .. } => {
@@ -229,7 +229,10 @@ pub(crate) fn node_may_fail(node: &LogicalPlan, inputs: &[&DataFrame]) -> bool {
 }
 
 /// `expr` with every column `c` it reads replaced by `rename(c)`.
-pub(crate) fn rename_columns(expr: &Expr, rename: &impl Fn(&Arc<str>) -> Arc<str>) -> Expr {
+pub(in crate::lazy) fn rename_columns(
+    expr: &Expr,
+    rename: &impl Fn(&Arc<str>) -> Arc<str>,
+) -> Expr {
     // Recursive over the expression's depth, as evaluating it is.
     match expr {
         Expr::Column(c) => Expr::Column(rename(c)),

@@ -3,6 +3,14 @@
 //! Howard Hinnant's O(1) `days_from_civil` / `civil_from_days` algorithms
 //! (<https://howardhinnant.github.io/date_algorithms.html>), in `i64` so that
 //! every `Date32` day count and year works without overflow.
+//!
+//! The constants of `civil_from_days` represent:
+//!   - 719468 — days from 0000-03-01 to Unix epoch (1970-01-01) in the
+//!     proleptic Gregorian calendar
+//!   - 146097 — days in a 400-year Gregorian cycle (400 * 365 + 97 leap days)
+//!   - 1460   — days in a 4-year cycle (4 * 365 + 1 leap day)
+//!   - 36524  — days in a 100-year cycle (100 * 365 + 24 leap days)
+//!   - 146096 — days in a 400-year cycle minus 1 (used in negative-era math)
 
 /// Days since 1970-01-01 for a valid proleptic Gregorian date.
 ///

@@ -21,26 +21,9 @@
 //! Date64 and Timestamp. The default assumes UTC — no timezone conversion
 //! is performed.
 //!
-//! ## Calendar conversions
-//!
-//! Date conversions use Howard Hinnant's O(1) `civil_from_days` algorithm
-//! (<https://howardhinnant.github.io/date_algorithms.html>). The constants
-//! represent:
-//!   - 719468 — days from 0000-03-01 to Unix epoch (1970-01-01) in the
-//!     proleptic Gregorian calendar
-//!   - 146097 — days in a 400-year Gregorian cycle (400 * 365 + 97 leap days)
-//!   - 1460   — days in a 4-year cycle (4 * 365 + 1 leap day)
-//!   - 36524  — days in a 100-year cycle (100 * 365 + 24 leap days)
-//!   - 146096 — days in a 400-year cycle minus 1 (used in negative-era math)
-//!
 //! For a professional-grade library, consider using [polars](https://www.pola.rs/).
 //! For more information on Apache Arrow, visit [arrow-rs](https://arrow.apache.org/).
-//!
-//! MIT License
-//!
-//! Copyright (c) \[2025\] \[William Froes]
-//! Project: \[rusticframes\]
-//! Developed at: \[Uergs -- Universidade Estadual do Rio Grande do Sul\]
+
 use crate::RusticFramesError;
 use crate::calendar::{days_from_civil, days_in_month};
 use arrow::array::{Array, ArrayRef};

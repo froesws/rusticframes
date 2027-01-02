@@ -262,7 +262,7 @@ where
 }
 
 // `top_k` sorts everything once k reaches n / this: past that point the full
-// radix/rank sort beats selecting k rows with per-row comparators.
+// rank sort beats selecting k rows with per-row comparators.
 const TOP_K_FULL_SORT_DIVISOR: usize = 8;
 
 /// Options for [`DataFrame::sort_by_columns_with`] and

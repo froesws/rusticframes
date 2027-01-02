@@ -141,7 +141,10 @@ impl Default for OptimizeOptions {
 /// that shares every unchanged subtree with `plan`. `plan` must be valid
 /// (`collect` has checked it on zero rows); the result is checked by
 /// [`verify`].
-pub(crate) fn optimize(plan: &Arc<LogicalPlan>, options: OptimizeOptions) -> Arc<LogicalPlan> {
+pub(in crate::lazy) fn optimize(
+    plan: &Arc<LogicalPlan>,
+    options: OptimizeOptions,
+) -> Arc<LogicalPlan> {
     // One pass per rule, each once, in a fixed order; each pass binds its
     // field here, so a new field cannot be forgotten.
     let OptimizeOptions {
@@ -193,7 +196,10 @@ fn pass(
 /// `optimized` when its zero-row result has `plan`'s names and dtypes, else
 /// `plan`: a bug in a rule then costs speed, not a wrong result. Debug
 /// builds (the tests) fail instead.
-pub(crate) fn verify(plan: &Arc<LogicalPlan>, optimized: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+pub(in crate::lazy) fn verify(
+    plan: &Arc<LogicalPlan>,
+    optimized: Arc<LogicalPlan>,
+) -> Arc<LogicalPlan> {
     let same = match (execute::schema(plan), execute::schema(&optimized)) {
         (Ok(want), Ok(got)) => want == got,
         _ => false,

@@ -78,8 +78,8 @@ impl IntoDatum for String {
 /// Trait for converting a `Vec<T>` into a named `Series`.
 ///
 /// Implemented for all common Rust types (`i8`-`i64`, `u8`-`u64`, `f32`, `f64`,
-/// `bool`, `&str`, `String`) and their `Option` variants. Uses the
-/// `impl_into_series!` macro for every type but `String`.
+/// `bool`, `&str`, `String`) and the `Option` variants of all but `String`.
+/// Uses the `impl_into_series!` macro for every type but `String`.
 ///
 /// # Examples
 ///
