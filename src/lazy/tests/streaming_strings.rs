@@ -6,6 +6,7 @@
 //! row group) next to a column of distinct strings, and must give what
 //! whole steps and the eager chain give, dtypes included.
 
+use super::join::streamed_join_options;
 use super::streaming::{TINY, assert_same_outcome, assert_streams_like_whole_steps};
 use crate::io::test_util::TempFile;
 use crate::lazy::stream::{Morsels, morsels_run};
@@ -318,8 +319,8 @@ fn test_joins_of_strings_stream_like_eager() {
                 |l, r, a, b| l.join_left(r, a, b),
             ),
             (
-                |l, r, a, b| l.join_outer(r, a, b),
-                |l, r, a, b| l.join_outer(r, a, b),
+                |l, r, a, b| l.join_outer_with(r, &[a], &[b], streamed_join_options()),
+                |l, r, a, b| l.join_outer_with(r, &[a], &[b], streamed_join_options()),
             ),
         ];
         for (lazy, join) in joins {

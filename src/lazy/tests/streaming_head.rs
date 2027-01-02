@@ -5,7 +5,7 @@
 //! error is the eager chain's.
 
 use super::fixture;
-use super::join::right_exprs;
+use super::join::{right_exprs, streamed_join_options};
 use super::streaming::{
     TINY, assert_same_outcome, assert_streams_like_whole_steps, check, compare, forty_rows,
     on_each_pool, overflowing, parquet_file,
@@ -14,7 +14,7 @@ use super::streaming_sort::keep_all;
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
-use crate::{DataFrame, RusticFramesError, Series, col, lit, read_parquet};
+use crate::{DataFrame, JoinOptions, RusticFramesError, Series, col, lit, read_parquet};
 
 const HEADS: [usize; 6] = [0, 1, 3, 7, 40, 41];
 
@@ -62,17 +62,21 @@ fn test_heads_after_joins_stream_like_eager() {
         let lf = df.lazy().join_left(&right.lazy(), "i32", "i32").head(n);
         let eager = df.join_left(&right, "i32", "i32").map(|f| f.head(n));
         check(&lf, eager);
-        // The unmatched right rows of an outer join come last.
-        let lf = df
-            .lazy()
-            .filter(col("i32").gt(lit(0)))
-            .join_outer(&right.lazy(), "i32", "i32")
-            .head(n);
-        let eager = df
-            .filter(col("i32").gt(lit(0)))
-            .and_then(|f| f.join_outer(&right, "i32", "i32"))
-            .map(|f| f.head(n));
-        check(&lf, eager);
+        // With `sort_outer` off, the unmatched right rows of an outer join
+        // come last and the head stops early; sorted by key (the default),
+        // the join runs whole and the head keeps the first rows in order.
+        for options in [streamed_join_options(), JoinOptions::new()] {
+            let lf = df
+                .lazy()
+                .filter(col("i32").gt(lit(0)))
+                .join_outer_with(&right.lazy(), &["i32"], &["i32"], options)
+                .head(n);
+            let eager = df
+                .filter(col("i32").gt(lit(0)))
+                .and_then(|f| f.join_outer_with(&right, &["i32"], &["i32"], options))
+                .map(|f| f.head(n));
+            check(&lf, eager);
+        }
         // Two joins.
         let lf = df
             .lazy()

@@ -13,7 +13,7 @@ use crate::dataframe::join::build::parts_probed;
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
-use crate::{AggExpr, DataFrame, JoinOptions, RusticFramesError, Series, col, lit, read_parquet};
+use crate::{AggExpr, DataFrame, RusticFramesError, Series, col, lit, read_parquet};
 
 /// [`check`], and that some join probed its build with a part of its left
 /// input.
@@ -73,7 +73,7 @@ fn test_joins_that_build_on_the_left_run_eagerly() {
     let right = forty_rows().select(right_exprs()).unwrap();
     for (left_on, right_on) in KEYS {
         for (_, lazy, eager) in JOINS {
-            let options = JoinOptions::default();
+            let options = streamed_join_options();
             let lf = lazy(
                 &left.lazy().filter(keep_all()),
                 &right.lazy(),
@@ -99,7 +99,7 @@ fn test_joins_that_build_on_the_left_run_eagerly() {
                 &full.lazy().select(right_exprs()),
                 &["i32"],
                 &["i32"],
-                JoinOptions::default(),
+                streamed_join_options(),
             );
             let want = full.filter(kept.clone()).and_then(|l| {
                 eager(
@@ -107,7 +107,7 @@ fn test_joins_that_build_on_the_left_run_eagerly() {
                     &full.select(right_exprs())?,
                     &["i32"],
                     &["i32"],
-                    JoinOptions::default(),
+                    streamed_join_options(),
                 )
             });
             compare(&lf, want);
@@ -183,7 +183,7 @@ fn test_streamed_join_errors_are_the_eager_chains() {
     let up = |c: &str| (col(c) + lit(1)).alias("up");
     let keep = || col("c").gt(lit(0));
     for (_, lazy, eager) in JOINS {
-        let opts = JoinOptions::default();
+        let opts = streamed_join_options();
         // A step after the join fails on a joined row (`r` of key 0), on
         // the unmatched right row of an outer join (key 7: `r + 1` is
         // fine, `a` is null), or on a left row before the join.
@@ -234,13 +234,15 @@ fn test_streamed_join_errors_are_the_eager_chains() {
     // above `i64::MAX` cannot be cast to it, matched or not.
     let left = DataFrame::new(vec![Series::from("k", (0..20i64).collect::<Vec<_>>())]).unwrap();
     let right = DataFrame::new(vec![Series::from("k", vec![3u64, 1 << 63])]).unwrap();
-    let lf = left
-        .lazy()
-        .filter(col("k").gt_eq(lit(0)))
-        .join_outer(&right.lazy(), "k", "k");
+    let lf = left.lazy().filter(col("k").gt_eq(lit(0))).join_outer_with(
+        &right.lazy(),
+        &["k"],
+        &["k"],
+        streamed_join_options(),
+    );
     let want = left
         .filter(col("k").gt_eq(lit(0)))
-        .and_then(|l| l.join_outer(&right, "k", "k"));
+        .and_then(|l| l.join_outer_with(&right, &["k"], &["k"], streamed_join_options()));
     assert!(want.is_err());
     check(&lf, want);
 }
@@ -438,7 +440,7 @@ fn test_failing_join_inputs_give_the_eager_chains_error() {
     ];
     for left in lefts {
         for (_, lazy, _) in JOINS {
-            let lf = lazy(&left, &bad_right(), &["c"], &["k"], JoinOptions::default())
+            let lf = lazy(&left, &bad_right(), &["c"], &["k"], streamed_join_options())
                 .filter(col("k").is_null().not());
             let whole = lf.collect_with(OptimizeOptions::none().streaming(false));
             assert!(whole.is_err());
@@ -458,7 +460,7 @@ fn test_failing_join_inputs_give_the_eager_chains_error() {
     for right in rights {
         for (_, lazy, _) in JOINS {
             let left = scan_parquet(path).unwrap().filter(col("i32").gt(lit(-3)));
-            let lf = lazy(&left, &right, &["i32"], &["i32"], JoinOptions::default());
+            let lf = lazy(&left, &right, &["i32"], &["i32"], streamed_join_options());
             let whole = lf.collect_with(OptimizeOptions::none().streaming(false));
             assert!(
                 matches!(whole, Err(RusticFramesError::Arrow(_))),
