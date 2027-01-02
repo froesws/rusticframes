@@ -211,3 +211,186 @@ fn test_long_and_sliced_numeric_columns() {
         want(&own[3..3 + 65_600])
     );
 }
+
+// A nullable column of the primitive type `T`.
+fn ints<T: arrow::datatypes::ArrowPrimitiveType>(values: &[Option<i128>]) -> Series
+where
+    T::Native: TryFrom<i128, Error: std::fmt::Debug>,
+{
+    let arr: arrow::array::PrimitiveArray<T> = values
+        .iter()
+        .map(|v| v.map(|v| T::Native::try_from(v).unwrap()))
+        .collect();
+    Series::new("x", std::sync::Arc::new(arr))
+}
+
+// `own.is_in(wanted)` against a comparison of every pair of values.
+fn check_ints<A, B>(own: &[Option<i128>], wanted: &[Option<i128>])
+where
+    A: arrow::datatypes::ArrowPrimitiveType,
+    B: arrow::datatypes::ArrowPrimitiveType,
+    A::Native: TryFrom<i128, Error: std::fmt::Debug>,
+    B::Native: TryFrom<i128, Error: std::fmt::Debug>,
+{
+    let got = ints::<A>(own).is_in(&ints::<B>(wanted)).unwrap();
+    let want: Vec<String> = own.iter().map(|v| wanted.contains(v).to_string()).collect();
+    assert_eq!(got.data().null_count(), 0);
+    assert_eq!(
+        values(&got),
+        want,
+        "{} in {}: {own:?} in {wanted:?}",
+        A::DATA_TYPE,
+        B::DATA_TYPE
+    );
+}
+
+// Every pair of integer types, over values that fit all of them: looked up
+// values below, in and above the range of the wanted ones, close together
+// and far apart, with and without nulls.
+#[test]
+fn test_every_pair_of_integer_types() {
+    use arrow::datatypes::*;
+    let own: Vec<Option<i128>> = (0..=127).map(Some).chain([None, Some(3)]).collect();
+    let lists: [&[Option<i128>]; 7] = [
+        &[Some(5), Some(6), Some(8), Some(5)],
+        &[Some(1), Some(64), Some(65), Some(127), None],
+        &[Some(0), Some(63)],
+        &[Some(0), Some(64)],
+        &[Some(70)],
+        &[None, None],
+        &[],
+    ];
+    macro_rules! pairs {
+        ($($a:ident)*) => { $( pairs!(@ $a: Int8Type Int16Type Int32Type Int64Type UInt8Type UInt16Type UInt32Type UInt64Type); )* };
+        (@ $a:ident: $($b:ident)*) => { $( for wanted in lists { check_ints::<$a, $b>(&own, wanted); } )* };
+    }
+    pairs!(Int8Type Int16Type Int32Type Int64Type UInt8Type UInt16Type UInt32Type UInt64Type);
+}
+
+// The ends of the 64-bit types: values never wrap into the wanted range,
+// and a signed value never matches an unsigned one of the same bits.
+#[test]
+fn test_integers_at_the_ends_of_their_types() {
+    use arrow::datatypes::{Int64Type, UInt64Type};
+    let (min, max, umax) = (
+        i128::from(i64::MIN),
+        i128::from(i64::MAX),
+        i128::from(u64::MAX),
+    );
+    let signed: Vec<Option<i128>> = [min, min + 1, min + 64, -2, -1, 0, 1, max - 64, max - 1, max]
+        .map(Some)
+        .to_vec();
+    let unsigned: Vec<Option<i128>> = [0, 1, max - 1, max, max + 1, max + 2, umax - 1, umax]
+        .map(Some)
+        .to_vec();
+    let signed_lists = [
+        vec![Some(min), Some(min + 64)],
+        vec![Some(max), Some(max - 1)],
+        vec![Some(-1), Some(1)],
+        vec![Some(min), Some(max)],
+        vec![Some(-1), None],
+    ];
+    let unsigned_lists = [
+        vec![Some(umax), Some(umax - 1)],
+        vec![Some(max + 1), Some(max)],
+        vec![Some(0), Some(umax)],
+        vec![Some(0), Some(1), None],
+    ];
+    for wanted in &signed_lists {
+        check_ints::<Int64Type, Int64Type>(&signed, wanted);
+        check_ints::<UInt64Type, Int64Type>(&unsigned, wanted);
+    }
+    for wanted in &unsigned_lists {
+        check_ints::<UInt64Type, UInt64Type>(&unsigned, wanted);
+        check_ints::<Int64Type, UInt64Type>(&signed, wanted);
+    }
+}
+
+// Floats looked up among integers match only an equal whole value.
+#[test]
+fn test_floats_among_integers() {
+    let s = Series::from(
+        "x",
+        vec![
+            Some(1.0f64),
+            Some(1.5),
+            Some(-0.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(1e300),
+            None,
+        ],
+    );
+    let r = s.is_in(&Series::from("v", vec![0i64, 1, 2])).unwrap();
+    assert_eq!(
+        values(&r),
+        ["true", "false", "true", "false", "false", "false", "false"]
+    );
+    let r = s.is_in(&Series::from("v", vec![Some(2i64), None])).unwrap();
+    assert_eq!(
+        values(&r),
+        ["false", "false", "false", "false", "false", "false", "true"]
+    );
+}
+
+// Timestamps of one unit compare as instants, whatever their time zones.
+#[test]
+fn test_timestamps_with_and_without_time_zone() {
+    use arrow::array::TimestampMillisecondArray;
+    let stamps = vec![Some(-5i64), Some(0), None, Some(1_700_000_000_000)];
+    let utc = TimestampMillisecondArray::from(stamps.clone()).with_timezone("UTC");
+    let own = Series::new("t", std::sync::Arc::new(utc));
+    let wanted = TimestampMillisecondArray::from(vec![Some(1_700_000_000_000i64), Some(-5)]);
+    let wanted = Series::new("v", std::sync::Arc::new(wanted));
+    assert_eq!(
+        values(&own.is_in(&wanted).unwrap()),
+        ["true", "false", "false", "true"]
+    );
+}
+
+// Long columns against long lists of integers (70 001 rows, both sides
+// sliced from the middle of a word): a dense list, a sparse one, and one
+// with a single far value.
+#[test]
+fn test_long_and_sliced_integer_lists() {
+    use std::collections::HashSet;
+    let n = 70_001i64;
+    let own: Vec<Option<i64>> = (0..n)
+        .map(|i| (i % 31 != 0).then_some((i * 7_919) % 90_000 - 10_000))
+        .collect();
+    let mix = |i: i64| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as i64;
+    let lists: [Vec<Option<i64>>; 4] = [
+        (0..n).map(|i| Some(i * 3 % 65_000)).collect(),
+        (0..n)
+            .map(|i| (i % 17 != 0).then_some(i * 3 % 65_000))
+            .collect(),
+        (0..n)
+            .map(|i| Some(if i % 2 == 0 { mix(i) } else { i }))
+            .collect(),
+        (0..n)
+            .map(|i| Some(if i == 40_000 { i64::MAX } else { i / 2 }))
+            .collect(),
+    ];
+    let col = Series::from("x", own.clone());
+    for (l, list) in lists.iter().enumerate() {
+        let (offset, len) = (5usize, 69_000usize);
+        let wanted = Series::from("v", list.clone());
+        let set: HashSet<Option<i64>> = list.iter().copied().collect();
+        let part: HashSet<Option<i64>> = list[offset..offset + len].iter().copied().collect();
+        let want = |rows: &[Option<i64>], set: &HashSet<Option<i64>>| -> Vec<String> {
+            rows.iter().map(|v| set.contains(v).to_string()).collect()
+        };
+        assert_eq!(
+            values(&col.is_in(&wanted).unwrap()),
+            want(&own, &set),
+            "{l}"
+        );
+        let own_part = Series::new("x", col.data().slice(offset, len));
+        let list_part = Series::new("v", wanted.data().slice(offset, len));
+        assert_eq!(
+            values(&own_part.is_in(&list_part).unwrap()),
+            want(&own[offset..offset + len], &part),
+            "sliced {l}"
+        );
+    }
+}
