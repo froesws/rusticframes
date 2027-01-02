@@ -328,6 +328,26 @@ fn row_cmp(
     with_sort_keys(col, RowCmpVisitor { ascending, options })
 }
 
+// The total order of the rows of `cols`, the columns named in `by`: by
+// their keys, then by row number, so no two rows are equal.
+fn total_order(
+    cols: &[&Series],
+    by: &[(&str, bool)],
+    options: SortOptions,
+) -> Result<impl Fn(u32, u32) -> Ordering + Sync, RusticFramesError> {
+    let cmps: Vec<RowCmp<'_>> = cols
+        .iter()
+        .zip(by)
+        .map(|(col, (_, ascending))| row_cmp(col, *ascending, options))
+        .collect::<Result<_, _>>()?;
+    Ok(move |a: u32, b: u32| {
+        cmps.iter()
+            .map(|c| c(a as usize, b as usize))
+            .find(|o| o.is_ne())
+            .unwrap_or_else(|| a.cmp(&b))
+    })
+}
+
 // Row order for several rank columns, compared lexicographically with the
 // row number as the last tie-break. The ranks of one row are packed into a
 // single integer when they fit in 64 or 128 bits, so the sort compares one
@@ -713,27 +733,16 @@ impl DataFrame {
             indices.truncate(k);
             return self.take_indices(&indices);
         }
-        let cmps: Vec<RowCmp<'_>> = cols
-            .iter()
-            .zip(by)
-            .map(|(col, (_, ascending))| row_cmp(col, *ascending, options))
-            .collect::<Result<_, _>>()?;
-
-        // Total order: the keys, then the row number. Because it is total,
-        // the k smallest rows and their order are the same as in a stable
-        // full sort, whatever select_nth_unstable_by does with ties.
-        let total = |&a: &u32, &b: &u32| {
-            cmps.iter()
-                .map(|c| c(a as usize, b as usize))
-                .find(|o| o.is_ne())
-                .unwrap_or_else(|| a.cmp(&b))
-        };
+        // Because the order is total, the k smallest rows and their order
+        // are the same as in a stable full sort, whatever
+        // select_nth_unstable_by does with ties.
+        let total = total_order(&cols, by, options)?;
         let mut rows: Vec<u32> = (0..n as u32).collect();
         if k > 0 {
-            rows.select_nth_unstable_by(k - 1, total);
+            rows.select_nth_unstable_by(k - 1, |&a, &b| total(a, b));
         }
         rows.truncate(k);
-        rows.sort_unstable_by(total);
+        rows.sort_unstable_by(|&a, &b| total(a, b));
         let indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
         self.take_indices(&indices)
     }
@@ -759,18 +768,7 @@ impl DataFrame {
                 "runs of {lens} rows for a frame of {n}"
             )));
         }
-        let cmps: Vec<RowCmp<'_>> = cols
-            .iter()
-            .zip(by)
-            .map(|(col, (_, ascending))| row_cmp(col, *ascending, options))
-            .collect::<Result<_, _>>()?;
-        // The keys, then the position.
-        let total = |a: u32, b: u32| {
-            cmps.iter()
-                .map(|c| c(a as usize, b as usize))
-                .find(|o| o.is_ne())
-                .unwrap_or_else(|| a.cmp(&b))
-        };
+        let total = total_order(&cols, by, options)?;
         // `sort_columns` checked that positions fit `u32`.
         let positions: Vec<u32> = (0..n as u32).collect();
         let mut rest = positions.as_slice();
