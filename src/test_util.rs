@@ -171,3 +171,115 @@ pub(crate) fn bool_string_frame(
     ])
     .unwrap()
 }
+
+/// A temporary file guard: a unique path under the system temp dir, removed
+/// on drop even if the test panics.
+pub(crate) struct TempFile {
+    pub(crate) path: std::path::PathBuf,
+}
+
+impl TempFile {
+    pub(crate) fn new(stem: &str, ext: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rusticframes_{}_{}_{}.{}",
+            stem,
+            std::process::id(),
+            n,
+            ext
+        ));
+        TempFile { path }
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `f()` on pools of 1, 3 and 22 threads with `rayon`, once on this thread
+/// without it. The pools are built once and kept.
+pub(crate) fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
+    #[cfg(feature = "rayon")]
+    {
+        use std::sync::OnceLock;
+        static POOLS: OnceLock<Vec<rayon::ThreadPool>> = OnceLock::new();
+        let pools = POOLS.get_or_init(|| {
+            [1, 3, 22]
+                .map(|n| {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(n)
+                        .build()
+                        .unwrap()
+                })
+                .into()
+        });
+        pools.iter().map(|pool| pool.install(&f)).collect()
+    }
+    #[cfg(not(feature = "rayon"))]
+    vec![f()]
+}
+
+/// Whether two frames are the same bit for bit, as [`assert_bit_identical`]
+/// sees it (its panic message still prints).
+pub(crate) fn is_bit_identical(left: &DataFrame, right: &DataFrame) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_bit_identical(left, right)
+    }))
+    .is_ok()
+}
+
+/// Rows of strings from slices of strings.
+pub(crate) fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|r| r.iter().map(|s| s.to_string()).collect())
+        .collect()
+}
+
+/// The column names of a frame.
+pub(crate) fn names(df: &DataFrame) -> Vec<String> {
+    df.columns().iter().map(|c| c.name().to_string()).collect()
+}
+
+/// The options that keep the missing keys as a group (pandas
+/// `dropna=False`), which are not the default.
+pub(crate) fn keep() -> crate::GroupByOptions {
+    crate::GroupByOptions::new().dropna(false)
+}
+
+/// The values of a boolean series.
+pub(crate) fn mask(s: &Series) -> Vec<Option<bool>> {
+    s.data().as_boolean().iter().collect()
+}
+
+/// Ways to cut `n` rows: whole, one row a part, two and three rows a
+/// part, and uneven parts with empty ones.
+pub(crate) fn cuts(n: usize) -> Vec<Vec<usize>> {
+    vec![
+        vec![],
+        (1..n).collect(),
+        (2..n).step_by(2).collect(),
+        (3..n).step_by(3).collect(),
+        vec![0, 1.min(n), 1.min(n), 5.min(n), n],
+    ]
+}
+
+/// Every placement of missing values and NaN.
+pub(crate) fn every_sort_options() -> [crate::SortOptions; 4] {
+    let o = crate::SortOptions::new();
+    [
+        o,
+        o.nulls_last(false),
+        o.nan_is_null(false),
+        o.nulls_last(false).nan_is_null(false),
+    ]
+}
+
+/// Keeps every row of the lazy tests' fixture, so that the chain under a
+/// join or a sort streams.
+pub(crate) fn keep_all() -> crate::Expr {
+    use crate::{col, lit};
+    col("i64").is_null().or(col("i64").neq(lit(-12_345)))
+}

@@ -4,11 +4,11 @@
 //! keys as a last group keyed by null, as before. Eager, lazy and streamed
 //! group-bys agree bit for bit, however the rows are cut into morsels.
 
-use super::streaming::{check, compare, on_each_pool, parquet_file};
+use super::streaming::{check, compare, parquet_file};
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::Morsels;
 use crate::lazy::{OptimizeOptions, scan_parquet};
-use crate::test_util::{assert_bit_identical, rows};
+use crate::test_util::{assert_bit_identical, keep, on_each_pool, rows, vv};
 use crate::{AggExpr, DataFrame, GroupByOptions, Series, col, lit, read_parquet};
 
 const NAN: f64 = f64::NAN;
@@ -55,16 +55,6 @@ fn frame() -> DataFrame {
 // The frame `times` times over.
 fn repeated(times: usize) -> DataFrame {
     DataFrame::concat(&vec![frame(); times]).unwrap()
-}
-
-fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
-    rows.iter()
-        .map(|r| r.iter().map(|s| s.to_string()).collect())
-        .collect()
-}
-
-fn keep() -> GroupByOptions {
-    GroupByOptions::new().dropna(false)
 }
 
 fn aggs() -> Vec<AggExpr> {

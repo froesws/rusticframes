@@ -3,11 +3,12 @@
 //! alone, unless a test is about rules working together; results are
 //! checked under every setting.
 
-use super::top_k::{big, every_sort_options};
+use super::top_k::big;
 use super::{
     assert_rewritten_by, check_all_optimized, check_optimized, on_small_stack, rewritten_by,
 };
 use crate::lazy::{LazyFrame, OptimizeOptions};
+use crate::test_util::every_sort_options;
 use crate::{DataFrame, RusticFramesError, Series, col, lit};
 
 fn df() -> DataFrame {

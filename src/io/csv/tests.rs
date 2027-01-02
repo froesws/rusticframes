@@ -1,5 +1,5 @@
 use super::*;
-use crate::io::test_util::TempFile;
+use crate::test_util::TempFile;
 use crate::{DataFrame, RusticFramesError, Series};
 
 #[test]

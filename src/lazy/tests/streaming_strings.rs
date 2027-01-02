@@ -8,9 +8,9 @@
 
 use super::join::streamed_join_options;
 use super::streaming::{TINY, assert_same_outcome, assert_streams_like_whole_steps};
-use crate::io::test_util::TempFile;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
+use crate::test_util::TempFile;
 use crate::{
     AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, RusticFramesError, Series,
     SortOptions, col, lit, read_parquet,

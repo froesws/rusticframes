@@ -4,11 +4,11 @@
 //! .null_scalar_is_null(true)` gives Arrow's result, null everywhere.
 //! Expressions have no null literal, so only `Series` reaches this.
 
+use crate::test_util::mask;
 use crate::{BinaryOp, CompareOptions, DataFrame, ScalarValue, Series};
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float32Array, Float64Array, Int8Array,
-    Int32Array, Int64Array, Scalar, StringArray, TimestampMillisecondArray, UInt64Array,
-    new_null_array,
+    Array, ArrayRef, BooleanArray, Date32Array, Float32Array, Float64Array, Int8Array, Int32Array,
+    Int64Array, Scalar, StringArray, TimestampMillisecondArray, UInt64Array, new_null_array,
 };
 use std::sync::Arc;
 
@@ -58,10 +58,6 @@ fn columns(with_null: bool) -> Vec<Series> {
             ints.map(|v| v.map(i64::from)),
         ))),
     ]
-}
-
-fn mask(s: &Series) -> Vec<Option<bool>> {
-    s.data().as_boolean().iter().collect()
 }
 
 // The pandas result for `op` against a null scalar on `column`.

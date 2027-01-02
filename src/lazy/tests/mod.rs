@@ -36,7 +36,7 @@ mod top_k;
 mod top_k_rewrite;
 
 use super::{LazyFrame, OptimizeOptions};
-use crate::test_util::assert_bit_identical;
+use crate::test_util::{assert_bit_identical, is_bit_identical};
 use crate::{DataFrame, RusticFramesError, Series};
 use std::sync::Arc;
 
@@ -293,11 +293,8 @@ pub(super) fn assert_optimized_like_as_built(
         };
         match (&result, as_built) {
             (Ok(got), Ok(want)) => {
-                let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    assert_bit_identical(got, want)
-                }));
                 assert!(
-                    same.is_ok(),
+                    is_bit_identical(got, want),
                     "{options:?} changed the result (see above)\nplan:\n{}optimized:\n{}",
                     lf.explain(),
                     plan()

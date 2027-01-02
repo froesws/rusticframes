@@ -1,6 +1,7 @@
 //! Lazy `top_k` and `top_k_with`.
 
 use super::{assert_same, check, fixture};
+use crate::test_util::every_sort_options;
 use crate::{DataFrame, LazyFrame, RusticFramesError, Series, SortOptions, col, lit};
 
 const BYS: [&[(&str, bool)]; 6] = [
@@ -11,20 +12,6 @@ const BYS: [&[(&str, bool)]; 6] = [
     &[("b", false), ("u8", true), ("f64", false)],
     &[("d", true), ("s", false), ("f32", true), ("i32", false)],
 ];
-
-pub(super) fn every_sort_options() -> Vec<SortOptions> {
-    let mut out = Vec::new();
-    for nulls_last in [true, false] {
-        for nan_is_null in [true, false] {
-            out.push(
-                SortOptions::new()
-                    .nulls_last(nulls_last)
-                    .nan_is_null(nan_is_null),
-            );
-        }
-    }
-    out
-}
 
 // 80 rows: the fixture in several row orders, so the eager top_k has both
 // paths to take (selection for k < 80 / 8, a full sort above), with ties

@@ -14,12 +14,12 @@
 //! in a group-by, stream, so most chains here have one.
 
 use super::{fixture, inputs, on_small_stack};
-use crate::io::test_util::TempFile;
 use crate::lazy::execute::collect_in;
 use crate::lazy::plan::LogicalPlan;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
-use crate::test_util::{assert_bit_identical, assert_close};
+use crate::test_util::TempFile;
+use crate::test_util::{assert_close, is_bit_identical, on_each_pool};
 use crate::{
     AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, RusticFramesError, Series,
     col, lit, read_parquet,
@@ -44,29 +44,6 @@ pub(super) const TINY: [Morsels; 3] = [
     },
 ];
 
-/// `f()` on pools of 1, 3 and 22 threads with `rayon`, once on this thread
-/// without it.
-pub(super) fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
-    #[cfg(feature = "rayon")]
-    {
-        use std::sync::OnceLock;
-        static POOLS: OnceLock<Vec<rayon::ThreadPool>> = OnceLock::new();
-        let pools = POOLS.get_or_init(|| {
-            [1, 3, 22]
-                .map(|n| {
-                    rayon::ThreadPoolBuilder::new()
-                        .num_threads(n)
-                        .build()
-                        .unwrap()
-                })
-                .into()
-        });
-        pools.iter().map(|pool| pool.install(&f)).collect()
-    }
-    #[cfg(not(feature = "rayon"))]
-    vec![f()]
-}
-
 /// Asserts that `got` is `want`: the same frame bit for bit (with floats
 /// as close as `assert_close` wants when `close`), or the same error by
 /// `Debug`.
@@ -79,14 +56,12 @@ pub(super) fn assert_same_outcome(
 ) {
     match (got, want) {
         (Ok(got), Ok(want)) => {
-            let same = catch_unwind(AssertUnwindSafe(|| {
-                if close {
-                    assert_close(got, want)
-                } else {
-                    assert_bit_identical(got, want)
-                }
-            }));
-            assert!(same.is_ok(), "{what}: the frames differ (see above)");
+            let same = if close {
+                catch_unwind(AssertUnwindSafe(|| assert_close(got, want))).is_ok()
+            } else {
+                is_bit_identical(got, want)
+            };
+            assert!(same, "{what}: the frames differ (see above)");
         }
         (Err(got), Err(want)) => assert_eq!(format!("{got:?}"), format!("{want:?}"), "{what}"),
         (got, want) => panic!("{what}: {got:?}, but whole steps give {want:?}"),

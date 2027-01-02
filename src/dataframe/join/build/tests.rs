@@ -1,6 +1,6 @@
 use super::{JoinBuild, JoinOptions, JoinType};
 use crate::dataframe::tests::join_reference::{RefHow, reference_join};
-use crate::test_util::{Lcg, assert_bit_identical};
+use crate::test_util::{Lcg, cuts, is_bit_identical};
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
     ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
@@ -19,18 +19,6 @@ fn rows(df: &DataFrame, range: Range<usize>) -> DataFrame {
         .map(|s| s.with_data(s.data().slice(range.start, range.len())))
         .collect();
     DataFrame::new(columns).unwrap()
-}
-
-// Ways to cut `n` rows: whole, one row a part, two and three rows a
-// part, and uneven parts with empty ones.
-fn cuts(n: usize) -> Vec<Vec<usize>> {
-    vec![
-        vec![],
-        (1..n).collect(),
-        (2..n).step_by(2).collect(),
-        (3..n).step_by(3).collect(),
-        vec![0, 1.min(n), 1.min(n), 5.min(n), n],
-    ]
 }
 
 // `left` cut before each row of `cuts`, each part joined with `right`
@@ -101,10 +89,10 @@ fn check(left: &DataFrame, right: &DataFrame, on: (&[&str], &[&str])) {
                 let what = format!("{how:?} on {on:?}, {options:?}, cut before {cut:?}");
                 match (&got, &want) {
                     (Ok(got), Ok(want)) => {
-                        let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            assert_bit_identical(got, want)
-                        }));
-                        assert!(same.is_ok(), "{what}: the frames differ (see above)");
+                        assert!(
+                            is_bit_identical(got, want),
+                            "{what}: the frames differ (see above)"
+                        );
                     }
                     (Err(_), Err(_)) => {}
                     (got, want) => {

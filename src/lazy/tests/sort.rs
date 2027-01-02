@@ -1,8 +1,7 @@
 //! Lazy `sort_by*` and `head`.
 
-use super::top_k::every_sort_options;
 use super::{assert_same, check, fixture};
-use crate::test_util::assert_bit_identical;
+use crate::test_util::{assert_bit_identical, every_sort_options};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions, col, lit};
 
 const COLUMNS: [&str; 8] = ["i32", "i64", "u8", "f32", "f64", "s", "b", "d"];

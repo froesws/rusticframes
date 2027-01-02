@@ -6,8 +6,8 @@
 use super::projection::{assert_pruned, pruned};
 use super::scan_parquet::{file_of, path};
 use super::{check_optimized, fixture, inputs, optimized};
-use crate::io::test_util::TempFile;
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
+use crate::test_util::TempFile;
 use crate::{AggExpr, DataFrame, RusticFramesError, Series, col, lit, read_parquet};
 use arrow::array::{Date32Array, StringArray};
 use std::sync::Arc;

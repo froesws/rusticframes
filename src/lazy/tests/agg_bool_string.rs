@@ -6,11 +6,11 @@
 //! the values of a group.
 
 use super::assert_same;
-use super::streaming::{check, on_each_pool, parquet_file};
+use super::streaming::{check, parquet_file};
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::Morsels;
 use crate::lazy::{OptimizeOptions, scan_parquet};
-use crate::test_util::{BOOL_STRING_ROWS, assert_bit_identical, bool_string_frame};
+use crate::test_util::{BOOL_STRING_ROWS, assert_bit_identical, bool_string_frame, on_each_pool};
 use crate::{AggExpr, AggOptions, DataFrame, RusticFramesError, Series, read_parquet};
 use arrow::datatypes::DataType;
 

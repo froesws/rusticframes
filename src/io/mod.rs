@@ -76,37 +76,3 @@ pub(crate) fn df_to_record_batch(
     RecordBatch::try_new(schema, arrays)
         .map_err(|e| crate::error::RusticFramesError::SchemaMismatch(e.to_string()))
 }
-
-#[cfg(test)]
-pub(crate) mod test_util {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// Temporary file guard: creates a unique path under the system temp dir
-    /// and removes the file on drop, even if the test panics.
-    pub struct TempFile {
-        pub path: PathBuf,
-    }
-
-    impl TempFile {
-        pub fn new(stem: &str, ext: &str) -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "rusticframes_{}_{}_{}.{}",
-                stem,
-                std::process::id(),
-                n,
-                ext
-            ));
-            TempFile { path }
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}

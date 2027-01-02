@@ -8,9 +8,10 @@ use super::fixture;
 use super::join::{right_exprs, streamed_join_options};
 use super::streaming::{
     TINY, assert_same_outcome, assert_streams_like_whole_steps, check, compare, forty_rows,
-    on_each_pool, overflowing, parquet_file,
+    overflowing, parquet_file,
 };
-use super::streaming_sort::keep_all;
+use crate::test_util::{keep_all, on_each_pool};
+
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
@@ -126,7 +127,7 @@ fn test_streamed_head_errors_are_the_eager_ones() {
 // 40 rows in row groups of 8: an `a` that overflows `+ 1` on row 3 only
 // when `overflow`, and a `pad` the plans read; the last page of `pad`, in
 // the last row group, cannot be decoded.
-fn corrupt_file(overflow: bool) -> (crate::io::test_util::TempFile, DataFrame) {
+fn corrupt_file(overflow: bool) -> (crate::test_util::TempFile, DataFrame) {
     let n = 40;
     let mut a = vec![0i32; n];
     if overflow {

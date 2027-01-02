@@ -13,6 +13,7 @@ use super::streaming::{
 };
 use crate::lazy::stream::{Morsels, morsels_run, sorted_morsels, top_k_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
+use crate::test_util::{every_sort_options, keep_all};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions, col, lit, read_parquet};
 
 /// [`check`], and that some morsel was sorted on its own.
@@ -25,17 +26,6 @@ fn check_sorted(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
         "no sort was streamed:\n{}",
         lf.explain()
     );
-}
-
-/// Every placement of missing values and NaN.
-pub(super) fn every_sort_options() -> [SortOptions; 4] {
-    let o = SortOptions::new();
-    [
-        o,
-        o.nulls_last(false),
-        o.nan_is_null(false),
-        o.nulls_last(false).nan_is_null(false),
-    ]
 }
 
 /// Sort keys over the fixture's columns: each dtype family on its own
@@ -51,11 +41,6 @@ pub(super) const SORT_KEYS: [&[(&str, bool)]; 9] = [
     &[("s", true), ("f64", false)],
     &[("b", false), ("i64", true), ("u8", true)],
 ];
-
-// Keeps every row of `forty_rows`, so that the chain under a sort streams.
-pub(super) fn keep_all() -> crate::Expr {
-    col("i64").is_null().or(col("i64").neq(lit(-12_345)))
-}
 
 #[test]
 fn test_sorts_stream_like_eager() {

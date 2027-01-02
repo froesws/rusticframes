@@ -13,6 +13,7 @@ use crate::dataframe::join::build::parts_probed;
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::{Morsels, morsels_run};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
+use crate::test_util::keep_all;
 use crate::{AggExpr, DataFrame, RusticFramesError, Series, col, lit, read_parquet};
 
 /// [`check`], and that some join probed its build with a part of its left
@@ -26,11 +27,6 @@ fn check_probed(lf: &LazyFrame, eager: Result<DataFrame, RusticFramesError>) {
         "no join was streamed:\n{}",
         lf.explain()
     );
-}
-
-// Keeps every row of `forty_rows`, so that the chain under a join streams.
-fn keep_all() -> crate::Expr {
-    col("i64").is_null().or(col("i64").neq(lit(-12_345)))
 }
 
 #[test]

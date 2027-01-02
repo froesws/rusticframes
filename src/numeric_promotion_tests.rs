@@ -4,6 +4,7 @@
 //! which message.
 
 use crate::dtype::{common_numeric_type, with_primitive_type};
+use crate::test_util::mask;
 use crate::{BinaryOp, CompareOptions, DataFrame, Expr, RusticFramesError, Series, col, lit};
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array, PrimitiveArray, Scalar};
 use arrow::compute::cast;
@@ -379,10 +380,6 @@ fn compared(op: BinaryOp, a: Num, b: Num, common: &DataType) -> bool {
         _ if common == &DataType::Float32 => apply(op, a.to_f32(), b.to_f32()),
         _ => apply(op, a.to_f64(), b.to_f64()),
     }
-}
-
-fn mask(s: &Series) -> Vec<Option<bool>> {
-    s.data().as_boolean().iter().collect()
 }
 
 // What `a op b` gives in the type `common`.

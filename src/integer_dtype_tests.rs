@@ -4,8 +4,8 @@
 //! others.
 
 use crate::dtype::{is_integer, with_primitive_type};
-use crate::io::test_util::TempFile;
 use crate::numeric_promotion_tests::{ARITHMETIC, arithmetic, binary, err_text, pairs};
+use crate::test_util::TempFile;
 use crate::test_util::{assert_bit_identical, values};
 use crate::{
     AggExpr, BinaryOp, DataFrame, Expr, GroupByOptions, ScalarValue, Series, col, lit, read_csv,

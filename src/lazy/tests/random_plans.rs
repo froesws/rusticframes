@@ -31,10 +31,10 @@ use super::streaming::{TINY, assert_streams_like_whole_steps};
 use super::{assert_optimized_like_as_built, assert_schema_matches};
 use crate::dataframe::join::build::parts_probed;
 use crate::dtype::{is_float, is_integer, is_number};
-use crate::io::test_util::TempFile;
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::{morsels_run, sorted_morsels, top_k_morsels};
 use crate::lazy::{LazyFrame, OptimizeOptions, scan_parquet};
+use crate::test_util::TempFile;
 use crate::test_util::assert_bit_identical;
 use crate::{
     AggExpr, AggOptions, CountMode, DataFrame, Expr, GroupByOptions, JoinOptions,

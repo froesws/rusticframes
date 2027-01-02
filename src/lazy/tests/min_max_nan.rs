@@ -4,11 +4,11 @@
 //! null. Eager, lazy and streamed group-bys agree bit for bit, however the
 //! rows are cut into morsels.
 
-use super::streaming::{check, on_each_pool, parquet_file};
+use super::streaming::{check, parquet_file};
 use crate::lazy::execute::collect_in;
 use crate::lazy::stream::Morsels;
 use crate::lazy::{OptimizeOptions, scan_parquet};
-use crate::test_util::assert_bit_identical;
+use crate::test_util::{assert_bit_identical, on_each_pool};
 use crate::{AggExpr, AggOptions, DataFrame, Series, read_parquet};
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{Float32Type, Float64Type};

@@ -1,8 +1,8 @@
 //! `scan_parquet`: a lazy query over a Parquet file.
 
 use super::{assert_same, assert_schema_matches, fixture, inputs};
-use crate::io::test_util::TempFile;
 use crate::lazy::{LazyFrame, scan_parquet};
+use crate::test_util::TempFile;
 use crate::{AggExpr, DataFrame, RusticFramesError, Series, col, lit, read_parquet, write_parquet};
 
 // `df` written to a fresh temporary file, removed when the guard drops.

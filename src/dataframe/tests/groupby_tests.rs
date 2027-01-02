@@ -8,15 +8,9 @@
 //! `GroupByOptions::dropna(false)` (pandas `dropna=False`); by default they
 //! are dropped.
 
-use crate::test_util::{Lcg, rows};
+use crate::test_util::{Lcg, keep, names, rows, vv};
 use crate::{DataFrame, GroupByOptions, Series};
 use std::collections::BTreeMap;
-
-// The options that keep the missing keys as a group (pandas `dropna=False`),
-// which are not the default.
-fn keep() -> GroupByOptions {
-    GroupByOptions::new().dropna(false)
-}
 
 fn as_str(rows: &[[&str; 2]]) -> Vec<Vec<String>> {
     rows.iter()
@@ -382,16 +376,6 @@ fn test_many_groups_match_a_row_by_row_reference() {
 
 fn rows_of(df: &DataFrame) -> Vec<Vec<String>> {
     rows(df)
-}
-
-fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
-    rows.iter()
-        .map(|r| r.iter().map(|s| s.to_string()).collect())
-        .collect()
-}
-
-fn names(df: &DataFrame) -> Vec<String> {
-    df.columns().iter().map(|c| c.name().to_string()).collect()
 }
 
 #[test]

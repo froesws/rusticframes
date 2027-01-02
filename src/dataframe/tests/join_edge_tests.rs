@@ -10,7 +10,7 @@
 use super::join_reference::{RefHow, reference_join};
 use crate::dataframe::join::SWAP_RATIO;
 use crate::kernels::BLOCK;
-use crate::test_util::{Lcg, assert_bit_identical};
+use crate::test_util::{Lcg, is_bit_identical, on_each_pool};
 use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
 use arrow::array::StringArray;
 use std::sync::Arc;
@@ -53,33 +53,14 @@ fn assert_same(
 ) {
     match (got, want) {
         (Ok(got), Ok(want)) => {
-            let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                assert_bit_identical(got, want)
-            }));
-            assert!(same.is_ok(), "{what}: the frames differ (see above)");
+            assert!(
+                is_bit_identical(got, want),
+                "{what}: the frames differ (see above)"
+            );
         }
         (Err(got), Err(want)) => assert_eq!(format!("{got:?}"), format!("{want:?}"), "{what}"),
         (got, want) => panic!("{what}: {got:?}, but the reference gives {want:?}"),
     }
-}
-
-// `f()` on pools of 1, 3 and 22 threads with `rayon`, once on this thread
-// without it.
-fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
-    #[cfg(feature = "rayon")]
-    {
-        [1, 3, 22]
-            .map(|n| {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(n)
-                    .build()
-                    .unwrap()
-                    .install(&f)
-            })
-            .into()
-    }
-    #[cfg(not(feature = "rayon"))]
-    vec![f()]
 }
 
 #[derive(Clone, Copy, Debug)]

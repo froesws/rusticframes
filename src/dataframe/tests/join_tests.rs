@@ -5,18 +5,8 @@
 //! a missing key on the other side, as in pandas.
 
 use super::join_reference::{RefHow, ref_pairs, row_ids};
-use crate::test_util::{Lcg, rows};
+use crate::test_util::{Lcg, names, rows, vv};
 use crate::{DataFrame, JoinOptions, RusticFramesError, Series};
-
-fn vv(rows: &[&[&str]]) -> Vec<Vec<String>> {
-    rows.iter()
-        .map(|r| r.iter().map(|s| s.to_string()).collect())
-        .collect()
-}
-
-fn names(df: &DataFrame) -> Vec<String> {
-    df.columns().iter().map(|c| c.name().to_string()).collect()
-}
 
 fn left() -> DataFrame {
     DataFrame::new(vec![

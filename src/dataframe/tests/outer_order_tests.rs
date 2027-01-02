@@ -9,7 +9,7 @@
 //! NaT is sorted as the smallest integer, so it comes first. Dates are Python
 //! objects in pandas, and their missing keys come last.
 
-use crate::test_util::{Lcg, assert_bit_identical};
+use crate::test_util::{Lcg, assert_bit_identical, on_each_pool};
 use crate::{DataFrame, JoinOptions, Series};
 use arrow::array::{
     ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, StringArray,
@@ -378,20 +378,6 @@ fn sorted_pairs(left: &[Vec<i64>], right: &[Vec<i64>]) -> Vec<(i64, i64)> {
         }
     }
     out
-}
-
-// `f()` on pools of 1, 3 and 22 threads with `rayon`, once without it.
-fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
-    #[cfg(feature = "rayon")]
-    {
-        let on = |n| {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
-            pool.unwrap().install(&f)
-        };
-        [1, 3, 22].map(on).into()
-    }
-    #[cfg(not(feature = "rayon"))]
-    vec![f()]
 }
 
 #[test]

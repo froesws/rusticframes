@@ -20,6 +20,7 @@
 //! Project: [rusticframes]
 //! Developed at: [Uergs -- Universidade Estadual do Rio Grande do Sul]
 use crate::series::Series;
+use crate::test_util::mask;
 use crate::{Numeric, RusticFramesError, ScalarValue};
 use arrow::array::{Float64Array, Int32Array};
 use arrow::datatypes::DataType;
@@ -3570,11 +3571,6 @@ fn test_std_var_integer_extremes() {
 // ScalarValue as a comparison operand: compared in its own type, with the
 // same IEEE/pandas float rules as any other operand.
 // ---------------------------------------------------------------------------
-
-fn mask(s: &Series) -> Vec<Option<bool>> {
-    use arrow::array::AsArray;
-    s.data().as_boolean().iter().collect()
-}
 
 macro_rules! scalar_operand_tests {
     ($($name:ident: $t:ty),* $(,)?) => {$(

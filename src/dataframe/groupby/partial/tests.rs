@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_util::{assert_bit_identical, assert_close, relative_difference};
+use crate::test_util::{
+    assert_bit_identical, assert_close, cuts, is_bit_identical, relative_difference,
+};
 use crate::{AggOptions, Series};
 use arrow::datatypes::Float64Type;
 use std::ops::Range;
@@ -33,18 +35,6 @@ fn in_parts(
         .map(|w| partial(&rows(df, w[0]..w[1]), keys, options, aggs, room))
         .collect::<Result<Vec<_>, _>>()?;
     merge(&parts, keys, options, aggs)
-}
-
-// Ways to cut `n` rows: whole, one row a part, two and three rows a
-// part, and uneven parts with empty ones.
-fn cuts(n: usize) -> Vec<Vec<usize>> {
-    vec![
-        vec![],
-        (1..n).collect(),
-        (2..n).step_by(2).collect(),
-        (3..n).step_by(3).collect(),
-        vec![0, 1, 1, 5.min(n), n],
-    ]
 }
 
 // Twelve rows of keys of every kind (missing ones, NaN with both signs,
@@ -244,10 +234,10 @@ fn test_parts_merge_to_the_whole_group_by() {
         for cut in cuts(df.shape().0) {
             for room in [0, 1 << 20] {
                 let merged = in_parts(&df, &cut, &keys, options, &aggs, room).unwrap();
-                let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    assert_bit_identical(&merged, &whole)
-                }));
-                assert!(same.is_ok(), "{keys:?} {options:?} cut at {cut:?}");
+                assert!(
+                    is_bit_identical(&merged, &whole),
+                    "{keys:?} {options:?} cut at {cut:?}"
+                );
             }
         }
     }

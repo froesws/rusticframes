@@ -1,6 +1,6 @@
 use super::*;
-use crate::io::test_util::TempFile;
 use crate::lazy::scan_parquet;
+use crate::test_util::TempFile;
 use crate::test_util::assert_bit_identical;
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
