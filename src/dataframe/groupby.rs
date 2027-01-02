@@ -165,56 +165,20 @@ where
     (sums, counts)
 }
 
-// Row of the minimum (or maximum, with `is_max`) valid value of each group,
-// comparing native values exactly. NaN values are skipped (a value that is
-// not equal to itself); `None` for a group without a valid value. Ties keep
-// the first row.
-fn group_arg_extremes<T>(
-    groups: &Groups,
-    arr: &PrimitiveArray<T>,
-    is_max: bool,
-) -> Vec<Option<usize>>
-where
-    T: ArrowPrimitiveType,
-    T::Native: PartialOrd + Copy,
-{
-    let values = arr.values();
-    let mut best: Vec<Option<(usize, T::Native)>> = vec![None; groups.len()];
-    groups.for_each_valid(arr, |g, row| {
-        let v = values[row];
-        #[allow(clippy::eq_op)]
-        if v != v {
-            return;
-        }
-        let better = match best[g] {
-            None => true,
-            Some((_, b)) => {
-                if is_max {
-                    v > b
-                } else {
-                    v < b
-                }
-            }
-        };
-        if better {
-            best[g] = Some((row, v));
-        }
-    });
-    best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
-}
-
-// `group_arg_extremes` for values that are compared whole: the booleans
-// and strings of `arr`, read by `value`. A group without a valid value has
-// `None`; ties keep the first row.
-fn group_arg_extremes_by<V: PartialOrd + Copy>(
+// Row of the minimum (or maximum, with `is_max`) of each group among the
+// valid rows of `arr`, compared by `value`, which gives `None` for a row to
+// skip (NaN). A group without a value has `None`; ties keep the first row.
+fn group_arg_extremes<V: PartialOrd + Copy>(
     groups: &Groups,
     arr: &dyn arrow::array::Array,
     is_max: bool,
-    value: impl Fn(usize) -> V,
+    value: impl Fn(usize) -> Option<V>,
 ) -> Vec<Option<usize>> {
     let mut best: Vec<Option<(usize, V)>> = vec![None; groups.len()];
     groups.for_each_valid(arr, |g, row| {
-        let v = value(row);
+        let Some(v) = value(row) else {
+            return;
+        };
         let better = match best[g] {
             None => true,
             Some((_, b)) => {
@@ -244,16 +208,27 @@ fn group_winners(
     match column.dtype() {
         DataType::Boolean => {
             let a = column.downcast::<BooleanArray>()?;
-            Ok(group_arg_extremes_by(groups, a, is_max, |row| a.value(row)))
+            Ok(group_arg_extremes(groups, a, is_max, |row| {
+                Some(a.value(row))
+            }))
         }
         DataType::Utf8 => {
             let a = column.downcast::<StringArray>()?;
-            Ok(group_arg_extremes_by(groups, a, is_max, |row| a.value(row)))
+            Ok(group_arg_extremes(groups, a, is_max, |row| {
+                Some(a.value(row))
+            }))
         }
         dtype => with_primitive_type!(
             dtype,
             number | temporal,
-            |T| Ok(group_arg_extremes(groups, column.primitive::<T>()?, is_max)),
+            |T| {
+                let a = column.primitive::<T>()?;
+                let values = a.values();
+                Ok(group_arg_extremes(groups, a, is_max, |row| {
+                    let v = values[row];
+                    (!v.is_nan()).then_some(v)
+                }))
+            },
             Err(unsupported(if is_max { "max()" } else { "min()" }, dtype))
         ),
     }
