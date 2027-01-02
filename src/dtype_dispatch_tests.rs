@@ -598,29 +598,17 @@ fn test_comparisons_per_dtype() {
 #[test]
 fn test_number_literal_arithmetic_per_dtype() {
     use crate::{col, lit};
-    let supported = [
-        DataType::Int32,
-        DataType::Int64,
-        DataType::Float32,
-        DataType::Float64,
-    ];
     for dtype in numbers() {
         let df = DataFrame::new(vec![series(&dtype, &[Some(1), None, Some(2)])]).unwrap();
         let sum = (col("v") + lit(1)).evaluate(&df);
-        if supported.contains(&dtype) {
-            // The literal is repeated in the column's type.
-            let want = array(&dtype, &[Some(2), None, Some(3)]);
-            assert_eq!(sum.unwrap().data(), &want, "{dtype:?}");
-        } else {
-            let want = format!("TypeMismatch: + not supported between {dtype:?} and {dtype:?}");
-            assert_eq!(err_text(sum), want);
-        }
+        // The literal is repeated in the column's type.
+        let want = array(&dtype, &[Some(2), None, Some(3)]);
+        assert_eq!(sum.unwrap().data(), &want, "{dtype:?}");
     }
 }
 
 #[test]
 fn test_arithmetic_per_dtype() {
-    let ints = [DataType::Int32, DataType::Int64];
     for dtype in numbers()
         .into_iter()
         .chain(temporal())
@@ -630,12 +618,13 @@ fn test_arithmetic_per_dtype() {
         let (a, b) = (series(&dtype, &[Some(1)]), series(&dtype, &[Some(1)]));
         let error =
             |op: &str| format!("TypeMismatch: {op} not supported between {dtype:?} and {dtype:?}");
-        if ints.contains(&dtype) || FLOATS.contains(&dtype) {
+        let integer = SIGNED.contains(&dtype) || UNSIGNED.contains(&dtype);
+        if integer || FLOATS.contains(&dtype) {
             assert_eq!(a.add(&b).unwrap().data(), &array(&dtype, &[Some(2)]));
         } else {
             assert_eq!(err_text(a.add(&b)), error("+"));
         }
-        if ints.contains(&dtype) {
+        if integer {
             assert_eq!(a.modulo(&b).unwrap().data(), &array(&dtype, &[Some(0)]));
         } else {
             assert_eq!(err_text(a.modulo(&b)), error("%"));

@@ -148,23 +148,11 @@ fn test_arithmetic_on_a_number_and_another_kind_is_an_error() {
     }
 }
 
-// Arithmetic runs in Int32, Int64, Float32 and Float64 only (`%` in the
-// integer ones), so a pair whose common type is another one stays an error
-// that names the operands' own dtypes.
+// `%` runs in the integer types only, so a pair that meets in a float is an
+// error that names the operands' own dtypes.
 #[test]
-fn test_arithmetic_without_a_supported_common_type_is_an_error() {
+fn test_modulo_of_a_pair_with_a_float_common_type_is_an_error() {
     use DataType::*;
-    let narrow = [
-        (Int8, Int16),
-        (Int8, UInt8),
-        (Int16, UInt8),
-        (UInt8, UInt16),
-        (UInt8, UInt32),
-        (UInt8, UInt64),
-        (UInt16, UInt32),
-        (UInt16, UInt64),
-        (UInt32, UInt64),
-    ];
     let floats = [
         (Int8, UInt64),
         (Int64, UInt64),
@@ -174,25 +162,16 @@ fn test_arithmetic_without_a_supported_common_type_is_an_error() {
         (UInt64, Float64),
         (Float32, Float64),
     ];
-    let check = |l: &DataType, r: &DataType, op, symbol: &str| {
-        let want = format!("TypeMismatch(\"{symbol} not supported between {l:?} and {r:?}\")");
+    let check = |l: &DataType, r: &DataType| {
+        let want = format!("TypeMismatch(\"% not supported between {l:?} and {r:?}\")");
         let (a, b) = (series("a", l), series("b", r));
-        assert_eq!(err_text(arithmetic(op, &a, &b)), want);
-        // `/` of two integers is a true division in expressions.
-        if op != BinaryOp::Div {
-            let expr = binary(op, col("a"), col("b")).evaluate(&frame(l, r));
-            assert_eq!(err_text(expr), want);
-        }
+        assert_eq!(err_text(a.modulo(&b)), want);
+        let expr = (col("a") % col("b")).evaluate(&frame(l, r));
+        assert_eq!(err_text(expr), want);
     };
-    for (l, r) in narrow {
-        for (op, symbol) in ARITHMETIC {
-            check(&l, &r, op, symbol);
-            check(&r, &l, op, symbol);
-        }
-    }
     for (l, r) in floats {
-        check(&l, &r, BinaryOp::Rem, "%");
-        check(&r, &l, BinaryOp::Rem, "%");
+        check(&l, &r);
+        check(&r, &l);
     }
 }
 
@@ -229,8 +208,9 @@ pub(crate) fn pairs() -> Vec<(DataType, DataType, DataType)> {
     out
 }
 
-// The pairs arithmetic runs on, with its type: it has Int32, Int64,
-// Float32 and Float64, and `%` only the integer ones.
+// The pairs that meet in Int32, Int64, Float32 or Float64 (`%` only in the
+// integer ones), with that type: wide enough for every `small` result. The
+// pairs that meet in another integer type are in `integer_dtype_tests`.
 fn arithmetic_pairs(op: BinaryOp) -> Vec<(DataType, DataType, DataType)> {
     let mut out = pairs();
     out.retain(|(_, _, common)| match common {

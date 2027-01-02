@@ -22,15 +22,13 @@
 //! `rayon` feature). Rows are only re-checked one by one when a kernel
 //! reports a possible error, to find the first offending row.
 
-use crate::dtype::common_numeric_type;
+use crate::dtype::{common_numeric_type, is_integer, with_primitive_type};
 use crate::error::RusticFramesError;
 use crate::kernels::arith::{self, ArithElem, Op};
 use crate::kernels::simd_level;
 use crate::series::Series;
 use arrow::array::{Array, ArrowNativeTypeOp, PrimitiveArray};
-use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Float32Type, Float64Type, Int32Type, Int64Type,
-};
+use arrow::datatypes::{ArrowPrimitiveType, DataType};
 use std::sync::Arc;
 
 impl Series {
@@ -128,9 +126,9 @@ impl Series {
 }
 
 // Performs an element-wise binary arithmetic operation (add/sub/mul/div/mod)
-// between two Series in one type: Int32, Int64, Float32 or Float64. Operands
-// of two different numeric types are converted to their common type first.
-// Null values propagate; overflow and division by zero return errors.
+// between two Series in their common numeric type, to which operands of two
+// different types are converted first. Null values propagate; overflow and
+// division by zero return errors.
 //
 // `Op::Rem` is only supported for the integer types. Calling `.modulo()`
 // on Float32/Float64 returns a type error rather than using Rust's `%`
@@ -140,44 +138,28 @@ fn binary_op(s1: &Series, s2: &Series, op: Op) -> Result<Series, RusticFramesErr
     if s1.len() != s2.len() {
         return Err(RusticFramesError::MismatchedColumnLengths);
     }
-    match (s1.dtype(), s2.dtype()) {
-        (DataType::Int32, DataType::Int32) => typed_op::<Int32Type>(s1, s2, op, "Int32"),
-        (DataType::Int64, DataType::Int64) => typed_op::<Int64Type>(s1, s2, op, "Int64"),
-        (DataType::Float32, DataType::Float32) if op != Op::Rem => {
-            typed_op::<Float32Type>(s1, s2, op, "Float32")
-        }
-        (DataType::Float64, DataType::Float64) if op != Op::Rem => {
-            typed_op::<Float64Type>(s1, s2, op, "Float64")
-        }
-        (left, right) => match promoted_type(left, right, op) {
-            Some(common) => binary_op(&s1.cast_to(&common)?, &s2.cast_to(&common)?, op),
-            None => Err(RusticFramesError::TypeMismatch(format!(
-                "{} not supported between {left:?} and {right:?}",
-                op.symbol()
-            ))),
-        },
+    let (left, right) = (s1.dtype(), s2.dtype());
+    let not_supported = || {
+        RusticFramesError::TypeMismatch(format!(
+            "{} not supported between {left:?} and {right:?}",
+            op.symbol()
+        ))
+    };
+    let common = common_numeric_type(left, right)
+        .filter(|common| op != Op::Rem || is_integer(common))
+        .ok_or_else(not_supported)?;
+    if left != right {
+        return binary_op(&s1.cast_to(&common)?, &s2.cast_to(&common)?, op);
     }
+    with_primitive_type!(
+        left,
+        number,
+        |T| typed_op::<T>(s1, s2, op),
+        Err(not_supported())
+    )
 }
 
-// The type to convert operands of two different types to, or `None` if they
-// have no common numeric type or `op` does not run in it.
-fn promoted_type(left: &DataType, right: &DataType, op: Op) -> Option<DataType> {
-    if left == right {
-        return None;
-    }
-    common_numeric_type(left, right).filter(|common| match common {
-        DataType::Int32 | DataType::Int64 => true,
-        DataType::Float32 | DataType::Float64 => op != Op::Rem,
-        _ => false,
-    })
-}
-
-fn typed_op<T>(
-    s1: &Series,
-    s2: &Series,
-    op: Op,
-    type_label: &'static str,
-) -> Result<Series, RusticFramesError>
+fn typed_op<T>(s1: &Series, s2: &Series, op: Op) -> Result<Series, RusticFramesError>
 where
     T: ArrowPrimitiveType,
     T::Native: ArithElem + std::fmt::Display,
@@ -186,7 +168,11 @@ where
     let b = s2.downcast::<PrimitiveArray<T>>()?;
     let level = simd_level();
     let (result, mut flags) = arith::binary(level, op, a, b).ok_or_else(|| {
-        RusticFramesError::TypeMismatch(format!("{} not supported for {}", op.symbol(), type_label))
+        RusticFramesError::TypeMismatch(format!(
+            "{} not supported for {:?}",
+            op.symbol(),
+            T::DATA_TYPE
+        ))
     })?;
     // Zero divisors in null rows are not errors: drop that flag cheaply
     // before falling back to the row-by-row scan.
@@ -194,7 +180,7 @@ where
         flags = 0;
     }
     if flags != 0
-        && let Some(err) = first_error(a, b, op, type_label)
+        && let Some(err) = first_error(a, b, op)
     {
         return Err(err);
     }
@@ -209,12 +195,7 @@ where
 // come from null slots holding arbitrary values, in which case there is no
 // error and `None` is returned.
 #[cold]
-fn first_error<T>(
-    a: &PrimitiveArray<T>,
-    b: &PrimitiveArray<T>,
-    op: Op,
-    type_label: &'static str,
-) -> Option<RusticFramesError>
+fn first_error<T>(a: &PrimitiveArray<T>, b: &PrimitiveArray<T>, op: Op) -> Option<RusticFramesError>
 where
     T: ArrowPrimitiveType,
     T::Native: ArrowNativeTypeOp + std::fmt::Display,
@@ -235,7 +216,7 @@ where
             Op::Rem => x.mod_checked(y),
         };
         if checked.is_err() {
-            return Some(overflow_error(x, op.symbol(), y, i, type_label));
+            return Some(overflow_error(x, op.symbol(), y, i, T::DATA_TYPE));
         }
     }
     None
@@ -249,10 +230,9 @@ fn overflow_error<T: std::fmt::Display>(
     op_name: &str,
     b: T,
     index: usize,
-    type_label: &'static str,
+    dtype: DataType,
 ) -> RusticFramesError {
     RusticFramesError::ArithmeticOverflow(format!(
-        "{} {} {} overflows {} at index {}",
-        a, op_name, b, type_label, index
+        "{a} {op_name} {b} overflows {dtype:?} at index {index}"
     ))
 }

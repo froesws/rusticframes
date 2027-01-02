@@ -3,7 +3,7 @@
 //! which pairs of integers arithmetic accepts, with the exact error of the
 //! others.
 
-use crate::dtype::{is_float, is_integer, with_primitive_type};
+use crate::dtype::{is_integer, with_primitive_type};
 use crate::io::test_util::TempFile;
 use crate::numeric_promotion_tests::{ARITHMETIC, arithmetic, binary, err_text, pairs};
 use crate::test_util::{assert_bit_identical, values};
@@ -200,12 +200,10 @@ fn test_true_division_of_every_two_integers_is_float64() {
     }
 }
 
-// Whether arithmetic `op` runs in the type `common`.
+// Whether arithmetic `op` runs in the type `common`: `%` is integer-only, and a
+// signed integer meets a UInt64 in Float64.
 fn runs_in(op: BinaryOp, common: &DataType) -> bool {
-    match common {
-        DataType::Int32 | DataType::Int64 => true,
-        _ => is_float(common) && op != BinaryOp::Rem,
-    }
+    op != BinaryOp::Rem || is_integer(common)
 }
 
 #[test]
@@ -289,7 +287,6 @@ fn integer_pairs() -> Vec<(DataType, DataType, DataType)> {
 }
 
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_arithmetic_runs_in_every_integer_type() {
     for (l, r, common) in integer_pairs() {
         for (op, symbol) in ARITHMETIC {
@@ -329,7 +326,6 @@ fn test_arithmetic_runs_in_every_integer_type() {
 // One failing row is found wherever it is (in a vector, in the rest after
 // the last one, in a later block of a parallel run), and it is the first.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_integer_arithmetic_reports_the_first_failing_row() {
     for dtype in INTEGERS {
         let (min, max) = limits(&dtype);
@@ -361,7 +357,6 @@ fn test_integer_arithmetic_reports_the_first_failing_row() {
 
 // The value under a null is arbitrary: it neither overflows nor divides.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_integer_arithmetic_ignores_values_under_nulls() {
     for dtype in INTEGERS {
         let (min, max) = limits(&dtype);
@@ -393,7 +388,6 @@ fn test_integer_arithmetic_ignores_values_under_nulls() {
 
 // Long columns take the parallel path: the same values as row by row.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_long_integer_columns_match_the_reference() {
     const ROWS: i128 = 200_003;
     for dtype in INTEGERS {
@@ -424,7 +418,6 @@ fn test_long_integer_columns_match_the_reference() {
 }
 
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_literals_take_the_type_of_every_integer_column() {
     for dtype in INTEGERS {
         let (min, max) = limits(&dtype);
@@ -457,7 +450,6 @@ fn test_literals_take_the_type_of_every_integer_column() {
 // Results keep the narrow dtype through nested expressions, and sums of them
 // widen as sums of any other column of that dtype.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_computed_integer_columns_aggregate_and_nest() {
     for dtype in INTEGERS {
         let df = DataFrame::new(vec![

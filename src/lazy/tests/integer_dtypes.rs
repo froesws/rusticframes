@@ -70,7 +70,6 @@ fn lazy(lf: LazyFrame) -> LazyFrame {
 }
 
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_integer_arithmetic_collects_and_streams_like_eager() {
     let df = frame();
     assert!(eager(&df).unwrap().shape().0 > 5);
@@ -81,7 +80,6 @@ fn test_integer_arithmetic_collects_and_streams_like_eager() {
 }
 
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_integer_arithmetic_over_a_parquet_scan() {
     let file = parquet_file(&frame(), 8, true);
     let path = file.path.to_str().unwrap();
@@ -92,7 +90,6 @@ fn test_integer_arithmetic_over_a_parquet_scan() {
 }
 
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_group_by_of_computed_integers_over_a_parquet_scan() {
     let file = parquet_file(&frame(), 8, true);
     let path = file.path.to_str().unwrap();
@@ -122,7 +119,6 @@ fn test_group_by_of_computed_integers_over_a_parquet_scan() {
 
 // The common type of each pair, read from the plan without running it.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_schema_and_explain_of_integer_arithmetic() {
     let lf = frame().lazy().select([
         col("i8") + col("i8"),
@@ -155,7 +151,6 @@ fn test_schema_and_explain_of_integer_arithmetic() {
 // An overflow in any row that reaches the operation is the eager error, and
 // one in a row the filter drops is none: no rewrite moves the operation.
 #[test]
-#[ignore = "M5: integer dtype coverage not implemented yet"]
 fn test_integer_overflow_in_a_plan_is_the_eager_error() {
     for (name, dtype) in &INTEGERS {
         let input = frame().head(0);

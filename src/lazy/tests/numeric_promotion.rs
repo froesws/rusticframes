@@ -37,9 +37,8 @@ fn frame() -> DataFrame {
     DataFrame::new(columns.collect()).unwrap()
 }
 
-// Every comparison, `+` and `/` of two columns of `frame` that evaluates.
+// `<`, `==`, `/`, and `*` then `+`, of every two columns of `frame`.
 fn expressions() -> Vec<Expr> {
-    let first = frame().head(1);
     let mut out = Vec::new();
     for (l, _) in &NUMBERS {
         for (r, _) in &NUMBERS {
@@ -51,10 +50,6 @@ fn expressions() -> Vec<Expr> {
             ]);
         }
     }
-    let all = out.len();
-    out.retain(|e| e.evaluate(&first).is_ok());
-    // Only `*` and `+` have pairs without a supported common type.
-    assert!(out.len() > all * 9 / 10, "{} of {all}", out.len());
     out
 }
 
