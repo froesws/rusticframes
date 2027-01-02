@@ -5,11 +5,10 @@
 //! strings by bytes). Missing keys (null, and NaN in float columns, unless
 //! NaN is kept as a value) form one group numbered after all the others, or,
 //! when `dropna` is set, get `NO_GROUP`. Numeric keys are hashed as exact total-order keys (see
-//! `utils::numeric_keys`), string keys as borrowed `&str`.
+//! `key_values::numeric_keys`), string keys as borrowed `&str`.
 
-use crate::kernels::agg::{Kernels, min_max};
-use crate::kernels::simd_level;
-use crate::utils::{KeyColumn, KeyDomain, key_domain, nan_key};
+use crate::kernels::agg::Kernels;
+use crate::key_values::{KeyColumn, KeyDomain, key_domain, nan_key, value_range};
 use crate::{RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::Array;
@@ -214,19 +213,6 @@ fn dense_int_ids(
 }
 
 const DENSE_RANGE_FACTOR: usize = 2;
-
-/// Smallest and largest valid value of an integer or temporal array, as
-/// `i128`; `None` when it has no valid value.
-pub(crate) fn value_range<T>(arr: &arrow::array::PrimitiveArray<T>) -> Option<(i128, i128)>
-where
-    T: arrow::datatypes::ArrowPrimitiveType,
-    T::Native: Kernels + Into<i128>,
-{
-    let level = simd_level();
-    let lo = min_max(level, arr, false)?;
-    let hi = min_max(level, arr, true)?;
-    Some((lo.into(), hi.into()))
-}
 
 fn dense_int_ids_of<T>(
     arr: &arrow::array::PrimitiveArray<T>,

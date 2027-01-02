@@ -4,7 +4,7 @@
 //! `0..n_groups` in key order, and each row stores the id of its group (rows
 //! with a missing key belong to no group by default, as `dropna` is on, or
 //! form a group of their own without it). Numeric keys are hashed as exact
-//! total-order keys (see `utils::numeric_keys`), string keys as borrowed
+//! total-order keys (see `key_values::numeric_keys`), string keys as borrowed
 //! `&str`, so no `String` is allocated per row. Aggregations are then one
 //! sequential pass over the rows that updates one accumulator per group.
 //!

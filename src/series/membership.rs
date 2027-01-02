@@ -6,12 +6,11 @@
 //! or float width by exact value, while strings, booleans and each temporal
 //! type only match their own kind.
 
-use crate::dataframe::keys::value_range;
 use crate::dtype::with_primitive_type;
 use crate::error::RusticFramesError;
 use crate::kernels::agg::Kernels;
+use crate::key_values::{KeyColumn, KeyDomain, NumKey, key_domain, value_range};
 use crate::series::Series;
-use crate::utils::{KeyColumn, KeyDomain, NumKey, key_domain};
 use ahash::AHashSet;
 use arrow::array::{Array, ArrowPrimitiveType, BooleanArray, PrimitiveArray};
 use arrow::buffer::BooleanBuffer;

@@ -25,9 +25,8 @@
 //! whole input eagerly for the eager result or error.
 
 use super::{JoinOptions, JoinType, check_key_names, check_keys, join_columns, join_keys};
-use crate::dataframe::keys::value_range;
 use crate::kernels::agg::Kernels;
-use crate::utils::{KeyColumn, NA_KEY, NumKey, key_int};
+use crate::key_values::{KeyColumn, NA_KEY, NumKey, key_int, value_range};
 use crate::{DataFrame, RusticFramesError, Series};
 use ahash::AHashMap as HashMap;
 use arrow::array::{Array, ArrowPrimitiveType, BooleanBufferBuilder, PrimitiveArray, UInt32Array};

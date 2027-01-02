@@ -11,7 +11,7 @@
 //! ignored since timestamps are stored in UTC). Any other combination
 //! returns a [`RusticFramesError::TypeMismatch`]; cast one side first.
 //!
-//! Numeric keys compare by exact value (see `utils::numeric_keys`):
+//! Numeric keys compare by exact value (see `key_values::numeric_keys`):
 //! `Int32 1`, `Int64 1`, and `Float64 1.0` match each other, NaN matches
 //! NaN, and integers never lose precision (IDs above 2^53 stay distinct).
 //!
@@ -55,7 +55,8 @@ pub(crate) mod build;
 
 use super::sort::ascending_order;
 use crate::dtype::{common_numeric_type, is_integer};
-use crate::utils::{KeyColumn, KeyDomain, NA_KEY, indices_to_u32, key_domain, nan_key, take_rows};
+use crate::key_values::{KeyColumn, KeyDomain, NA_KEY, key_domain, nan_key};
+use crate::utils::{indices_to_u32, take_rows};
 use crate::{DataFrame, RusticFramesError, Series, SortOptions};
 use arrow::array::{Array, AsArray, UInt32Array};
 use arrow::datatypes::DataType;

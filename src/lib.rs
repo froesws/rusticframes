@@ -51,6 +51,7 @@ pub mod expr;
 mod integer_dtype_tests;
 pub mod io;
 mod kernels;
+pub(crate) mod key_values;
 pub mod lazy;
 pub mod numeric;
 #[cfg(test)]
