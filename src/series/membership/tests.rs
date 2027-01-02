@@ -267,6 +267,29 @@ fn test_every_pair_of_integer_types() {
     pairs!(Int8Type Int16Type Int32Type Int64Type UInt8Type UInt16Type UInt32Type UInt64Type);
 }
 
+// Wanted values too far apart for a bitmap of their range (the range is far
+// above 64 bits per value): the lookup takes the general path and must
+// agree with a comparison of every pair. The lists above stay in the bitmap.
+#[test]
+fn test_integers_too_far_apart_for_the_bitmap() {
+    use arrow::datatypes::{Int32Type, Int64Type, UInt32Type, UInt64Type};
+    let own: Vec<Option<i128>> = (0..200)
+        .map(Some)
+        .chain([None, Some(1_000_000), Some(2_000_000_000)])
+        .collect();
+    let lists: [&[Option<i128>]; 4] = [
+        &[Some(5), Some(1_000_000)],
+        &[Some(0), Some(2_000_000_000)],
+        &[Some(199), None, Some(1_999_999_999)],
+        &[Some(7), Some(1_000_001)],
+    ];
+    macro_rules! pairs {
+        ($($a:ident)*) => { $( pairs!(@ $a: Int32Type Int64Type UInt32Type UInt64Type); )* };
+        (@ $a:ident: $($b:ident)*) => { $( for wanted in lists { check_ints::<$a, $b>(&own, wanted); } )* };
+    }
+    pairs!(Int32Type Int64Type UInt32Type UInt64Type);
+}
+
 // The ends of the 64-bit types: values never wrap into the wanted range,
 // and a signed value never matches an unsigned one of the same bits.
 #[test]
