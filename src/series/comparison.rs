@@ -51,8 +51,7 @@ use arrow::error::ArrowError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CompareOptions {
-    /// What a comparison with a null scalar gives: [`ScalarValue::Null`]
-    /// (crate::ScalarValue::Null) or a scalar of any type whose value is
+    /// What a comparison with a null scalar gives: [`ScalarValue::Null`](crate::ScalarValue::Null) or a scalar of any type whose value is
     /// null (`Numeric::null_utf8()`, a null `Scalar<Int32Array>`, ...).
     /// `false` (the default, as in pandas): `false` for `==`, `<`,
     /// `<=`, `>` and `>=`, and `true` for `!=`, except where the column
