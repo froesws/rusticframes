@@ -117,6 +117,14 @@ a float gives `Float64` (`Float32` for an 8 or 16-bit integer with a `Float32`).
 pandas. Arithmetic runs in `Int32`, `Int64`, `Float32` and `Float64`; operands
 that meet in another type (`Int8` with `Int16`) are a `TypeMismatch`.
 
+Differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
+`TypeMismatch` (numpy 2 rounds the literal) and a `Float32` column compared with
+that literal runs in `Float64` (so `16777216f32 != 16777217`, where numpy says
+equal); an `Int64` literal that does not fit the column's type is compared in
+`Float64` (approximate above 2^53); signed `%` `UInt64` is an error (pandas
+returns `float64`); a constant sub-expression such as `lit(1.0) - lit(0.5)` is
+a full `Float64` column, not a weak literal, so it promotes.
+
 ### Comparisons
 
 Returns a boolean `Series` usable as a filter mask.

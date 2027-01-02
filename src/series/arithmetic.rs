@@ -105,7 +105,8 @@ impl Series {
         binary_op(self, other, Op::Div)
     }
 
-    /// Element-wise modulo: `self[i] % other[i]`. Only supports `Int32`.
+    /// Element-wise modulo: `self[i] % other[i]`. Supports `Int32` and `Int64`
+    /// (and the two together, promoted to `Int64`); floats are a type error.
     ///
     /// Uses Rust's `%` remainder operator, which for negative values produces
     /// negative results (e.g. `-10 % 3 == -1`). This is NOT the mathematical

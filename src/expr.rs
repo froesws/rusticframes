@@ -49,7 +49,19 @@
 //! `col("qty") * lit(2.0)` is `Float64`. When both sides are literals, an
 //! `Int64` literal combined with a `Float64` literal becomes `Float64`. A
 //! literal with an alias (`lit(1).alias("one")`) is coerced like the bare
-//! literal; the alias only changes the name.
+//! literal; the alias only changes the name. Only a bare or aliased literal is
+//! "weak" (adapts to the column type): a constant sub-expression such as
+//! `lit(1.0) - lit(0.5)` is evaluated as a full `Float64` column and so
+//! promotes, and `col("f32") * (lit(1.0) - lit(0.5))` is `Float64` (pandas
+//! would keep `float32`), as `col("i32") + (lit(1) + lit(2))` is `Int64`
+//! (pandas keeps `int32`).
+//!
+//! Differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
+//! [`RusticFramesError::TypeMismatch`] (numpy 2 rounds the literal), and a
+//! `Float32` column compared with that literal runs in `Float64`, so
+//! `16777216f32 != 16777217` where numpy says equal; an `Int64` literal that
+//! does not fit the column's type is compared in `Float64` (approximate above
+//! 2^53); and signed `%` `UInt64` is an error (pandas returns `float64`).
 //!
 //! # Comparisons
 //!
