@@ -393,6 +393,21 @@ fn test_a_filter_on_the_key_above_a_boolean_sum_matches_eager() {
 }
 
 #[test]
+#[ignore = "M5: boolean sum pushdown not implemented yet"]
+fn test_a_filter_on_the_key_moves_below_a_boolean_sum() {
+    let df = flags();
+    let p = col("k").eq(lit("y"));
+    // Counting true values cannot overflow, so nothing stops the filter.
+    assert_pushed(
+        &df.lazy().group_by("k").sum("b").filter(p.clone()),
+        df.group_by("k")
+            .and_then(|g| g.sum("b"))
+            .and_then(|d| d.filter(p.clone())),
+        "AGGREGATE BY [k] [sum(b)]\n  FILTER k == 'y'\n    DATAFRAME [k, b] (4 rows)\n",
+    );
+}
+
+#[test]
 fn test_group_by_pushdown_matches_eager_for_every_key_dtype() {
     let cases = [
         ("i32", col("i32").gt(lit(0))),
