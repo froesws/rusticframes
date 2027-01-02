@@ -448,14 +448,14 @@ fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outco
                 ranges.iter().map(|r| input.slice_rows(r.clone())).collect(),
             ))
         };
-        if let Some(outcome) = drive(
-            windows.len(),
+        let pipeline = Pipeline {
+            windows: windows.len(),
             load,
-            input.shape().0,
+            rows: input.shape().0,
             ops,
-            end,
-            Strings::PLAIN,
-        ) {
+            strings: Strings::PLAIN,
+        };
+        if let Some(outcome) = pipeline.drive(end) {
             return outcome;
         }
     }
@@ -514,7 +514,14 @@ fn over_scan(
             (None, None) => Some(Window::new(chunks.read(i, morsels.rows)?)),
         }
     };
-    drive(chunks.len(), load, chunks.rows(), ops, end, strings).unwrap_or_else(eager)
+    let pipeline = Pipeline {
+        windows: chunks.len(),
+        load,
+        rows: chunks.rows(),
+        ops,
+        strings,
+    };
+    pipeline.drive(end).unwrap_or_else(eager)
 }
 
 /// The morsels of a window of a pipeline's source, the pipeline's first
@@ -858,200 +865,207 @@ fn tails(ops: &[Op], upto: usize, strings: Strings) -> Option<Vec<(DataFrame, us
     fit.then_some(parts)
 }
 
-// The `windows` windows of morsels `load` gives (`None`: it cannot), of
-// `rows` rows in all, through `ops` and into `end`. `None` as soon as a
-// window cannot be loaded, a morsel fails or the results cannot be
-// collected or merged.
-fn drive<'a>(
+// A source's morsels and the steps they go through. Each of the ends a
+// pipeline can have is a method, which gives `None` as soon as a window
+// cannot be loaded, a morsel fails or the results cannot be collected or
+// merged.
+struct Pipeline<'p, 'o, L> {
+    // The windows of morsels `load` gives (`None`: it cannot).
     windows: usize,
-    load: impl Fn(usize) -> Option<Window<'a>> + Sync,
+    load: L,
+    // The rows of all of them.
     rows: usize,
-    ops: &[Op],
-    end: End,
+    ops: &'p [Op<'o>],
     strings: Strings,
-) -> Option<Outcome> {
-    let pumped = match end {
-        End::Collect => {
-            let mut sink: Option<Collector> = None;
-            let pumped = pump(
-                windows,
-                load,
-                ops,
-                strings,
-                |df, _| strings.decode(df).ok(),
-                |frames| collect(&mut sink, frames, rows),
-                |_| false,
-            )?;
-            match pumped {
-                Pumped::Done => return Some(Outcome::Done(Ok(sink?.finish()?))),
-                held => held,
-            }
+}
+
+impl<'a, L: Fn(usize) -> Option<Window<'a>> + Sync> Pipeline<'_, '_, L> {
+    // The morsels through the steps and into `end`.
+    fn drive(&self, end: End) -> Option<Outcome> {
+        match end {
+            End::Collect => self.collected(),
+            End::Aggregate(node) => self.aggregated(node),
+            End::Sort(node) => self.sorted(node),
+            End::TopK(node) => self.top_k(node),
+            End::Head { node, early } => self.first_rows(node, early),
         }
-        End::Aggregate(node) => {
-            let LogicalPlan::Aggregate {
-                keys,
-                options,
-                aggs,
-                ..
-            } = node
-            else {
-                unreachable!("an aggregate pipeline ends in an `Aggregate` node")
-            };
-            let keys = strs(keys);
-            let partial = |df: DataFrame, rows: usize| {
-                strings
-                    .partial(df, &keys, *options, aggs, TABLE_ROOM * rows)
-                    .ok()
-            };
-            let mut parts = Vec::new();
-            let pumped = pump(
-                windows,
-                load,
-                ops,
-                strings,
-                partial,
-                |done| {
-                    parts.extend(done);
-                    true
-                },
-                |_| false,
-            )?;
-            match pumped {
-                Pumped::Done => {
-                    return Some(Outcome::Done(
-                        Ok(merge(&parts, &keys, *options, aggs).ok()?),
-                    ));
-                }
-                held => held,
-            }
-        }
-        End::Sort(node) => {
-            let LogicalPlan::Sort { by, options, .. } = node else {
-                unreachable!("a sort pipeline ends in a `Sort` node")
-            };
-            let by = pairs(by);
-            // Each morsel's rows, sorted.
-            let sorted = |df: DataFrame, _| {
-                #[cfg(test)]
-                SORTED_MORSELS.fetch_add(1, Ordering::Relaxed);
-                let df = strings.decode(df).ok()?;
-                df.sort_by_columns_with(&by, *options).ok()
-            };
-            let mut sink: Option<Collector> = None;
-            let mut runs: Vec<usize> = Vec::new();
-            let pumped = pump(
-                windows,
-                load,
-                ops,
-                strings,
-                sorted,
-                |done| {
-                    runs.extend(done.iter().map(|df| df.shape().0));
-                    collect(&mut sink, done, rows)
-                },
-                |_| false,
-            )?;
-            match pumped {
-                Pumped::Done => {
-                    let sorted = sink?.finish()?;
-                    let merged = sorted.merge_sorted_runs(&by, *options, &runs).ok()?;
-                    return Some(Outcome::Done(Ok(merged)));
-                }
-                held => held,
-            }
-        }
-        End::TopK(node) => {
-            let LogicalPlan::TopK { by, k, options, .. } = node else {
-                unreachable!("a top-k pipeline ends in a `TopK` node")
-            };
-            let (by, k) = (pairs(by), *k);
-            // Each morsel's first `k` rows by the eager top-k, which are
-            // all the rows of the morsel that can be in the result, with
-            // the rows it had.
-            let selected = |df: DataFrame, _| {
-                #[cfg(test)]
-                TOP_K_MORSELS.fetch_add(1, Ordering::Relaxed);
-                let df = strings.decode(df).ok()?;
-                let n = df.shape().0;
-                let top = match n > k {
-                    true => df.top_k_with(&by, k, *options).ok()?,
-                    false => df,
-                };
-                Some((top, n))
-            };
-            let mut sink: Option<Collector> = None;
-            let mut seen = 0usize;
-            let pumped = pump(
-                windows,
-                load,
-                ops,
-                strings,
-                selected,
-                |done| {
-                    let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
-                    seen += counts.iter().sum::<usize>();
-                    collect(&mut sink, frames, k.min(rows))
-                },
-                |_| false,
-            )?;
-            match pumped {
-                Pumped::Done => {
-                    // The eager top-k fails on more rows than `u32` indexes.
-                    u32::try_from(seen).ok()?;
-                    let top = sink?.finish()?.top_k_with(&by, k, *options).ok()?;
-                    return Some(Outcome::Done(Ok(top)));
-                }
-                held => held,
-            }
-        }
-        End::Head { node, early } => {
-            let LogicalPlan::Head { n, .. } = node else {
-                unreachable!("a head pipeline ends in a `Head` node")
-            };
-            let n = *n;
-            // The rows still wanted, and the rows the morsels gave so far.
-            let (mut wanted, mut given) = (n, 0usize);
-            let mut sink: Option<Collector> = None;
-            let pumped = pump(
-                windows,
-                load,
-                ops,
-                strings,
-                |df, _| strings.decode(df).ok(),
-                |frames| {
-                    let first: Vec<DataFrame> = frames
-                        .into_iter()
-                        .map(|df| {
-                            let first = df.head(wanted);
-                            wanted -= first.shape().0;
-                            first
-                        })
-                        .collect();
-                    collect(&mut sink, first, n.min(rows))
-                },
-                |frames| {
-                    given += frames.iter().map(|df| df.shape().0).sum::<usize>();
-                    early && given >= n
-                },
-            )?;
-            match pumped {
-                Pumped::Done => return Some(Outcome::Done(Ok(sink?.finish()?))),
-                held => held,
-            }
-        }
-    };
-    let Pumped::Held { at, frames } = pumped else {
-        unreachable!("handled above")
-    };
-    let rows = frames.iter().map(|df| df.shape().0).sum();
-    let mut left: Option<Collector> = None;
-    if !collect(&mut left, frames, rows) {
-        return None;
     }
-    Some(Outcome::Held {
-        at,
-        left: left?.finish()?,
-    })
+
+    // `pump` over the morsels: `Some(None)` when it ended with every part
+    // the end needs given to `append`, else the rows held before a join,
+    // stacked, which are the outcome whatever the end.
+    fn run<P: Send>(
+        &self,
+        part: impl Fn(DataFrame, usize) -> Option<P> + Sync,
+        append: impl FnMut(Vec<P>) -> bool + Send,
+        enough: impl FnMut(&[P]) -> bool,
+    ) -> Option<Option<Outcome>> {
+        let (ops, strings) = (self.ops, self.strings);
+        match pump(self.windows, &self.load, ops, strings, part, append, enough)? {
+            Pumped::Done => Some(None),
+            Pumped::Held { at, frames } => {
+                let rows = frames.iter().map(|df| df.shape().0).sum();
+                let mut left: Option<Collector> = None;
+                if !collect(&mut left, frames, rows) {
+                    return None;
+                }
+                let left = left?.finish()?;
+                Some(Some(Outcome::Held { at, left }))
+            }
+        }
+    }
+
+    // The morsels' rows, stacked.
+    fn collected(&self) -> Option<Outcome> {
+        let mut sink: Option<Collector> = None;
+        let held = self.run(
+            |df, _| self.strings.decode(df).ok(),
+            |frames| collect(&mut sink, frames, self.rows),
+            |_| false,
+        )?;
+        if held.is_some() {
+            return held;
+        }
+        Some(Outcome::Done(Ok(sink?.finish()?)))
+    }
+
+    // The group-by of the rows by the `Aggregate` node `node`.
+    fn aggregated(&self, node: &LogicalPlan) -> Option<Outcome> {
+        let LogicalPlan::Aggregate {
+            keys,
+            options,
+            aggs,
+            ..
+        } = node
+        else {
+            unreachable!("an aggregate pipeline ends in an `Aggregate` node")
+        };
+        let keys = strs(keys);
+        let partial = |df: DataFrame, rows: usize| {
+            self.strings
+                .partial(df, &keys, *options, aggs, TABLE_ROOM * rows)
+                .ok()
+        };
+        let mut parts = Vec::new();
+        let held = self.run(
+            partial,
+            |done| {
+                parts.extend(done);
+                true
+            },
+            |_| false,
+        )?;
+        if held.is_some() {
+            return held;
+        }
+        let merged = merge(&parts, &keys, *options, aggs).ok()?;
+        Some(Outcome::Done(Ok(merged)))
+    }
+
+    // The rows sorted by the `Sort` node `node`.
+    fn sorted(&self, node: &LogicalPlan) -> Option<Outcome> {
+        let LogicalPlan::Sort { by, options, .. } = node else {
+            unreachable!("a sort pipeline ends in a `Sort` node")
+        };
+        let by = pairs(by);
+        // Each morsel's rows, sorted.
+        let sorted = |df: DataFrame, _| {
+            #[cfg(test)]
+            SORTED_MORSELS.fetch_add(1, Ordering::Relaxed);
+            let df = self.strings.decode(df).ok()?;
+            df.sort_by_columns_with(&by, *options).ok()
+        };
+        let mut sink: Option<Collector> = None;
+        let mut runs: Vec<usize> = Vec::new();
+        let held = self.run(
+            sorted,
+            |done| {
+                runs.extend(done.iter().map(|df| df.shape().0));
+                collect(&mut sink, done, self.rows)
+            },
+            |_| false,
+        )?;
+        if held.is_some() {
+            return held;
+        }
+        let sorted = sink?.finish()?;
+        let merged = sorted.merge_sorted_runs(&by, *options, &runs).ok()?;
+        Some(Outcome::Done(Ok(merged)))
+    }
+
+    // The first rows of their sort, by the `TopK` node `node`.
+    fn top_k(&self, node: &LogicalPlan) -> Option<Outcome> {
+        let LogicalPlan::TopK { by, k, options, .. } = node else {
+            unreachable!("a top-k pipeline ends in a `TopK` node")
+        };
+        let (by, k) = (pairs(by), *k);
+        // Each morsel's first `k` rows by the eager top-k, which are all
+        // the rows of the morsel that can be in the result, with the rows
+        // it had.
+        let selected = |df: DataFrame, _| {
+            #[cfg(test)]
+            TOP_K_MORSELS.fetch_add(1, Ordering::Relaxed);
+            let df = self.strings.decode(df).ok()?;
+            let n = df.shape().0;
+            let top = match n > k {
+                true => df.top_k_with(&by, k, *options).ok()?,
+                false => df,
+            };
+            Some((top, n))
+        };
+        let mut sink: Option<Collector> = None;
+        let mut seen = 0usize;
+        let held = self.run(
+            selected,
+            |done| {
+                let (frames, counts): (Vec<DataFrame>, Vec<usize>) = done.into_iter().unzip();
+                seen += counts.iter().sum::<usize>();
+                collect(&mut sink, frames, k.min(self.rows))
+            },
+            |_| false,
+        )?;
+        if held.is_some() {
+            return held;
+        }
+        // The eager top-k fails on more rows than `u32` indexes.
+        u32::try_from(seen).ok()?;
+        let top = sink?.finish()?.top_k_with(&by, k, *options).ok()?;
+        Some(Outcome::Done(Ok(top)))
+    }
+
+    // The first rows, as many as the `Head` node `node` keeps, stopping
+    // once the morsels have given them if `early`.
+    fn first_rows(&self, node: &LogicalPlan, early: bool) -> Option<Outcome> {
+        let LogicalPlan::Head { n, .. } = node else {
+            unreachable!("a head pipeline ends in a `Head` node")
+        };
+        let n = *n;
+        // The rows still wanted, and the rows the morsels gave so far.
+        let (mut wanted, mut given) = (n, 0usize);
+        let mut sink: Option<Collector> = None;
+        let held = self.run(
+            |df, _| self.strings.decode(df).ok(),
+            |frames| {
+                let first: Vec<DataFrame> = frames
+                    .into_iter()
+                    .map(|df| {
+                        let first = df.head(wanted);
+                        wanted -= first.shape().0;
+                        first
+                    })
+                    .collect();
+                collect(&mut sink, first, n.min(self.rows))
+            },
+            |frames| {
+                given += frames.iter().map(|df| df.shape().0).sum::<usize>();
+                early && given >= n
+            },
+        )?;
+        if held.is_some() {
+            return held;
+        }
+        Some(Outcome::Done(Ok(sink?.finish()?)))
+    }
 }
 
 // How `pump` ended.
