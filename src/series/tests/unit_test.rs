@@ -266,12 +266,12 @@ fn test_series_modulo_negative_numbers() {
 }
 
 #[test]
-fn test_series_modulo_i32_min_by_neg_one_errors() {
+fn test_series_modulo_i32_min_by_neg_one_is_zero() {
     let series = Series::from("nums", vec![i32::MIN]);
     let divisor = Series::from("div", vec![-1]);
 
-    let result = series.modulo(&divisor);
-    assert!(result.is_err());
+    let result = series.modulo(&divisor).unwrap();
+    assert_eq!(result.value_at(0).unwrap(), "0");
 }
 
 // --- BOUNDARY CONDITIONS ---
@@ -2091,11 +2091,10 @@ fn test_modulo_int64_negative_numbers() {
 }
 
 #[test]
-fn test_modulo_int64_min_by_neg_one_errors() {
+fn test_modulo_int64_min_by_neg_one_is_zero() {
     let a = Series::from("a", vec![i64::MIN]);
     let b = Series::from("b", vec![-1i64]);
-    let err = a.modulo(&b).unwrap_err();
-    assert!(format!("{}", err).contains("overflows Int64"));
+    assert_eq!(a.modulo(&b).unwrap().value_at(0).unwrap(), "0");
 }
 
 #[test]
@@ -4058,7 +4057,7 @@ fn test_arithmetic_operators_names_and_errors() {
         "% u8: Ok: e % e UInt8",
         "% mixed: Ok: a % b Int64",
         "% max+1: Ok: m % o Int32",
-        "% min,-1: ArithmeticOverflow: -2147483648 % -1 overflows Int32 at index 1",
+        "% min,-1: Ok: n % g Int32",
         "% zero: DivisionByZero",
         "% fzero: TypeMismatch: % not supported between Float64 and Float64",
     ];

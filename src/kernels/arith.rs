@@ -174,9 +174,9 @@ macro_rules! division_bodies {
         fn $rem(a: &[$t], b: &[$t], out: &mut [MaybeUninit<$t>]) -> u8 {
             let mut flags = 0u8;
             for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-                let (r, over) = x.overflowing_rem(if y == 0 { 1 } else { y });
-                flags |= u8::from(y == 0) | (u8::from(over) << 1);
-                o.write(r);
+                // `MIN % -1` is 0 and fits: no overflow, unlike `MIN / -1`.
+                o.write(x.wrapping_rem(if y == 0 { 1 } else { y }));
+                flags |= u8::from(y == 0);
             }
             flags
         }
@@ -585,7 +585,7 @@ mod tests {
                             x.overflowing_sub(y),
                             x.overflowing_mul(y),
                             x.overflowing_div(d),
-                            x.overflowing_rem(d),
+                            (x.wrapping_rem(d), false),
                         ][i];
                         let zero = op.divides() && y == 0;
                         let flags = u8::from(zero) * ZERO_DIVISOR + u8::from(over) * OVERFLOW;

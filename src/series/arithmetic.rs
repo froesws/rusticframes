@@ -233,7 +233,8 @@ where
             Op::Sub => x.sub_checked(y),
             Op::Mul => x.mul_checked(y),
             Op::Div => x.div_checked(y),
-            Op::Rem => x.mod_checked(y),
+            // The zero divisor is handled above; `MIN % -1` is 0.
+            Op::Rem => continue,
         };
         if checked.is_err() {
             return Some(overflow_error(x, op.symbol(), y, i, T::DATA_TYPE));

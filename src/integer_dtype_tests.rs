@@ -247,8 +247,7 @@ fn test_scalars_of_every_integer_convert_exactly() {
 }
 
 // What `x op y` gives in the integer dtype `common`, or its error at row 0:
-// a zero divisor, or a result outside the dtype. `MIN % -1` counts as an
-// overflow, as the division it comes from is one.
+// a zero divisor, or a result outside the dtype. `MIN % -1` is 0, which fits.
 fn computed(op: BinaryOp, x: i128, y: i128, common: &DataType) -> Result<i128, String> {
     let (min, max) = limits(common);
     let symbol = ARITHMETIC.iter().find(|(o, _)| *o == op).unwrap().1;
@@ -261,7 +260,7 @@ fn computed(op: BinaryOp, x: i128, y: i128, common: &DataType) -> Result<i128, S
         // `None`: two UInt64 can have a product above an i128.
         BinaryOp::Mul => x.checked_mul(y),
         BinaryOp::Div => Some(x / y),
-        BinaryOp::Rem => (x != min || y != -1).then_some(x % y),
+        BinaryOp::Rem => Some(x % y),
         _ => unreachable!("not arithmetic"),
     };
     exact.filter(|v| (min..=max).contains(v)).ok_or_else(|| {
@@ -581,7 +580,6 @@ fn min_rem_columns(dtype: &DataType, len: usize) -> (Series, Series, Vec<Option<
 }
 
 #[test]
-#[ignore = "M5: MIN % -1 giving 0 not implemented yet"]
 fn test_series_min_rem_minus_one_is_zero() {
     for dtype in SIGNED {
         let (min, _) = limits(&dtype);
@@ -597,14 +595,13 @@ fn test_series_min_rem_minus_one_is_zero() {
             assert_eq!(a.modulo(&b).unwrap(), whole, "{dtype:?} {len}");
             // A slice that starts inside a validity word.
             let (sa, sb) = (a.slice(3, len).unwrap(), b.slice(3, len).unwrap());
-            let part = ints("a % b", &dtype, &want[3..]);
+            let part = ints("a_slice % b_slice", &dtype, &want[3..]);
             assert_eq!(sa.modulo(&sb).unwrap(), part, "{dtype:?} {len} sliced");
         }
     }
 }
 
 #[test]
-#[ignore = "M5: MIN % -1 giving 0 not implemented yet"]
 fn test_expression_min_rem_minus_one_is_zero() {
     for dtype in SIGNED {
         for len in [1, 65, 1_025, 70_000] {
