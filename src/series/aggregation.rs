@@ -638,11 +638,7 @@ impl Series {
     /// assert!(s.std_with(AggOptions::new().skipna(false)).unwrap().is_nan());
     /// ```
     pub fn std_with(&self, options: AggOptions) -> Result<f64, RusticFramesError> {
-        let (variance, count) = self.variance_sum(options.skipna)?;
-        if count < 2 {
-            return Ok(f64::NAN);
-        }
-        Ok((variance / (count - 1) as f64).sqrt())
+        Ok(self.var_with(options)?.sqrt())
     }
 
     /// Sample variance (n-1 divisor). NaN values in float columns are

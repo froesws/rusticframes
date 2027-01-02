@@ -259,6 +259,19 @@ fn group_winners(
     }
 }
 
+// The value of `column` in the row `group_winners` picks for each group,
+// gathered with `take`, so it keeps the column's dtype (no `i64` precision
+// loss, dates stay dates); null for a group without a valid value.
+fn group_extremes(
+    groups: &Groups,
+    column: &Series,
+    is_max: bool,
+) -> Result<ArrayRef, RusticFramesError> {
+    let winners = group_winners(groups, column, is_max)?;
+    let idx = crate::utils::opt_indices_to_u32(&winners)?;
+    crate::utils::take_rows(column.data().as_ref(), &idx)
+}
+
 // The column `column` of an aggregate `agg`, with NaN for the nulls of a
 // `min` or `max` of a float column, unless `all_missing_null`: a null there
 // is a group without a value (the winners skip NaN and nulls), which
@@ -818,10 +831,7 @@ impl GroupedDataFrame {
         Ok(with_nan_for_all_missing(self.state(agg)?.column(name), agg))
     }
 
-    // Typed min/max: picks the winning row of each group by exact native
-    // comparison, then gathers those rows with `take`, so the result keeps
-    // the column's dtype (no `i64` precision loss, dates stay dates) and
-    // groups without a valid value become null.
+    // The `min` or `max` of each group (`group_extremes`), named `name`.
     fn agg_extreme(
         &self,
         column_name: &str,
@@ -829,9 +839,7 @@ impl GroupedDataFrame {
         name: &str,
     ) -> Result<Series, RusticFramesError> {
         let agg_col = self.dataframe.column(column_name)?;
-        let winners = group_winners(&self.groups, agg_col, is_max)?;
-        let idx = crate::utils::opt_indices_to_u32(&winners)?;
-        let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
+        let values = group_extremes(&self.groups, agg_col, is_max)?;
         Ok(agg_col.derived(name, values))
     }
 

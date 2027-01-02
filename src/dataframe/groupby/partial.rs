@@ -24,7 +24,7 @@
 
 use super::{
     AggExpr, AggKind, CountMode, DataFrame, GroupByOptions, GroupedDataFrame, RusticFramesError,
-    Series, group_sum_counts, group_sums, group_sums_exact, group_winners,
+    Series, group_extremes, group_sum_counts, group_sums, group_sums_exact,
 };
 use crate::dtype::{unsupported, with_primitive_type};
 use arrow::array::{
@@ -338,9 +338,7 @@ impl State {
             }
             State::Extreme(column) => {
                 let is_max = agg.kind == AggKind::Max;
-                let winners = group_winners(groups, &column, is_max)?;
-                let idx = crate::utils::opt_indices_to_u32(&winners)?;
-                let values = crate::utils::take_rows(column.data().as_ref(), &idx)?;
+                let values = group_extremes(groups, &column, is_max)?;
                 State::Extreme(column.with_data(values))
             }
         };
