@@ -444,7 +444,7 @@ fn over_frame(input: DataFrame, ops: &[Op], end: End, morsels: Morsels) -> Outco
         let load = |w: usize| {
             let ranges: &[Range<usize>] = windows.get(w)?;
             Some(Window::new(
-                ranges.iter().map(|r| slice(&input, r.clone())).collect(),
+                ranges.iter().map(|r| input.slice_rows(r.clone())).collect(),
             ))
         };
         if let Some(outcome) = drive(
@@ -1242,16 +1242,6 @@ fn run_morsels<P: Send>(
     #[cfg(not(feature = "rayon"))]
     let outputs: Vec<Option<P>> = inputs.into_iter().enumerate().map(morsel).collect();
     outputs.into_iter().collect()
-}
-
-// Rows `range` of `df`, sharing its arrays.
-fn slice(df: &DataFrame, range: Range<usize>) -> DataFrame {
-    let columns = df
-        .columns()
-        .iter()
-        .map(|s| s.with_data(s.data().slice(range.start, range.len())))
-        .collect();
-    DataFrame::new(columns).expect("slices of one frame's columns")
 }
 
 /// `(a(), b())`: in parallel with `rayon`.

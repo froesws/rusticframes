@@ -507,13 +507,7 @@ fn probe_blocks(build: &JoinBuild, left: &DataFrame) -> Result<RowPairs, RusticF
         if rows.len() == len {
             return Ok((0, build.pairs(left)?));
         }
-        let columns = left
-            .columns()
-            .iter()
-            .map(|s| s.with_data(s.data().slice(rows.start, rows.len())))
-            .collect();
-        let part = DataFrame::new(columns)?;
-        Ok((rows.start, build.pairs(&part)?))
+        Ok((rows.start, build.pairs(&left.slice_rows(rows))?))
     });
     Ok(RowPairs::stack(
         parts

@@ -8,6 +8,7 @@
 
 use crate::{RusticFramesError, Series};
 use std::fmt;
+use std::ops::Range;
 
 pub mod concat;
 pub mod expr_ops;
@@ -135,11 +136,16 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn head(&self, n: usize) -> DataFrame {
-        let n = n.min(self.shape().0);
+        self.slice_rows(0..n.min(self.shape().0))
+    }
+
+    /// The rows `rows`, sharing this frame's arrays. Panics when they go
+    /// past the last row.
+    pub(crate) fn slice_rows(&self, rows: Range<usize>) -> DataFrame {
         let columns = self
             .columns
             .iter()
-            .map(|s| s.with_data(s.data().slice(0, n)))
+            .map(|s| s.with_data(s.data().slice(rows.start, rows.len())))
             .collect();
         // Same columns, all cut to the same length: still a valid frame.
         DataFrame { columns }
