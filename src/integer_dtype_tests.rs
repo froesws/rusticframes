@@ -424,7 +424,9 @@ fn test_nullable_integer_arithmetic_matches_the_reference() {
 }
 
 // Null rows that would fail come before, between and after the valid ones
-// that do: the error names the first valid one.
+// that do: the error names the first valid one. The nulls of `ints` hold 0,
+// which fails only a division, a remainder or an unsigned difference; the
+// next test gives them overflowing values too.
 #[test]
 fn test_nullable_integer_arithmetic_reports_the_first_valid_failing_row() {
     for dtype in INTEGERS {
@@ -627,5 +629,79 @@ fn test_min_div_minus_one_is_still_an_overflow() {
         );
         let want = format!("ArithmeticOverflow(\"{min} / -1 overflows {dtype:?} at index 0\")");
         assert_eq!(err_text(a.divide(&b)), want);
+    }
+}
+
+// A column of `values` whose rows are null where `null` says so, keeping the
+// value under the null: arbitrary, and here one that would overflow.
+fn nulls_over(
+    name: &str,
+    dtype: &DataType,
+    values: &[i128],
+    null: impl Fn(usize) -> bool,
+) -> Series {
+    let all: Vec<_> = values.iter().copied().map(Some).collect();
+    let data = ints(name, dtype, &all).data().to_data();
+    let nulls =
+        arrow::buffer::NullBuffer::from((0..values.len()).map(|i| !null(i)).collect::<Vec<_>>());
+    let data = data.into_builder().nulls(Some(nulls)).build().unwrap();
+    Series::new(name, arrow::array::make_array(data))
+}
+
+// Null rows holding values that overflow (on either side, or both) are no
+// errors, and the first valid row that does overflow is the one reported,
+// wherever it is in a vector, a validity word or a parallel block.
+#[test]
+fn test_overflowing_values_under_nulls_are_no_errors() {
+    for dtype in INTEGERS {
+        let (min, max) = limits(&dtype);
+        let failing = [
+            (BinaryOp::Add, max, 1),
+            (BinaryOp::Add, max, max),
+            (BinaryOp::Sub, min, 1),
+            (BinaryOp::Sub, min, max),
+            (BinaryOp::Mul, max, 2),
+            (BinaryOp::Mul, max, max),
+        ];
+        for (op, x, y) in failing {
+            let error = computed(op, x, y, &dtype).unwrap_err();
+            let check = |len: usize, at: usize| {
+                let (mut xs, mut ys) = (vec![x; len], vec![y; len]);
+                for i in 0..len {
+                    // A valid row that is fine, but for `at` and the last.
+                    if i != at && i != len - 1 && i % 3 != 0 && i % 5 != 0 {
+                        (xs[i], ys[i]) = (2, 1);
+                    }
+                }
+                // Left nulls every third row, right ones every fifth, and
+                // the failing rows are valid on both sides.
+                let keep = |i: usize| i == at || i == len - 1;
+                let a = nulls_over("a", &dtype, &xs, |i| !keep(i) && i % 3 == 0);
+                let b = nulls_over("b", &dtype, &ys, |i| !keep(i) && i % 5 == 0);
+                let want = error.replace("index 0", &format!("index {at}"));
+                assert_eq!(
+                    err_text(arithmetic(op, &a, &b)),
+                    want,
+                    "{dtype:?} {len} {at}"
+                );
+                // Without the valid failing rows, the same values are fine.
+                if len > 2 && at == 1 {
+                    let (mut xs, mut ys) = (xs.clone(), ys.clone());
+                    (xs[at], ys[at]) = (2, 1);
+                    (xs[len - 1], ys[len - 1]) = (2, 1);
+                    let a = nulls_over("a", &dtype, &xs, |i| i % 3 == 0 && i != len - 1);
+                    let b = nulls_over("b", &dtype, &ys, |i| i % 5 == 0 && i != len - 1);
+                    assert!(arithmetic(op, &a, &b).is_ok(), "{dtype:?} {len}");
+                }
+            };
+            // Row 0 null over an overflow, row 1 valid and failing.
+            check(2, 1);
+            (1..130).for_each(|at| check(130, at));
+            for len in LENGTHS.into_iter().filter(|&len| len > 1) {
+                check(len, len / 2);
+                check(len, len - 2);
+            }
+            check(200_000, 123_457);
+        }
     }
 }
