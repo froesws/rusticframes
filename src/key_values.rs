@@ -218,3 +218,6 @@ where
     let hi = min_max(level, arr, true)?;
     Some((lo.into(), hi.into()))
 }
+
+#[cfg(test)]
+mod tests;

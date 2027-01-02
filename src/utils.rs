@@ -239,6 +239,3 @@ pub fn expected_array(expected_type_name: &str) -> crate::error::RusticFramesErr
 
 #[allow(unused_imports)] // temporary: tests still import the key model from here
 pub(crate) use crate::key_values::*;
-
-#[cfg(test)]
-mod tests;

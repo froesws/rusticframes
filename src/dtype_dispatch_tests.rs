@@ -3,7 +3,7 @@
 //! back: the result type and value for every supported dtype, and the exact
 //! error for the others.
 
-use crate::utils::numeric_keys;
+use crate::key_values::numeric_keys;
 use crate::{AggOptions, DataFrame, GroupByOptions, RusticFramesError, ScalarValue, Series};
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array};
 use arrow::datatypes::{DataType, TimeUnit};
@@ -399,7 +399,7 @@ fn test_is_numeric_per_dtype() {
 
 #[test]
 fn test_key_domain_per_dtype() {
-    use crate::utils::{KeyDomain, key_domain};
+    use crate::key_values::{KeyDomain, key_domain};
     for dtype in numbers() {
         assert_eq!(key_domain(&dtype), KeyDomain::Number, "{dtype:?}");
     }
