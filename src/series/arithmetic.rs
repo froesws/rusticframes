@@ -22,9 +22,12 @@
 //! pandas and numpy wrap integer results silently: `3 - 5` in `uint8` is
 //! `254`, and `i32::MAX + i32::MAX` in `int32` is `-2`. Here, in every integer
 //! width, a result outside the type of the operation returns
-//! [`RusticFramesError::ArithmeticOverflow`] with the first failing row, as in
-//! Arrow's checked arithmetic. An unsigned difference that goes below zero is
-//! therefore an error. Null rows never are, and there is no option to wrap.
+//! [`RusticFramesError::ArithmeticOverflow`], as in Arrow's checked arithmetic
+//! (whose message has no row; ours names the first failing row). An unsigned
+//! difference that goes below zero is therefore an error. `MIN / -1` is an
+//! error because its quotient does not fit, but `MIN % -1` is `0`, as in Arrow
+//! and numpy, because the remainder fits. Null rows never are errors, and
+//! there is no option to wrap.
 //!
 //! The element-wise work runs in the vectorized kernels of `crate::kernels`
 //! (SSE2 to AVX-512 chosen at runtime, blocks spread across threads with the

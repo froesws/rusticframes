@@ -119,8 +119,10 @@ type: `UInt8` with `UInt8` gives `UInt8`, `Int8` with `UInt8` gives `Int16`.
 
 **Integer overflow is an error, unlike in pandas.** pandas and numpy wrap
 silently; here, in every integer width, a result outside the type of the
-operation is an `ArithmeticOverflow` that names the first failing row, as in
-Arrow's checked arithmetic. There is no option to wrap:
+operation is an `ArithmeticOverflow`, as in Arrow's checked arithmetic (whose
+message has no row; ours names the first failing row). `MIN / -1` is an error
+because its quotient does not fit, but `MIN % -1` is `0`, as in Arrow and
+numpy, because the remainder fits. There is no option to wrap:
 
 | Operation | pandas / numpy | RusticFrames |
 |-----------|----------------|--------------|
