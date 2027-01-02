@@ -54,6 +54,10 @@ pub enum ScalarValue {
     Date64(i64),
     /// A count of the unit since the Unix epoch, with an optional timezone.
     Timestamp(i64, TimeUnit, Option<Arc<str>>),
+    /// A boolean: the `min` or `max` of a `Boolean` column.
+    Boolean(bool),
+    /// A string: the `min` or `max` of a `Utf8` column.
+    Utf8(Arc<str>),
 }
 
 impl ScalarValue {
@@ -64,13 +68,13 @@ impl ScalarValue {
     }
 
     /// The value as an `f64`: numbers converted, dates and timestamps as
-    /// their raw count. `None` for [`ScalarValue::Null`].
+    /// their raw count. `None` for [`ScalarValue::Null`], booleans and strings.
     ///
     /// Integers above 2^53 are rounded.
     #[must_use]
     pub fn as_f64(&self) -> Option<f64> {
         Some(match self {
-            ScalarValue::Null => return None,
+            ScalarValue::Null | ScalarValue::Boolean(_) | ScalarValue::Utf8(_) => return None,
             ScalarValue::Int8(v) => f64::from(*v),
             ScalarValue::Int16(v) => f64::from(*v),
             ScalarValue::Int32(v) | ScalarValue::Date32(v) => f64::from(*v),
@@ -92,7 +96,11 @@ impl ScalarValue {
     #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            ScalarValue::Null | ScalarValue::Float32(_) | ScalarValue::Float64(_) => None,
+            ScalarValue::Null
+            | ScalarValue::Float32(_)
+            | ScalarValue::Float64(_)
+            | ScalarValue::Boolean(_)
+            | ScalarValue::Utf8(_) => None,
             ScalarValue::Int8(v) => Some(i64::from(*v)),
             ScalarValue::Int16(v) => Some(i64::from(*v)),
             ScalarValue::Int32(v) | ScalarValue::Date32(v) => Some(i64::from(*v)),
@@ -123,7 +131,11 @@ impl ScalarValue {
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            ScalarValue::Null | ScalarValue::Float32(_) | ScalarValue::Float64(_) => None,
+            ScalarValue::Null
+            | ScalarValue::Float32(_)
+            | ScalarValue::Float64(_)
+            | ScalarValue::Boolean(_)
+            | ScalarValue::Utf8(_) => None,
             ScalarValue::Int8(v) => u64::try_from(*v).ok(),
             ScalarValue::Int16(v) => u64::try_from(*v).ok(),
             ScalarValue::Int32(v) | ScalarValue::Date32(v) => u64::try_from(*v).ok(),
@@ -155,6 +167,8 @@ impl ScalarValue {
             ScalarValue::Date32(_) => DataType::Date32,
             ScalarValue::Date64(_) => DataType::Date64,
             ScalarValue::Timestamp(_, unit, tz) => DataType::Timestamp(*unit, tz.clone()),
+            ScalarValue::Boolean(_) => DataType::Boolean,
+            ScalarValue::Utf8(_) => DataType::Utf8,
         })
     }
 }
@@ -181,7 +195,20 @@ scalar_from!(
     u64 => UInt64,
     f32 => Float32,
     f64 => Float64,
+    bool => Boolean,
 );
+
+impl From<&str> for ScalarValue {
+    fn from(v: &str) -> Self {
+        ScalarValue::Utf8(Arc::from(v))
+    }
+}
+
+impl From<String> for ScalarValue {
+    fn from(v: String) -> Self {
+        ScalarValue::Utf8(Arc::from(v))
+    }
+}
 
 /// A `ScalarValue` is a comparison operand for [`Series::equal`],
 /// [`Series::greater_than`] and the other comparison methods, with its own
@@ -256,6 +283,8 @@ impl ScalarValue {
             ScalarValue::Float64(v) => Arc::new(Float64Array::from(vec![*v])),
             ScalarValue::Date32(v) => Arc::new(Date32Array::from(vec![*v])),
             ScalarValue::Date64(v) => Arc::new(Date64Array::from(vec![*v])),
+            ScalarValue::Boolean(v) => Arc::new(BooleanArray::from(vec![*v])),
+            ScalarValue::Utf8(v) => Arc::new(StringArray::from(vec![&**v])),
             ScalarValue::Timestamp(v, unit, tz) => match unit {
                 TimeUnit::Second => {
                     Arc::new(TimestampSecondArray::from(vec![*v]).with_timezone_opt(tz.clone()))

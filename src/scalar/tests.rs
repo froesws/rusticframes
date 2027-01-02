@@ -16,6 +16,8 @@ fn all_variants() -> Vec<ScalarValue> {
         ScalarValue::Date32(19_000),
         ScalarValue::Date64(86_400_000),
         ScalarValue::Timestamp(1_700_000_000_000, TimeUnit::Millisecond, None),
+        ScalarValue::Boolean(true),
+        ScalarValue::Utf8("é".into()),
     ]
 }
 
@@ -43,6 +45,8 @@ fn as_f64_every_variant() {
         Some(19_000.0),
         Some(86_400_000.0),
         Some(1_700_000_000_000.0),
+        None,
+        None,
     ];
     for (v, e) in all_variants().iter().zip(expected) {
         assert_eq!(v.as_f64(), e, "{v:?}");
@@ -77,6 +81,8 @@ fn as_i64_every_variant() {
         Some(19_000),
         Some(86_400_000),
         Some(1_700_000_000_000),
+        None,
+        None,
     ];
     for (v, e) in all_variants().iter().zip(expected) {
         assert_eq!(v.as_i64(), e, "{v:?}");
@@ -113,6 +119,8 @@ fn as_u64_every_variant() {
         Some(19_000),
         Some(86_400_000),
         Some(1_700_000_000_000),
+        None,
+        None,
     ];
     for (v, e) in all_variants().iter().zip(expected) {
         assert_eq!(v.as_u64(), e, "{v:?}");
@@ -177,6 +185,8 @@ fn data_type_every_variant() {
         Some(DataType::Date32),
         Some(DataType::Date64),
         Some(DataType::Timestamp(TimeUnit::Millisecond, None)),
+        Some(DataType::Boolean),
+        Some(DataType::Utf8),
     ];
     for (v, e) in all_variants().iter().zip(expected) {
         assert_eq!(v.data_type(), e, "{v:?}");
@@ -263,5 +273,51 @@ fn clone_and_equality() {
     assert_ne!(
         ScalarValue::Timestamp(1, TimeUnit::Second, None),
         ScalarValue::Timestamp(1, TimeUnit::Millisecond, None)
+    );
+}
+
+#[test]
+fn from_bool_and_strings() {
+    assert_eq!(ScalarValue::from(true), ScalarValue::Boolean(true));
+    assert_eq!(ScalarValue::from("ab"), ScalarValue::Utf8("ab".into()));
+    assert_eq!(
+        ScalarValue::from(String::from("ab")),
+        ScalarValue::Utf8("ab".into())
+    );
+    assert!(!ScalarValue::from("").is_null());
+    assert!(!ScalarValue::from(false).is_null());
+}
+
+#[test]
+fn display_booleans_and_strings() {
+    assert_eq!(ScalarValue::Boolean(true).to_string(), "true");
+    assert_eq!(ScalarValue::Boolean(false).to_string(), "false");
+    assert_eq!(ScalarValue::from("héllo").to_string(), "héllo");
+    assert_eq!(ScalarValue::from("").to_string(), "");
+}
+
+#[test]
+fn booleans_and_strings_are_comparison_operands() {
+    let b = Series::from("b", vec![true, false, true]);
+    assert_eq!(
+        b.equal(ScalarValue::Boolean(true)).unwrap(),
+        Series::from("b", vec![true, false, true])
+    );
+    let s = Series::from("s", vec![Some("a"), Some("b"), None]);
+    assert_eq!(
+        s.equal(ScalarValue::from("b")).unwrap(),
+        Series::from("s", vec![Some(false), Some(true), None])
+    );
+    assert_eq!(
+        s.less_than(ScalarValue::from("b")).unwrap(),
+        Series::from("s", vec![Some(true), Some(false), None])
+    );
+    // Like any scalar, only a column of its own type compares.
+    assert!(s.equal(ScalarValue::Boolean(true)).is_err());
+    assert!(b.equal(ScalarValue::from("true")).is_err());
+    assert!(
+        Series::from("n", vec![1i32])
+            .equal(ScalarValue::from("1"))
+            .is_err()
     );
 }
