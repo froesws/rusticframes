@@ -1,5 +1,5 @@
-//! Shared helpers for row selection via Arrow kernels and for key conversion
-//! used by join and groupby operations.
+//! Shared helpers for row selection via Arrow kernels, and `par_map`, the
+//! ordered parallel map used across the crate.
 //!
 //! `take_rows` selects rows by index through `arrow::compute::take`, which
 //! supports every Arrow array type and handles null propagation, removing the
