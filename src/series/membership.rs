@@ -104,6 +104,16 @@ fn range_hits(
     wanted: &Series,
     null_matches: bool,
 ) -> Result<Option<BooleanBuffer>, RusticFramesError> {
+    // Only integers and temporals can hit the bitmap; skip building it.
+    let own_fits = with_primitive_type!(
+        own.dtype(),
+        int | temporal,
+        |T| Some(std::mem::size_of::<<T as ArrowPrimitiveType>::Native>()),
+        None
+    );
+    if own_fits.is_none() {
+        return Ok(None);
+    }
     let max_bits = (own.len() as u128 + wanted.len() as u128) * RANGE_BITS;
     let set = with_primitive_type!(
         wanted.dtype(),
