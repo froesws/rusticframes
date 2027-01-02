@@ -4,18 +4,7 @@ use crate::test_util::{
 };
 use crate::{AggOptions, Series};
 use arrow::datatypes::Float64Type;
-use std::ops::Range;
 use std::sync::Arc;
-
-// Rows `range` of `df`.
-fn rows(df: &DataFrame, range: Range<usize>) -> DataFrame {
-    let columns = df
-        .columns()
-        .iter()
-        .map(|s| s.with_data(s.data().slice(range.start, range.len())))
-        .collect();
-    DataFrame::new(columns).unwrap()
-}
 
 // `df` cut before each row of `cuts` (in order, repeats making empty
 // parts), each part aggregated with a table for `room` rows, merged.
@@ -32,7 +21,7 @@ fn in_parts(
     bounds.push(df.shape().0);
     let parts = bounds
         .windows(2)
-        .map(|w| partial(&rows(df, w[0]..w[1]), keys, options, aggs, room))
+        .map(|w| partial(&df.slice_rows(w[0]..w[1]), keys, options, aggs, room))
         .collect::<Result<Vec<_>, _>>()?;
     merge(&parts, keys, options, aggs)
 }

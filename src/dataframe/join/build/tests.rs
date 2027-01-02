@@ -6,20 +6,9 @@ use arrow::array::{
     ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
     TimestampNanosecondArray, UInt8Array, UInt64Array,
 };
-use std::ops::Range;
 use std::sync::Arc;
 
 const HOWS: [JoinType; 3] = [JoinType::Inner, JoinType::Left, JoinType::Outer];
-
-// Rows `range` of `df`.
-fn rows(df: &DataFrame, range: Range<usize>) -> DataFrame {
-    let columns = df
-        .columns()
-        .iter()
-        .map(|s| s.with_data(s.data().slice(range.start, range.len())))
-        .collect();
-    DataFrame::new(columns).unwrap()
-}
 
 // `left` cut before each row of `cuts`, each part joined with `right`
 // built once, stacked in order, then the unmatched rows of an outer
@@ -38,7 +27,7 @@ fn in_parts(
     bounds.push(left.shape().0);
     let mut parts = bounds
         .windows(2)
-        .map(|w| build.probe(&rows(left, w[0]..w[1])))
+        .map(|w| build.probe(&left.slice_rows(w[0]..w[1])))
         .collect::<Result<Vec<_>, _>>()?;
     parts.extend(build.unmatched()?);
     assert!(build.fits());
@@ -332,7 +321,7 @@ fn test_duplicate_keys_join_in_parts_like_the_reference() {
     ])
     .unwrap();
     check(&left, &right, (&["k"], &["k"]));
-    check(&left, &rows(&right, 0..0), (&["k"], &["k"]));
+    check(&left, &right.slice_rows(0..0), (&["k"], &["k"]));
 }
 
 #[test]
