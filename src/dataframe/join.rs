@@ -48,9 +48,10 @@
 //! ```
 pub(crate) mod build;
 
-use crate::utils::{KeyColumn, KeyDomain, NA_KEY, key_domain, nan_key, take_rows};
-use crate::{DataFrame, RusticFramesError, Series};
-use arrow::array::Array;
+use super::sort::ascending_order;
+use crate::utils::{KeyColumn, KeyDomain, NA_KEY, indices_to_u32, key_domain, nan_key, take_rows};
+use crate::{DataFrame, RusticFramesError, Series, SortOptions};
+use arrow::array::{Array, AsArray, UInt32Array};
 use arrow::datatypes::DataType;
 use build::{JoinBuild, RowPairs};
 
@@ -84,8 +85,11 @@ pub struct JoinOptions {
     /// `false`, NaN is a value: it matches NaN and never matches null.
     pub nan_is_null: bool,
     /// Sort the rows of an outer join by their keys (the default), as pandas
-    /// `merge(how="outer")` does. Not implemented yet: outer joins ignore it
-    /// and keep the left rows' order, then the unmatched right rows'.
+    /// `merge(how="outer")` does; see [`DataFrame::join_outer`] for the exact
+    /// order. When `false` they come in the order the join finds them, which
+    /// is cheaper: the left rows in order, each with its matching right rows
+    /// in theirs, then the right rows without a match in theirs. Inner and
+    /// left joins ignore it: they always keep the left rows' order.
     pub sort_outer: bool,
 }
 
@@ -127,9 +131,9 @@ impl JoinOptions {
     /// keys (`true`, the default, as in pandas) or leave them in the order of
     /// the left rows, then of the unmatched right rows (`false`).
     #[must_use]
-    pub fn sort_outer(self, sort_outer: bool) -> Self {
-        let _ = sort_outer;
-        todo!("M5: outer join order")
+    pub const fn sort_outer(mut self, sort_outer: bool) -> Self {
+        self.sort_outer = sort_outer;
+        self
     }
 }
 
@@ -454,9 +458,12 @@ fn check_keys<'l, 'r>(
 //    instead, probe it with the right side and sort the pairs back into
 //    this order (`swapped_pairs`).
 // 3. Take the columns (`join_columns`): left columns (null without a left
-//    row), outer key overlay, right columns renamed on collision.
+//    row), outer key overlay, right columns renamed on collision. An outer
+//    join is first put in key order, unless `sort_outer` is off
+//    (`sorted_outer_columns`).
 //
-// Complexity: O(L + R) to build and probe, plus O(output). Memory:
+// Complexity: O(L + R) to build and probe, plus O(output), plus the sort of
+// an outer join's rows. Memory:
 // proportional to the output row count.
 fn join_impl(
     left: &DataFrame,
@@ -495,6 +502,10 @@ fn join_impl(
             _ => pairs.into_arrays(),
         }
     };
+    if join_type == JoinType::Outer && options.sort_outer {
+        let on = (left_on, right_on);
+        return sorted_outer_columns(left, right, on, options, left_idx_array, right_idx_array);
+    }
     join_columns(
         left,
         right,
@@ -529,6 +540,70 @@ fn probe_blocks(build: &JoinBuild, left: &DataFrame) -> Result<RowPairs, RusticF
             .into_iter()
             .collect::<Result<_, RusticFramesError>>()?,
     ))
+}
+
+// Step 3 of `join_impl` for an outer join whose rows are sorted by key: the
+// joined frame of the row pairs `lefts` and `rights` (in the order of step
+// 2) in pandas' order. That is by the joined key columns, the first one
+// first, each ascending with its missing keys last, but first in a timestamp
+// column (pandas sorts `datetime64` keys as integers, and NaT is the
+// smallest one). Pairs with equal keys keep their order: left rows in order,
+// each with its right rows in theirs.
+//
+// The pairs are put in order once the key columns are joined, so the other
+// columns are gathered once.
+fn sorted_outer_columns(
+    left: &DataFrame,
+    right: &DataFrame,
+    (left_on, right_on): (&[&str], &[&str]),
+    options: JoinOptions,
+    mut lefts: UInt32Array,
+    mut rights: UInt32Array,
+) -> Result<DataFrame, RusticFramesError> {
+    let rows = lefts.len();
+    if rows >= u32::MAX as usize {
+        return Err(RusticFramesError::IndexOutOfBounds(rows));
+    }
+    let only = |df: &DataFrame, names: &[&str]| {
+        let columns = names.iter().map(|name| df.column(name).cloned());
+        DataFrame::new(columns.collect::<Result<_, _>>()?)
+    };
+    let (left_keys, right_keys) = (only(left, left_on)?, only(right, right_on)?);
+    let how = JoinType::Outer;
+    let mut keys = join_columns(
+        &left_keys,
+        &right_keys,
+        left_on,
+        right_on,
+        how,
+        &lefts,
+        &rights,
+    )?;
+    let by: Vec<(&Series, SortOptions)> = (keys.columns().iter())
+        .map(|key| {
+            let nulls_last = !matches!(key.dtype(), DataType::Timestamp(..));
+            let missing = SortOptions::new().nulls_last(nulls_last);
+            (key, missing.nan_is_null(options.nan_is_null))
+        })
+        .collect();
+    let order = ascending_order(&by, rows)?;
+    if !order.is_sorted() {
+        let order = indices_to_u32(&order)?;
+        keys = keys.take(&order)?;
+        for side in [&mut lefts, &mut rights] {
+            let sorted = arrow::compute::take(side, &order, None)?;
+            *side = sorted.as_primitive().clone();
+        }
+    }
+    // As a left join, which leaves the key columns to the left side's.
+    let how = JoinType::Left;
+    let mut joined = join_columns(left, right, left_on, right_on, how, &lefts, &rights)?;
+    for column in &mut joined.columns {
+        if let Some(i) = left_on.iter().position(|name| *name == column.name()) {
+            *column = keys.columns()[i].clone();
+        }
+    }
+    Ok(joined)
 }
 
 // Step 3 of `join_impl`: the joined frame whose i-th row joins left

@@ -440,6 +440,33 @@ impl SortOptions {
     }
 }
 
+// A column to sort by, whether ascending, and where its missing values go.
+type SortBy<'a> = (&'a Series, bool, SortOptions);
+
+// Row order of the stable lexicographic sort of `n` rows by the columns of
+// `by` (one at least; `n` must fit in u32).
+fn stable_order(by: &[SortBy], n: usize) -> Result<Vec<usize>, RusticFramesError> {
+    if let [(col, ascending, options)] = by[..] {
+        return Ok(sort_column(col, ascending, false, options)?.order);
+    }
+    let ranks = by
+        .iter()
+        .map(|&(col, ascending, options)| Ok(sort_column(col, ascending, true, options)?.ranks))
+        .collect::<Result<Vec<_>, RusticFramesError>>()?;
+    Ok(order_by_ranks(&ranks, n))
+}
+
+/// Row order of the stable ascending sort of `n` rows (which must fit in
+/// `u32`) by the columns of `by`, one at least, the first one first, each
+/// with options of its own.
+pub(super) fn ascending_order(
+    by: &[(&Series, SortOptions)],
+    n: usize,
+) -> Result<Vec<usize>, RusticFramesError> {
+    let by: Vec<SortBy> = by.iter().map(|&(col, o)| (col, true, o)).collect();
+    stable_order(&by, n)
+}
+
 impl DataFrame {
     /// Like [`DataFrame::sort_by_columns`], with [`SortOptions`].
     ///
@@ -586,17 +613,10 @@ impl DataFrame {
         options: SortOptions,
     ) -> Result<Vec<usize>, RusticFramesError> {
         let cols = self.sort_columns(by, "sort_by_columns")?;
-        let n = self.shape().0;
-
-        if let [col] = cols[..] {
-            return Ok(sort_column(col, by[0].1, false, options)?.order);
-        }
-        let ranks = cols
-            .iter()
-            .zip(by)
-            .map(|(col, (_, ascending))| Ok(sort_column(col, *ascending, true, options)?.ranks))
-            .collect::<Result<Vec<_>, RusticFramesError>>()?;
-        Ok(order_by_ranks(&ranks, n))
+        let by: Vec<SortBy> = (cols.into_iter().zip(by))
+            .map(|(col, &(_, ascending))| (col, ascending, options))
+            .collect();
+        stable_order(&by, self.shape().0)
     }
 
     // The columns named by `by`, after checking that there is at least one

@@ -223,7 +223,6 @@ fn pandas_cases() -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_outer_join_rows_come_in_pandas_order() {
     for (what, left, right, want) in pandas_cases() {
         let on: Vec<String> = left.iter().map(|k| k.name().to_string()).collect();
@@ -241,7 +240,6 @@ fn test_outer_join_rows_come_in_pandas_order() {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_sort_outer_off_keeps_the_left_rows_then_the_unmatched_right_ones() {
     let left = numbered(vec![Series::from("k", vec![3i64, 1, 2, 1])], "l");
     let right = numbered(vec![Series::from("k", vec![1i64, 4, 0, 1, 2])], "r");
@@ -259,7 +257,6 @@ fn test_sort_outer_off_keeps_the_left_rows_then_the_unmatched_right_ones() {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_missing_keys_that_do_not_match_are_sorted_too() {
     // There is no pandas for these options: missing keys still come last,
     // the left ones first, and NaN as a value above every number.
@@ -398,7 +395,6 @@ fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_sorted_outer_joins_are_the_found_rows_in_key_order_on_every_pool() {
     let mut rng = Lcg(29);
     let mut kinds: Vec<Vec<Kind>> = KINDS.iter().map(|&k| vec![k]).collect();

@@ -378,7 +378,6 @@ fn test_explain() {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_explain_shows_sort_outer_when_it_is_off() {
     let df = DataFrame::new(vec![Series::from("a", vec![1i32, 2])]).unwrap();
     let lf = df.lazy();

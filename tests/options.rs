@@ -127,7 +127,6 @@ fn agg_options_builder_sets_skipna() {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn join_options_builder_sets_sort_outer() {
     let d = JoinOptions::default();
     // pandas' default: an outer join's rows are sorted by key.

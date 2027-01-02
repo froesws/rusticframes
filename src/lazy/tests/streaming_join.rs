@@ -470,7 +470,6 @@ fn test_failing_join_inputs_give_the_eager_chains_error() {
 }
 
 #[test]
-#[ignore = "M5: outer join order not implemented yet"]
 fn test_sorted_outer_joins_over_streamed_chains_come_in_pandas_order() {
     // The keys and the row numbers pandas 3.0.3 gives for
     // `l.merge(r, on="k", how="outer")`, in every size of morsels, in memory

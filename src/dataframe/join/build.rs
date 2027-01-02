@@ -9,7 +9,9 @@
 //! over the whole left side, bit for bit: the same rows in the same order
 //! (each left row's matches in right-row order; for an outer join, then
 //! the right rows without a match in right-row order), names, dtypes and
-//! values, taken and cast by the eager join's code. Keys match as in the
+//! values, taken and cast by the eager join's code. An outer join whose
+//! rows are sorted by key (`JoinOptions::sort_outer`, the default) is not
+//! joined in parts: this is the order its rows are sorted from. Keys match as in the
 //! eager join: by exact value, null and NaN as [`JoinOptions`] says.
 //!
 //! The eager join probes a build of its right side in blocks, or, when

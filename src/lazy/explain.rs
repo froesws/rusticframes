@@ -86,6 +86,7 @@ fn line(plan: &LogicalPlan) -> String {
                 non_default(&[
                     ("nulls_equal", options.nulls_equal, default.nulls_equal),
                     ("nan_is_null", options.nan_is_null, default.nan_is_null),
+                    ("sort_outer", options.sort_outer, default.sort_outer),
                 ])
             )
         }

@@ -11,8 +11,10 @@
 //! [`stream`](super::stream)), which still calls `apply`, once per morsel
 //! and step, aggregates, sorts or selects each morsel's rows with the
 //! eager code, and joins each with a table built once on the join's right
-//! input. A head stops once it has its rows when no step under it can
-//! fail on values.
+//! input. An outer join whose rows are sorted by key (`sort_outer`, the
+//! default) is not part of a chain: like a concat it runs over its whole
+//! inputs, and the chain above it starts from its result. A head stops once
+//! it has its rows when no step under it can fail on values.
 
 use super::optimize::{OptimizeOptions, optimize};
 use super::plan::LogicalPlan;
@@ -179,6 +181,14 @@ fn walk(plan: &LogicalPlan, mode: Mode, nested: usize) -> Result<DataFrame, Rust
                     todo.push(Step::Visit(source));
                 }
             }
+            // A join that is not in a pipeline: its inputs in parallel.
+            Step::Visit(node @ LogicalPlan::Join { left, right, .. })
+                if matches!(mode, Mode::Stream(..)) && nested < MAX_NESTED =>
+            {
+                let inner = |plan: &LogicalPlan| walk(plan, mode, nested + 1);
+                let (left, right) = join(|| inner(left), || inner(right));
+                results.push(apply(node, vec![left?, right?])?);
+            }
             Step::Visit(node) => {
                 todo.push(Step::Apply(node));
                 // Pushed in reverse, so the leftmost input runs first.
@@ -238,9 +248,14 @@ fn ends_pipeline(node: &LogicalPlan) -> bool {
 }
 
 // Whether `node` is a step of a pipeline over its first input: a pipeline
-// step, or a join, which streams its left input.
+// step, or a join, which streams its left input; but not an outer join
+// sorted by its keys, whose first row may come from the last row of either
+// input.
 fn in_pipeline(node: &LogicalPlan) -> bool {
-    stream::streams(node) || matches!(node, LogicalPlan::Join { .. })
+    match node {
+        LogicalPlan::Join { how, options, .. } => *how != JoinType::Outer || !options.sort_outer,
+        _ => stream::streams(node),
+    }
 }
 
 // The pipeline steps and joins that end at `top`, in the order they apply

@@ -12,7 +12,8 @@
 //! which joins each morsel with its right input's rows (see [`over`]):
 //! its build ([`JoinBuild`]) is made once, and gives each morsel's rows in
 //! the eager join's order; an outer join's unmatched right rows come
-//! after every morsel's, as in the eager join.
+//! after every morsel's, as in the eager join with `sort_outer` off (with it
+//! on, an outer join is never a step of a chain).
 //!
 //! A pipeline ends in one of five ways ([`End`]). Its morsels' rows are
 //! stacked in morsel order by a [`Collector`]: the result is the eager
