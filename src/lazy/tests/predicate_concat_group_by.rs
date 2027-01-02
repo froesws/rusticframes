@@ -371,6 +371,27 @@ fn test_a_group_by_that_may_fail_stops_the_filter() {
     );
 }
 
+// Keys `k` and a boolean column (with a null) to sum.
+fn flags() -> DataFrame {
+    DataFrame::new(vec![
+        Series::from("k", vec!["x", "y", "x", "y"]),
+        Series::from("b", vec![Some(true), Some(true), None, Some(false)]),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn test_a_filter_on_the_key_above_a_boolean_sum_matches_eager() {
+    let p = col("k").eq(lit("y"));
+    super::check_optimized(
+        &flags().lazy().group_by("k").sum("b").filter(p.clone()),
+        flags()
+            .group_by("k")
+            .and_then(|g| g.sum("b"))
+            .and_then(|d| d.filter(p.clone())),
+    );
+}
+
 #[test]
 fn test_group_by_pushdown_matches_eager_for_every_key_dtype() {
     let cases = [
