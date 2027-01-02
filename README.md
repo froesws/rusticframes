@@ -117,10 +117,21 @@ a float gives `Float64` (`Float32` for an 8 or 16-bit integer with a `Float32`).
 pandas. Every integer width is accepted and the result keeps the operands'
 type: `UInt8` with `UInt8` gives `UInt8`, `Int8` with `UInt8` gives `Int16`.
 
-A result outside the integer type is an `ArithmeticOverflow`, where pandas
-wraps: `200 + 100` in `UInt8`, or a negative difference of unsigned columns.
+**Integer overflow is an error, unlike in pandas.** pandas and numpy wrap
+silently; here, in every integer width, a result outside the type of the
+operation is an `ArithmeticOverflow` that names the first failing row, as in
+Arrow's checked arithmetic. There is no option to wrap:
 
-Differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
+| Operation | pandas / numpy | RusticFrames |
+|-----------|----------------|--------------|
+| `UInt8`: `3 - 5` | `254` | `ArithmeticOverflow` |
+| `UInt8`: `200 + 100` | `44` | `ArithmeticOverflow` |
+| `Int32`: `i32::MAX + i32::MAX` | `-2` | `ArithmeticOverflow` |
+
+So a difference of unsigned columns that goes below zero in any row is an
+error. Rows with a null never are.
+
+Other differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
 `TypeMismatch` (numpy 2 rounds the literal) and a `Float32` column compared with
 that literal runs in `Float64` (so `16777216f32 != 16777217`, where numpy says
 equal); an `Int64` literal that does not fit the column's type is compared in

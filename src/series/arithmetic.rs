@@ -15,10 +15,16 @@
 //! `Float64`, so, as in pandas, their values above 2^53 are rounded.
 //!
 //! Null values propagate: `null + x = null`, `null / x = null`, etc.
-//! An integer result outside its type returns
-//! [`RusticFramesError::ArithmeticOverflow`], where pandas wraps: `200 + 100`
-//! in `UInt8`, or a negative difference in any unsigned type.
 //! Division or modulo by zero returns [`RusticFramesError::DivisionByZero`].
+//!
+//! # Integer overflow is an error, unlike in pandas
+//!
+//! pandas and numpy wrap integer results silently: `3 - 5` in `uint8` is
+//! `254`, and `i32::MAX + i32::MAX` in `int32` is `-2`. Here, in every integer
+//! width, a result outside the type of the operation returns
+//! [`RusticFramesError::ArithmeticOverflow`] with the first failing row, as in
+//! Arrow's checked arithmetic. An unsigned difference that goes below zero is
+//! therefore an error. Null rows never are, and there is no option to wrap.
 //!
 //! The element-wise work runs in the vectorized kernels of `crate::kernels`
 //! (SSE2 to AVX-512 chosen at runtime, blocks spread across threads with the
@@ -64,6 +70,10 @@ impl Series {
 
     /// Element-wise subtraction: `self[i] - other[i]`.
     ///
+    /// A difference below zero in an unsigned type is a
+    /// [`RusticFramesError::ArithmeticOverflow`]; pandas wraps instead (see the
+    /// [module documentation](crate::series::arithmetic)).
+    ///
     /// # Examples
     ///
     /// ```
@@ -73,6 +83,10 @@ impl Series {
     /// let b = Series::from("b", vec![3i32, 5]);
     /// let c = a.subtract(&b).unwrap();
     /// assert_eq!(c.len(), 2);
+    ///
+    /// // 254 in pandas, an error here.
+    /// let (three, five) = (Series::from("x", vec![3u8]), Series::from("y", vec![5u8]));
+    /// assert!(three.subtract(&five).is_err());
     /// ```
     pub fn subtract(&self, other: &Series) -> Result<Series, RusticFramesError> {
         binary_op(self, other, Op::Sub)

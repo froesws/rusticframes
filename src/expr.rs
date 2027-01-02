@@ -29,7 +29,7 @@
 //! [`RusticFramesError::DivisionByZero`] and `%` is integer-only. The result
 //! has the operands' type, narrow or unsigned ones included: `UInt8` columns
 //! add up to a `UInt8` one, and a sum above 255 or a negative difference is an
-//! overflow.
+//! overflow error, where pandas and numpy wrap.
 //!
 //! `/` is pandas' true division instead: two integer operands (of any
 //! widths) are both converted to `Float64`, two operands with a float are
@@ -56,7 +56,7 @@
 //! would keep `float32`), as `col("i32") + (lit(1) + lit(2))` is `Int64`
 //! (pandas keeps `int32`).
 //!
-//! Differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
+//! Other differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
 //! [`RusticFramesError::TypeMismatch`] (numpy 2 rounds the literal), and a
 //! `Float32` column compared with that literal runs in `Float64`, so
 //! `16777216f32 != 16777217` where numpy says equal; an `Int64` literal that
