@@ -39,8 +39,8 @@ impl Series {
 
     /// Fills null values with the corresponding value from another `Series`.
     ///
-    /// Both `Series` must have the same length and data type.
-    /// Supports `Int32`, `Float64`, `Date32`, `Date64`, and `Timestamp(Millisecond)`.
+    /// Both `Series` must have the same length and data type, which can be any
+    /// one: every integer width, floats, strings, booleans, dates, timestamps.
     ///
     /// # Examples
     ///
@@ -74,8 +74,7 @@ impl Series {
 
     /// Removes all null values, returning a shorter `Series`.
     ///
-    /// Supports `Int32`, `Float64`, `Utf8`, `Date32`, `Date64`,
-    /// and `Timestamp(Millisecond)`.
+    /// Supports every data type. NaN is a value, not a null.
     ///
     /// # Examples
     ///

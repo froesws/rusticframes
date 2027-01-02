@@ -114,8 +114,11 @@ Operands of two different numeric types are promoted like pandas: `Int32` with
 `Int64` gives `Int64`, `Int32` with `UInt32` gives `Int64`, and an integer with
 a float gives `Float64` (`Float32` for an 8 or 16-bit integer with a `Float32`).
 `Int64` with `UInt64` gives `Float64`, which rounds values above 2^53, as in
-pandas. Arithmetic runs in `Int32`, `Int64`, `Float32` and `Float64`; operands
-that meet in another type (`Int8` with `Int16`) are a `TypeMismatch`.
+pandas. Every integer width is accepted and the result keeps the operands'
+type: `UInt8` with `UInt8` gives `UInt8`, `Int8` with `UInt8` gives `Int16`.
+
+A result outside the integer type is an `ArithmeticOverflow`, where pandas
+wraps: `200 + 100` in `UInt8`, or a negative difference of unsigned columns.
 
 Differences from pandas that remain: `Float32` column `+ lit(16777217)` is a
 `TypeMismatch` (numpy 2 rounds the literal) and a `Float32` column compared with
@@ -771,14 +774,14 @@ match df.column("missing_column") {
 
 | Arrow Type | Rust Type | Filter | Sort | Shuffle | Arithmetic | Aggregation |
 |---|---|---|---|---|---|---|
-| `Int8` | `i8` | ✓ | ✓ | ✓ | — | ✓ |
-| `Int16` | `i16` | ✓ | ✓ | ✓ | — | ✓ |
+| `Int8` | `i8` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `Int16` | `i16` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `Int32` | `i32` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `Int64` | `i64` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `UInt8` | `u8` | ✓ | ✓ | ✓ | — | ✓ |
-| `UInt16` | `u16` | ✓ | ✓ | ✓ | — | ✓ |
-| `UInt32` | `u32` | ✓ | ✓ | ✓ | — | ✓ |
-| `UInt64` | `u64` | ✓ | ✓ | ✓ | — | ✓ |
+| `UInt8` | `u8` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `UInt16` | `u16` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `UInt32` | `u32` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `UInt64` | `u64` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `Float32` | `f32` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
 | `Float64` | `f64` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
 | `Utf8` | `&str` / `String` | ✓ | ✓ | ✓ | — | `min`/`max` |

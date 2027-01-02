@@ -1,20 +1,23 @@
 //! Element-wise arithmetic on `Series`.
 //!
-//! All operations require both operands to have the same length. They run in
-//! `Int32`, `Int64`, `Float32` or `Float64` (`modulo` in the integer ones).
-//! Operands of two different numeric types are converted to their common type
-//! first, as in pandas: the wider of two signed or two unsigned integers, the
-//! narrowest signed type that holds a signed and an unsigned one, `Float32`
-//! for an 8 or 16-bit integer with a `Float32`, and `Float64` for any other
-//! pair with a float. If the operation does not run in that type (`Int8` with
-//! `Int16`), or an operand is not a number, the result is
-//! [`RusticFramesError::TypeMismatch`].
+//! All operations require both operands to have the same length. They take
+//! every integer width, `Float32` and `Float64` (`modulo` only the integers),
+//! and the result has the type of the operands: `UInt8` with `UInt8` gives
+//! `UInt8`. Operands of two different numeric types are converted to their
+//! common type first, as in pandas: the wider of two signed or two unsigned
+//! integers, the narrowest signed type that holds a signed and an unsigned one
+//! (`Int8` with `UInt8` gives `Int16`), `Float32` for an 8 or 16-bit integer
+//! with a `Float32`, and `Float64` for any other pair with a float. If an
+//! operand is not a number, or the common type of a `modulo` is a float, the
+//! result is [`RusticFramesError::TypeMismatch`].
 //!
 //! A signed integer and a `UInt64` have no common integer type and meet in
 //! `Float64`, so, as in pandas, their values above 2^53 are rounded.
 //!
 //! Null values propagate: `null + x = null`, `null / x = null`, etc.
-//! Integer overflow returns [`RusticFramesError::ArithmeticOverflow`].
+//! An integer result outside its type returns
+//! [`RusticFramesError::ArithmeticOverflow`], where pandas wraps: `200 + 100`
+//! in `UInt8`, or a negative difference in any unsigned type.
 //! Division or modulo by zero returns [`RusticFramesError::DivisionByZero`].
 //!
 //! The element-wise work runs in the vectorized kernels of `crate::kernels`
@@ -34,10 +37,10 @@ use std::sync::Arc;
 impl Series {
     /// Element-wise addition: `self[i] + other[i]`.
     ///
-    /// Both `Series` must have the same length. Supports `Int32`, `Int64`,
-    /// `Float32`, and `Float64`, and two different numeric types whose common
-    /// type is one of these (`Int32` with `Int64` gives `Int64`), as in
-    /// pandas; see the [module documentation](crate::series::arithmetic).
+    /// Both `Series` must have the same length. Supports every integer width,
+    /// `Float32` and `Float64`; two different numeric types are added in their
+    /// common type (`Int32` with `Int64` gives `Int64`), as in pandas; see the
+    /// [module documentation](crate::series::arithmetic).
     ///
     /// # Examples
     ///
@@ -48,6 +51,12 @@ impl Series {
     /// let b = Series::from("b", vec![4i32, 5, 6]);
     /// let c = a.add(&b).unwrap();
     /// assert_eq!(c.len(), 3);
+    ///
+    /// // The result keeps the type, and one outside it is an error.
+    /// let bytes = Series::from("u", vec![200u8, 7]);
+    /// let sum = bytes.add(&Series::from("v", vec![55u8, 1])).unwrap();
+    /// assert_eq!(sum, Series::from("u + v", vec![255u8, 8]));
+    /// assert!(bytes.add(&bytes).is_err());
     /// ```
     pub fn add(&self, other: &Series) -> Result<Series, RusticFramesError> {
         binary_op(self, other, Op::Add)
@@ -103,8 +112,9 @@ impl Series {
         binary_op(self, other, Op::Div)
     }
 
-    /// Element-wise modulo: `self[i] % other[i]`. Supports `Int32` and `Int64`
-    /// (and the two together, promoted to `Int64`); floats are a type error.
+    /// Element-wise modulo: `self[i] % other[i]`. Supports every integer width
+    /// (two different ones in their common type); floats are a type error, and
+    /// so is a signed integer with a `UInt64`, whose common type is `Float64`.
     ///
     /// Uses Rust's `%` remainder operator, which for negative values produces
     /// negative results (e.g. `-10 % 3 == -1`). This is NOT the mathematical

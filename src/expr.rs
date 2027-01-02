@@ -26,10 +26,10 @@
 //! are converted to their common type as in pandas (see
 //! [`crate::series::arithmetic`]), nulls propagate, overflow is
 //! [`RusticFramesError::ArithmeticOverflow`], a zero divisor in `%` is
-//! [`RusticFramesError::DivisionByZero`] and `%` is integer-only. Series
-//! arithmetic runs in `Int32`, `Int64`, `Float32` and `Float64`, so operands
-//! that meet in another type (`Int8` with `Int8` or `Int16`) give
-//! [`RusticFramesError::TypeMismatch`].
+//! [`RusticFramesError::DivisionByZero`] and `%` is integer-only. The result
+//! has the operands' type, narrow or unsigned ones included: `UInt8` columns
+//! add up to a `UInt8` one, and a sum above 255 or a negative difference is an
+//! overflow.
 //!
 //! `/` is pandas' true division instead: two integer operands (of any
 //! widths) are both converted to `Float64`, two operands with a float are
