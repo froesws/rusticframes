@@ -32,8 +32,11 @@
 //! pandas wraps), `Float32` to `Float32` and `Float64` to `Float64`; groups
 //! without a valid value sum to 0. `mean` returns a `Float64` column. `sum`
 //! and `mean` skip NaN values like nulls, as pandas does, unless
-//! [`AggOptions::skipna`] is `false`. `min` and `max` keep the aggregated
-//! column's data type and skip NaN. A group without a valid value gives NaN
+//! [`AggOptions::skipna`] is `false`. The sum of a boolean column is an
+//! `Int64` count of its true values (0 for a group without one). `min` and
+//! `max` keep the aggregated column's data type and skip NaN; they also take
+//! boolean (false before true) and string columns (by code point), null for
+//! a group without a value. A group without a valid value gives NaN
 //! in a float column, as in pandas, and null in any other;
 //! `AggOptions::all_missing_null(true)` gives null for floats too, as Arrow
 //! does. `count` counts the values of a column that are not missing (null,
@@ -198,6 +201,62 @@ where
         }
     });
     best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
+}
+
+// `group_arg_extremes` for values that are compared whole: the booleans
+// and strings of `arr`, read by `value`. A group without a valid value has
+// `None`; ties keep the first row.
+fn group_arg_extremes_by<V: PartialOrd + Copy>(
+    groups: &Groups,
+    arr: &dyn arrow::array::Array,
+    is_max: bool,
+    value: impl Fn(usize) -> V,
+) -> Vec<Option<usize>> {
+    let mut best: Vec<Option<(usize, V)>> = vec![None; groups.len()];
+    groups.for_each_valid(arr, |g, row| {
+        let v = value(row);
+        let better = match best[g] {
+            None => true,
+            Some((_, b)) => {
+                if is_max {
+                    v > b
+                } else {
+                    v < b
+                }
+            }
+        };
+        if better {
+            best[g] = Some((row, v));
+        }
+    });
+    best.into_iter().map(|b| b.map(|(row, _)| row)).collect()
+}
+
+// The winning row of each group for `min` or, with `is_max`, `max` of
+// `column`: numbers, dates and timestamps by native value, booleans (false
+// first) and strings (by bytes, which is code point order).
+fn group_winners(
+    groups: &Groups,
+    column: &Series,
+    is_max: bool,
+) -> Result<Vec<Option<usize>>, RusticFramesError> {
+    use arrow::array::{BooleanArray, StringArray};
+    match column.dtype() {
+        DataType::Boolean => {
+            let a = column.downcast::<BooleanArray>()?;
+            Ok(group_arg_extremes_by(groups, a, is_max, |row| a.value(row)))
+        }
+        DataType::Utf8 => {
+            let a = column.downcast::<StringArray>()?;
+            Ok(group_arg_extremes_by(groups, a, is_max, |row| a.value(row)))
+        }
+        dtype => with_primitive_type!(
+            dtype,
+            number | temporal,
+            |T| Ok(group_arg_extremes(groups, column.primitive::<T>()?, is_max)),
+            Err(unsupported(if is_max { "max()" } else { "min()" }, dtype))
+        ),
+    }
 }
 
 // The column `column` of an aggregate `agg`, with NaN for the nulls of a
@@ -770,15 +829,7 @@ impl GroupedDataFrame {
         name: &str,
     ) -> Result<Series, RusticFramesError> {
         let agg_col = self.dataframe.column(column_name)?;
-        let winners = with_primitive_type!(
-            agg_col.dtype(),
-            number | temporal,
-            |T| group_arg_extremes(&self.groups, agg_col.primitive::<T>()?, is_max),
-            return Err(unsupported(
-                if is_max { "max()" } else { "min()" },
-                agg_col.dtype()
-            ))
-        );
+        let winners = group_winners(&self.groups, agg_col, is_max)?;
         let idx = crate::utils::opt_indices_to_u32(&winners)?;
         let values = crate::utils::take_rows(agg_col.data().as_ref(), &idx)?;
         Ok(agg_col.derived(name, values))
@@ -1011,11 +1062,12 @@ impl GroupedDataFrame {
         self.agg_one(AggExpr::size())
     }
 
-    /// Computes the sum of a numeric column for each group.
+    /// Computes the sum of a numeric or boolean column for each group.
     ///
-    /// Supports every integer width, `Float32` and `Float64` columns. The
-    /// result column is `Int64` for signed integers and `UInt64` for unsigned
-    /// ones, summed exactly (no rounding through `f64`), `Float32` for
+    /// Supports every integer width, `Float32`, `Float64` and `Boolean`
+    /// columns. The result column is `Int64` for signed integers and for
+    /// booleans (the number of true values, 0 for a group without one) and
+    /// `UInt64` for unsigned ones, summed exactly (no rounding through `f64`), `Float32` for
     /// `Float32` and `Float64` for `Float64`. NaN values are skipped like
     /// nulls, as in pandas, so a group with only nulls and NaN sums to 0;
     /// [`GroupedDataFrame::sum_with`] lets NaN propagate instead.
@@ -1038,6 +1090,13 @@ impl GroupedDataFrame {
     /// // a=40, b=20, as an exact Int64 column
     /// assert_eq!(result.shape().0, 2);
     /// assert_eq!(result.column("val_sum").unwrap().dtype(), &arrow::datatypes::DataType::Int64);
+    ///
+    /// // A boolean column sums to the number of true values.
+    /// let flag = Series::from("flag", vec![true, false, true]);
+    /// let df = DataFrame::new(vec![Series::from("cat", vec!["a", "b", "a"]), flag]).unwrap();
+    /// let counts = df.group_by("cat").unwrap().sum("flag").unwrap();
+    /// assert_eq!(counts.row(0).unwrap(), ["a", "2"]);
+    /// assert_eq!(counts.row(1).unwrap(), ["b", "0"]);
     /// ```
     pub fn sum(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.sum_with(column_name, AggOptions::new())
@@ -1132,9 +1191,11 @@ impl GroupedDataFrame {
         self.agg_one(AggExpr::mean_with(column_name, options))
     }
 
-    /// Computes the minimum value of a numeric or date column for each group.
+    /// Computes the minimum value of a numeric, date, boolean or string column
+    /// for each group.
     ///
-    /// Supports all integer, float, date, and timestamp types. The result
+    /// Supports all integer, float, date, timestamp, `Boolean` (false before
+    /// true) and `Utf8` (by code point) types. The result
     /// column keeps the input data type (dates stay dates, `Int64` stays
     /// exact). NaN values are ignored. A group with no valid value is NaN
     /// in a float column, as in pandas, and null in the others;
@@ -1152,14 +1213,23 @@ impl GroupedDataFrame {
     /// let grouped = df.group_by("cat").unwrap();
     /// let result = grouped.min("val").unwrap();
     /// assert_eq!(result.shape().0, 2);
+    ///
+    /// // Strings and booleans too; a group without a value is null.
+    /// let names = Series::from("name", vec![Some("b"), Some("a"), None]);
+    /// let df = DataFrame::new(vec![Series::from("cat", vec!["x", "x", "y"]), names]).unwrap();
+    /// let lo = df.group_by("cat").unwrap().min("name").unwrap();
+    /// assert_eq!(lo.row(0).unwrap(), ["x", "a"]);
+    /// assert_eq!(lo.row(1).unwrap(), ["y", "null"]);
     /// ```
     pub fn min(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.agg_one(AggExpr::min(column_name))
     }
 
-    /// Computes the maximum value of a numeric or date column for each group.
+    /// Computes the maximum value of a numeric, date, boolean or string column
+    /// for each group.
     ///
-    /// Supports all integer, float, date, and timestamp types. The result
+    /// Supports all integer, float, date, timestamp, `Boolean` (false before
+    /// true) and `Utf8` (by code point) types. The result
     /// column keeps the input data type (dates stay dates, `Int64` stays
     /// exact). NaN values are ignored. A group with no valid value is NaN
     /// in a float column, as in pandas, and null in the others;
@@ -1177,6 +1247,13 @@ impl GroupedDataFrame {
     /// let grouped = df.group_by("cat").unwrap();
     /// let result = grouped.max("val").unwrap();
     /// assert_eq!(result.shape().0, 2);
+    ///
+    /// // Booleans: true after false.
+    /// let flag = Series::from("flag", vec![false, true, false]);
+    /// let df = DataFrame::new(vec![Series::from("cat", vec!["x", "x", "y"]), flag]).unwrap();
+    /// let hi = df.group_by("cat").unwrap().max("flag").unwrap();
+    /// assert_eq!(hi.row(0).unwrap(), ["x", "true"]);
+    /// assert_eq!(hi.row(1).unwrap(), ["y", "false"]);
     /// ```
     pub fn max(&self, column_name: &str) -> Result<DataFrame, RusticFramesError> {
         self.agg_one(AggExpr::max(column_name))

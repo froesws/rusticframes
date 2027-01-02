@@ -276,12 +276,12 @@ fn test_group_bys_of_strings_stream_like_eager() {
             }
         }
     }
-    // No minimum of strings, a key or not: the eager error.
+    // The minimum of strings and booleans, a key or not.
     for name in ["mode", "flag"] {
         let lf = scan().filter(col("k").gt(lit(0))).group_by("mode");
         let eager = eager.filter(col("k").gt(lit(0))).unwrap();
         let eager = eager.group_by("mode").unwrap().min(name);
-        assert!(eager.is_err());
+        assert!(eager.is_ok());
         for options in [OptimizeOptions::default(), OptimizeOptions::none()] {
             let whole = assert_streams_like_whole_steps(&lf.min(name), options, &SIZES);
             assert_same_outcome(&whole, &eager, "whole steps against eager", false);

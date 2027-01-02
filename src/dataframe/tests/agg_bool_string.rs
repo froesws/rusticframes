@@ -49,7 +49,6 @@ fn options() -> [AggOptions; 3] {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_grouped_sum_of_booleans_is_an_int64_count_of_true() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -65,7 +64,6 @@ fn test_grouped_sum_of_booleans_is_an_int64_count_of_true() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_grouped_min_max_of_booleans_keep_the_dtype() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -80,7 +78,6 @@ fn test_grouped_min_max_of_booleans_keep_the_dtype() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_grouped_min_max_of_strings_follow_code_point_order() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -95,7 +92,6 @@ fn test_grouped_min_max_of_strings_follow_code_point_order() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_agg_gives_the_columns_of_the_single_methods() {
     let df = frame();
     let g = df.group_by("k").unwrap();
@@ -142,7 +138,6 @@ fn ints(values: &[i64]) -> ArrayRef {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_missing_keys_group_like_any_other_column() {
     // `dropna(false)` keeps the null key as a last group of its own.
     let df = DataFrame::new(vec![
@@ -175,7 +170,6 @@ fn test_missing_keys_group_like_any_other_column() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_several_keys_and_empty_frames() {
     let df = DataFrame::new(vec![
         Series::from("a", vec![1i32, 1, 2, 1]),
@@ -215,7 +209,6 @@ fn test_several_keys_and_empty_frames() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_a_large_grouped_column_matches_a_reference() {
     // Above the parallel thresholds, with 1000 groups.
     let n = 200_000usize;

@@ -24,11 +24,11 @@
 
 use super::{
     AggExpr, AggKind, CountMode, DataFrame, GroupByOptions, GroupedDataFrame, RusticFramesError,
-    Series, group_arg_extremes, group_sum_counts, group_sums, group_sums_exact,
+    Series, group_sum_counts, group_sums, group_sums_exact, group_winners,
 };
 use crate::dtype::{unsupported, with_primitive_type};
 use arrow::array::{
-    Array, ArrayRef, AsArray, Float64Array, Int64Array, PrimitiveArray, UInt64Array,
+    Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, PrimitiveArray, UInt64Array,
 };
 use arrow::datatypes::{DataType, Float32Type, Float64Type, Int64Type, UInt64Type};
 use std::sync::Arc;
@@ -138,6 +138,15 @@ impl GroupedDataFrame {
                 };
                 let skipna = agg.options.skipna;
                 match dtype {
+                    // The number of true values per group, nulls skipped.
+                    DataType::Boolean => {
+                        let arr = col.downcast::<BooleanArray>()?;
+                        let mut totals = vec![0i64; self.groups.len()];
+                        self.groups.for_each_valid(arr, |g, row| {
+                            totals[g] += i64::from(arr.value(row));
+                        });
+                        State::Exact(Arc::new(Int64Array::from(totals)))
+                    }
                     DataType::Float32 => float(
                         group_sums(&self.groups, col.primitive::<Float32Type>()?, skipna),
                         true,
@@ -329,12 +338,7 @@ impl State {
             }
             State::Extreme(column) => {
                 let is_max = agg.kind == AggKind::Max;
-                let winners = with_primitive_type!(
-                    column.dtype(),
-                    number | temporal,
-                    |T| group_arg_extremes(groups, column.primitive::<T>()?, is_max),
-                    return Err(mismatch())
-                );
+                let winners = group_winners(groups, &column, is_max)?;
                 let idx = crate::utils::opt_indices_to_u32(&winners)?;
                 let values = crate::utils::take_rows(column.data().as_ref(), &idx)?;
                 State::Extreme(column.with_data(values))

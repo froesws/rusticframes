@@ -291,8 +291,6 @@ fn test_errors_are_those_of_the_single_methods() {
         (AggExpr::max("nope"), g.max("nope")),
         (AggExpr::sum("s"), g.sum("s")),
         (AggExpr::mean("s"), g.mean("s")),
-        (AggExpr::min("s"), g.min("s")),
-        (AggExpr::max("s"), g.max("s")),
         (AggExpr::sum("d"), g.sum("d")),
         (AggExpr::mean("d"), g.mean("d")),
     ];

@@ -81,7 +81,6 @@ fn assert_values(eager: &DataFrame) {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_lazy_group_by_of_booleans_and_strings_matches_eager() {
     let df = frame();
     for o in options() {
@@ -122,7 +121,6 @@ fn test_lazy_group_by_of_booleans_and_strings_matches_eager() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_streamed_group_by_of_booleans_and_strings_matches_eager() {
     let df = frame();
     for o in options() {
@@ -140,7 +138,6 @@ fn test_streamed_group_by_of_booleans_and_strings_matches_eager() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_streamed_parquet_scan_of_booleans_and_strings_matches_eager() {
     let df = frame();
     for (group_rows, offset_index) in [(3, true), (7, false), (20, true)] {
@@ -163,7 +160,6 @@ fn test_streamed_parquet_scan_of_booleans_and_strings_matches_eager() {
 // any thread count, with every rewrite and with none, and with the rows
 // in reverse order.
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_merged_morsels_of_nulls_change_nothing() {
     let mut reversed = BOOL_STRING_ROWS;
     reversed.reverse();

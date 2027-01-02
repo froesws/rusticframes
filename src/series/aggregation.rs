@@ -1,6 +1,8 @@
 //! # Aggregation and statistical operations on `Series`.
 //!
-//! All functions ignore null values, and `sum`, `mean`, `std` and `var` also
+//! All functions ignore null values, `sum` also counts the true values of a
+//! boolean column, `min` and `max` also take boolean and string columns (as
+//! pandas does), and `sum`, `mean`, `std` and `var` also
 //! skip NaN, like pandas' default `skipna=True` ([`AggOptions`] lets NaN
 //! propagate instead, as in Arrow). Standard deviation and variance use
 //! the **sample** formula (n-1 denominator), computed in two passes (mean,
@@ -17,6 +19,7 @@ use crate::kernels::agg::{self, IntSum};
 use crate::kernels::simd_level;
 use crate::scalar::ScalarValue;
 use crate::series::Series;
+use arrow::array::{BooleanArray, StringArray};
 use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 /// Options for [`Series::sum_with`], [`Series::mean_with`],
@@ -178,6 +181,9 @@ impl Series {
     /// rounded to `f32` once at the end) and `Float64` gives
     /// [`ScalarValue::Float64`].
     ///
+    /// A `Boolean` column gives [`ScalarValue::Int64`], the number of true
+    /// values (nulls are skipped), like pandas.
+    ///
     /// NaN values in float columns are skipped like nulls, as in pandas, so
     /// an empty column, or one with only nulls and NaN, sums to zero of the
     /// result type (pandas `min_count=0`). A float sum starts from `+0.0`,
@@ -188,7 +194,8 @@ impl Series {
     ///
     /// A total outside the range of `i64` (or `u64`) returns
     /// [`RusticFramesError::ArithmeticOverflow`], as `Series` arithmetic
-    /// does. pandas silently wraps such a sum. Any other dtype returns
+    /// does. pandas silently wraps such a sum. Any other dtype
+    /// (strings included, which pandas concatenates) returns
     /// [`RusticFramesError::OperationNotSupported`]. Use [`Series::mean`]
     /// when only an `f64` is needed: it never overflows.
     ///
@@ -213,6 +220,10 @@ impl Series {
     /// // pandas wraps an overflowing sum; this errors.
     /// let over = Series::from("o", vec![i64::MAX, 1]);
     /// assert!(over.sum().is_err());
+    ///
+    /// // The sum of booleans counts the true values.
+    /// let flags = Series::from("f", vec![Some(true), None, Some(true), Some(false)]);
+    /// assert_eq!(flags.sum().unwrap(), ScalarValue::Int64(2));
     /// ```
     pub fn sum(&self) -> Result<ScalarValue, RusticFramesError> {
         self.sum_with(AggOptions::new())
@@ -257,6 +268,11 @@ impl Series {
                     DataType::Float64 => {
                         Ok(ScalarValue::Float64(self.float_sum(options.skipna)?.0))
                     }
+                    // The number of true values, nulls skipped (there is no
+                    // NaN, so `skipna` changes nothing, as for integers).
+                    DataType::Boolean => Ok(ScalarValue::Int64(
+                        self.downcast::<BooleanArray>()?.true_count() as i64,
+                    )),
                     _ => Err(unsupported("sum()", dtype)),
                 }
             )
@@ -384,8 +400,10 @@ impl Series {
     /// Minimum non-null value, in the column's own type.
     ///
     /// Supports every integer width, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The result
-    /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
+    /// `Date64`, `Timestamp` (any unit or timezone), `Boolean` (false before
+    /// true) and `Utf8` (by code point, the empty string a value) columns,
+    /// as pandas does. The result is a [`ScalarValue`] of the column's own
+    /// type, so `Int64`/`UInt64`
     /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
     /// its unit and timezone (pandas keeps the dtype too). NaN values are
     /// ignored; a float column with no value (empty, or only nulls and
@@ -406,6 +424,12 @@ impl Series {
     ///
     /// let none = Series::from("n", vec![None::<i32>, None]);
     /// assert_eq!(none.min().unwrap(), ScalarValue::Null);
+    ///
+    /// // Strings compare by code point, false comes before true.
+    /// let words = Series::from("w", vec![Some("b"), None, Some("a"), Some("")]);
+    /// assert_eq!(words.min().unwrap(), ScalarValue::from(""));
+    /// let flags = Series::from("f", vec![true, false]);
+    /// assert_eq!(flags.min().unwrap(), ScalarValue::Boolean(false));
     /// ```
     pub fn min(&self) -> Result<ScalarValue, RusticFramesError> {
         self.min_max(false, AggOptions::new())
@@ -452,8 +476,10 @@ impl Series {
     /// Maximum non-null value, in the column's own type.
     ///
     /// Supports every integer width, `Float32`, `Float64`, `Date32`,
-    /// `Date64`, and `Timestamp` (any unit or timezone) columns. The result
-    /// is a [`ScalarValue`] of the column's own type, so `Int64`/`UInt64`
+    /// `Date64`, `Timestamp` (any unit or timezone), `Boolean` (false before
+    /// true) and `Utf8` (by code point, the empty string a value) columns,
+    /// as pandas does. The result is a [`ScalarValue`] of the column's own
+    /// type, so `Int64`/`UInt64`
     /// values above 2^53 stay exact, dates stay dates and a timestamp keeps
     /// its unit and timezone (pandas keeps the dtype too). NaN values are
     /// ignored; a float column with no value (empty, or only nulls and
@@ -471,6 +497,12 @@ impl Series {
     ///
     /// let big = Series::from("b", vec![u64::MAX, 1]);
     /// assert_eq!(big.max().unwrap(), ScalarValue::UInt64(u64::MAX));
+    ///
+    /// // Strings compare by code point, true comes after false.
+    /// let words = Series::from("w", vec![Some("b"), None, Some("a"), Some("")]);
+    /// assert_eq!(words.max().unwrap(), ScalarValue::from("b"));
+    /// let flags = Series::from("f", vec![true, false]);
+    /// assert_eq!(flags.max().unwrap(), ScalarValue::Boolean(true));
     /// ```
     pub fn max(&self) -> Result<ScalarValue, RusticFramesError> {
         self.min_max(true, AggOptions::new())
@@ -735,8 +767,34 @@ impl Series {
                 temporal,
                 |T| Ok(agg::min_max(level, self.primitive::<T>()?, is_max)
                     .map_or(ScalarValue::Null, |v| ScalarValue::temporal(v, dtype))),
-                Err(unsupported(if is_max { "max()" } else { "min()" }, dtype))
+                self.min_max_other(is_max)
             )
         )
+    }
+
+    // `min` or `max` of a `Boolean` (false before true) or `Utf8` column
+    // (by bytes, which is code point order): `Null` without a value.
+    fn min_max_other(&self, is_max: bool) -> Result<ScalarValue, RusticFramesError> {
+        match self.dtype() {
+            DataType::Boolean => {
+                let a = self.downcast::<BooleanArray>()?;
+                let v = if is_max {
+                    arrow::compute::max_boolean(a)
+                } else {
+                    arrow::compute::min_boolean(a)
+                };
+                Ok(v.map_or(ScalarValue::Null, ScalarValue::Boolean))
+            }
+            DataType::Utf8 => {
+                let a = self.downcast::<StringArray>()?;
+                let v = if is_max {
+                    arrow::compute::max_string(a)
+                } else {
+                    arrow::compute::min_string(a)
+                };
+                Ok(v.map_or(ScalarValue::Null, ScalarValue::from))
+            }
+            dtype => Err(unsupported(if is_max { "max()" } else { "min()" }, dtype)),
+        }
     }
 }

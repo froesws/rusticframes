@@ -638,15 +638,18 @@ fn test_sum_and_mean_of_unsupported_dtypes_name_the_operation_and_dtype() {
     let df = temporal_frame();
     let g = df.group_by("k").unwrap();
     for (column, dtype) in [("s", "Utf8"), ("b", "Boolean"), ("d", "Date32")] {
-        let err = g.sum(column).unwrap_err();
-        assert_eq!(
-            text(err),
-            (
-                "OperationNotSupported",
-                format!("operation not supported: sum() not supported for {dtype}")
-            ),
-            "sum of {column}"
-        );
+        // Booleans sum (to a count of the true values).
+        if column != "b" {
+            let err = g.sum(column).unwrap_err();
+            assert_eq!(
+                text(err),
+                (
+                    "OperationNotSupported",
+                    format!("operation not supported: sum() not supported for {dtype}")
+                ),
+                "sum of {column}"
+            );
+        }
         let err = g.mean(column).unwrap_err();
         assert_eq!(
             text(err),
@@ -657,11 +660,21 @@ fn test_sum_and_mean_of_unsupported_dtypes_name_the_operation_and_dtype() {
             "mean of {column}"
         );
         // The same through agg and with the other options.
-        let err = g.sum_with(column, no_skip()).unwrap_err();
-        assert_eq!(text(err).0, "OperationNotSupported");
+        if column != "b" {
+            let err = g.sum_with(column, no_skip()).unwrap_err();
+            assert_eq!(text(err).0, "OperationNotSupported");
+        }
     }
-    // min and max of strings and booleans.
-    for (column, dtype) in [("s", "Utf8"), ("b", "Boolean")] {
+    // min and max of a column that has neither (strings and booleans do).
+    let large = arrow::array::LargeStringArray::from(vec!["a", "b", "c", "d"]);
+    let df = DataFrame::new(vec![
+        df.column("k").unwrap().clone(),
+        Series::new("s", Arc::new(large)),
+    ])
+    .unwrap();
+    let g = df.group_by("k").unwrap();
+    {
+        let (column, dtype) = ("s", "LargeUtf8");
         assert_eq!(
             text(g.min(column).unwrap_err()),
             (

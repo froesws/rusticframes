@@ -2691,14 +2691,18 @@ fn test_count_non_null_utf8() {
 
 #[test]
 fn test_min_unsupported_type_error() {
-    let s = Series::from("x", vec!["a", "b", "c"]);
+    // Strings have a min now; a `LargeUtf8` column does not.
+    let large = arrow::array::LargeStringArray::from(vec!["a", "b", "c"]);
+    let s = Series::new("x", std::sync::Arc::new(large));
     let result = s.min();
     assert!(result.is_err());
 }
 
 #[test]
 fn test_max_unsupported_type_error() {
-    let s = Series::from("x", vec!["a", "b", "c"]);
+    // Strings have a max now; a `LargeUtf8` column does not.
+    let large = arrow::array::LargeStringArray::from(vec!["a", "b", "c"]);
+    let s = Series::new("x", std::sync::Arc::new(large));
     let result = s.max();
     assert!(result.is_err());
 }

@@ -39,7 +39,6 @@ fn text(v: &str) -> ScalarValue {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_sum_of_booleans_counts_the_true_values() {
     let s = Series::from("b", vec![Some(true), Some(false), Some(true), None]);
     assert_eq!(s.sum().unwrap(), ScalarValue::Int64(2));
@@ -60,7 +59,6 @@ fn test_sum_of_booleans_counts_the_true_values() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_sum_of_no_boolean_is_zero() {
     for s in [
         Series::from("b", Vec::<bool>::new()),
@@ -72,7 +70,6 @@ fn test_sum_of_no_boolean_is_zero() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_min_max_of_booleans_put_false_before_true() {
     let s = Series::from("b", vec![Some(true), Some(false), Some(true), None]);
     for options in [AggOptions::new(), skip_false(), arrow_null()] {
@@ -92,7 +89,6 @@ fn test_min_max_of_booleans_put_false_before_true() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_min_max_of_no_boolean_is_null() {
     for s in [
         Series::from("b", Vec::<bool>::new()),
@@ -106,7 +102,6 @@ fn test_min_max_of_no_boolean_is_null() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_min_max_of_strings_follow_code_point_order() {
     let s = Series::from(
         "s",
@@ -140,7 +135,6 @@ fn test_min_max_of_strings_follow_code_point_order() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_min_of_strings_sees_the_empty_string() {
     let s = Series::from("s", vec![Some("b"), Some(""), None, Some("a")]);
     assert_eq!(s.min().unwrap(), text(""));
@@ -153,7 +147,6 @@ fn test_min_of_strings_sees_the_empty_string() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_min_max_of_no_string_is_null() {
     for s in [
         Series::from("s", Vec::<&str>::new()),
@@ -167,7 +160,6 @@ fn test_min_max_of_no_string_is_null() {
 }
 
 #[test]
-#[ignore = "M5: bool/string aggregations not implemented yet"]
 fn test_the_extremes_are_comparison_operands() {
     let s = Series::from("s", vec![Some("b"), None, Some("a"), Some("b")]);
     assert_eq!(
