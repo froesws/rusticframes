@@ -43,19 +43,13 @@
 pub(crate) mod calendar;
 pub mod dataframe;
 pub(crate) mod dtype;
-#[cfg(test)]
-mod dtype_dispatch_tests;
 pub mod error;
 pub mod expr;
-#[cfg(test)]
-mod integer_dtype_tests;
 pub mod io;
 mod kernels;
 pub(crate) mod key_values;
 pub mod lazy;
 pub mod numeric;
-#[cfg(test)]
-mod numeric_promotion_tests;
 pub mod scalar;
 pub mod series;
 #[cfg(test)]

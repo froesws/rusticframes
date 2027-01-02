@@ -166,3 +166,6 @@ fn number_width(dtype: &DataType) -> Option<usize> {
 fn is_signed(dtype: &DataType) -> bool {
     with_primitive_type!(dtype, signed, |_T| true, false)
 }
+
+#[cfg(test)]
+mod tests;

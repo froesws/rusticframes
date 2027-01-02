@@ -3,8 +3,8 @@
 //! which pairs of integers arithmetic accepts, with the exact error of the
 //! others.
 
-use crate::dtype::{is_integer, with_primitive_type};
-use crate::numeric_promotion_tests::{ARITHMETIC, arithmetic, binary, err_text, pairs};
+use super::promotion::{ARITHMETIC, arithmetic, binary, err_text, pairs};
+use crate::dtype::is_integer;
 use crate::test_util::TempFile;
 use crate::test_util::{assert_bit_identical, values};
 use crate::{

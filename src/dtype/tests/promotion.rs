@@ -3,7 +3,7 @@
 //! type, as in pandas, with what result, and which pairs are errors, with
 //! which message.
 
-use crate::dtype::{common_numeric_type, with_primitive_type};
+use crate::dtype::common_numeric_type;
 use crate::test_util::mask;
 use crate::{BinaryOp, CompareOptions, DataFrame, Expr, RusticFramesError, Series, col, lit};
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array, PrimitiveArray, Scalar};
@@ -211,7 +211,7 @@ pub(crate) fn pairs() -> Vec<(DataType, DataType, DataType)> {
 
 // The pairs that meet in Int32, Int64, Float32 or Float64 (`%` only in the
 // integer ones), with that type: wide enough for every `small` result. The
-// pairs that meet in another integer type are in `integer_dtype_tests`.
+// pairs that meet in another integer type are in `integer`.
 fn arithmetic_pairs(op: BinaryOp) -> Vec<(DataType, DataType, DataType)> {
     let mut out = pairs();
     out.retain(|(_, _, common)| match common {
