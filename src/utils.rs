@@ -236,6 +236,3 @@ where
 pub fn expected_array(expected_type_name: &str) -> crate::error::RusticFramesError {
     crate::error::RusticFramesError::TypeMismatch(format!("Expected {}", expected_type_name))
 }
-
-#[allow(unused_imports)] // temporary: tests still import the key model from here
-pub(crate) use crate::key_values::*;

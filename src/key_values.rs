@@ -29,7 +29,7 @@ const FRAC_BITS: u32 = 63;
 const UPPER_BASE: u128 = ((3u128 << 63) + 1) << FRAC_BITS;
 
 #[inline]
-pub(crate) fn int_key(v: i128) -> NumKey {
+fn int_key(v: i128) -> NumKey {
     debug_assert!((-(1i128 << 63)..(1i128 << 64)).contains(&v));
     ((v + (1i128 << 63) + 1) as u128) << FRAC_BITS
 }
@@ -44,7 +44,7 @@ pub(crate) fn key_int(key: NumKey) -> Option<i128> {
 }
 
 #[inline]
-pub(crate) fn f64_key(v: f64) -> NumKey {
+fn f64_key(v: f64) -> NumKey {
     const LO: f64 = -9_223_372_036_854_775_808.0; // -2^63
     const HI: f64 = 18_446_744_073_709_551_616.0; // 2^64
     if v.is_nan() {
@@ -75,7 +75,7 @@ pub(crate) fn nan_key() -> NumKey {
 // Fills `keys` with the `NumKey`s of one primitive array type, converting
 // each value with `convert`. Columns longer than `PAR_MIN_LEN` take the
 // parallel path when the `rayon` feature is enabled.
-pub(crate) fn fill_keys<T>(
+fn fill_keys<T>(
     col: &crate::Series,
     keys: &mut [Option<NumKey>],
     convert: impl Fn(T::Native) -> NumKey + Sync,
