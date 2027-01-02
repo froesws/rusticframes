@@ -393,7 +393,6 @@ fn test_a_filter_on_the_key_above_a_boolean_sum_matches_eager() {
 }
 
 #[test]
-#[ignore = "M5: boolean sum pushdown not implemented yet"]
 fn test_a_filter_on_the_key_moves_below_a_boolean_sum() {
     let df = flags();
     let p = col("k").eq(lit("y"));

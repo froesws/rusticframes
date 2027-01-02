@@ -5,6 +5,7 @@ use crate::dataframe::join::JoinType;
 use crate::expr::literal_of;
 use crate::lazy::plan::LogicalPlan;
 use crate::{AggExpr, BinaryOp, DataFrame, Expr, Series};
+use arrow::datatypes::DataType;
 use std::sync::Arc;
 
 /// The names of the columns `expr` reads, each once, in the order of their
@@ -176,13 +177,16 @@ pub(in crate::lazy) fn evaluate_over(
 }
 
 /// Whether the aggregate `agg` over a frame with `input`'s schema can fail
-/// because of the values: an integer sum can overflow.
+/// because of the values: an integer sum can overflow (a count of true
+/// values, the sum of booleans, cannot).
 pub(crate) fn agg_may_fail(agg: &AggExpr, input: &DataFrame) -> bool {
     match agg.kind() {
         AggKind::Count(_) | AggKind::Size | AggKind::Mean | AggKind::Min | AggKind::Max => false,
-        AggKind::Sum => agg
-            .column()
-            .is_none_or(|c| input.column(c).map_or(true, |s| !s.dtype().is_floating())),
+        AggKind::Sum => agg.column().is_none_or(|c| {
+            input.column(c).map_or(true, |s| {
+                !s.dtype().is_floating() && *s.dtype() != DataType::Boolean
+            })
+        }),
     }
 }
 
