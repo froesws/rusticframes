@@ -172,7 +172,9 @@ column, or one with only nulls and NaN, is 0; `mean()` is then `NaN`, and
 `mean_with`, `std_with` and `var_with` take an `AggOptions`:
 `AggOptions::new().skipna(false)` lets NaN propagate instead, as in Arrow.
 `sum`/`mean`/`std`/`var` accept every integer width, `Float32` and
-`Float64`. `count()` counts the values that are not missing (null, or NaN
+`Float64`; `sum` also takes `Boolean` columns (the number of true values, an
+`Int64`), and `min`/`max` take `Boolean` (false before true) and `Utf8`
+columns (by code point), all as in pandas. `count()` counts the values that are not missing (null, or NaN
 in a float column), like pandas' `count`, for any dtype;
 `count_with(CountMode::Null)` counts the missing ones and
 `count_with(CountMode::All)` every element, like `len()`.
@@ -364,7 +366,7 @@ let summary = grouped
 
 `AggExpr` has `count`, `count_with`, `count_with_options`, `size`, `sum`, `sum_with`, `mean`, `mean_with`, `min`, `min_with`, `max` and `max_with`, each giving the same column as the `GroupedDataFrame` method of the same name; `alias` renames the result.
 
-Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count(c)` counts the values of `c` in each group that are not missing (null, or NaN in a float column), like pandas' `count` and SQL's `count(c)`, as an `Int64` column `c_count`; `count_with(c, CountMode::Null)` counts the missing ones and `count_with(c, CountMode::All)` every row, and `size()` counts the rows of each group (`Int64` column `size`, like pandas' `size`). The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are `NaN` in a float column (null in the other dtypes), as in pandas; `min_with`/`max_with` with `AggOptions::new().all_missing_null(true)` give null for floats too, as Arrow does. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead, and `count_with_options` with it counts NaN as a value, as Arrow does. `sum` keeps the integer family exactly (`Int64` for signed, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`.
+Results are returned in deterministic key order (numerically for numeric keys, lexicographically for strings) and the key column keeps its original data type. `count(c)` counts the values of `c` in each group that are not missing (null, or NaN in a float column), like pandas' `count` and SQL's `count(c)`, as an `Int64` column `c_count`; `count_with(c, CountMode::Null)` counts the missing ones and `count_with(c, CountMode::All)` every row, and `size()` counts the rows of each group (`Int64` column `size`, like pandas' `size`). The other aggregations ignore nulls and skip NaN: the sum of a group without a valid value (all values null or NaN) is 0, as in pandas, its mean is `NaN`, and its `min`/`max` are `NaN` in a float column (null in the other dtypes), as in pandas; `min_with`/`max_with` with `AggOptions::new().all_missing_null(true)` give null for floats too, as Arrow does. `sum_with` and `mean_with` with `AggOptions::new().skipna(false)` let NaN propagate instead, and `count_with_options` with it counts NaN as a value, as Arrow does. `sum` keeps the integer family exactly (`Int64` for signed and boolean, `UInt64` for unsigned columns) and floats as `Float32`/`Float64`; `mean` is `Float64`. `min`/`max` also take `Boolean` and `Utf8` columns and give null for a group without a value.
 
 Rows with a missing key (null, or NaN in a float column) in any key column are dropped, like pandas' default `dropna=True`; `group_by_with(&["k"], GroupByOptions::new().dropna(false))` keeps them as a last group keyed by null (pandas `dropna=False`), and `GroupByOptions::new().nan_is_null(false)` makes NaN a key of its own. `group_by_columns(&["a", "b"])` groups by several columns.
 
@@ -774,8 +776,8 @@ match df.column("missing_column") {
 | `UInt64` | `u64` | ✓ | ✓ | ✓ | — | ✓ |
 | `Float32` | `f32` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
 | `Float64` | `f64` | ✓ | ✓ | ✓ | ✓ (no `modulo`) | ✓ |
-| `Utf8` | `&str` / `String` | ✓ | ✓ | ✓ | — | — |
-| `Boolean` | `bool` | ✓ | ✓ | ✓ | — | — |
+| `Utf8` | `&str` / `String` | ✓ | ✓ | ✓ | — | `min`/`max` |
+| `Boolean` | `bool` | ✓ | ✓ | ✓ | — | `sum`/`min`/`max` |
 | `Date32` | `i32` days | ✓ | ✓ | ✓ | — | `min`/`max` |
 | `Date64` | `i64` ms | ✓ | ✓ | ✓ | — | `min`/`max` |
 | `Timestamp (any unit)` | `i64` | ✓ | ✓ | ✓ | — | `min`/`max` |
