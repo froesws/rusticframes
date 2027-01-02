@@ -10,7 +10,7 @@ use arrow::compute::cast;
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Float64Type, TimeUnit};
 use std::sync::Arc;
 
-const NUMBERS: [DataType; 10] = [
+pub(crate) const NUMBERS: [DataType; 10] = [
     DataType::Int8,
     DataType::Int16,
     DataType::Int32,
@@ -32,7 +32,7 @@ const COMPARISONS: [(BinaryOp, &str); 6] = [
     (BinaryOp::GtEq, ">="),
 ];
 
-const ARITHMETIC: [(BinaryOp, &str); 5] = [
+pub(crate) const ARITHMETIC: [(BinaryOp, &str); 5] = [
     (BinaryOp::Add, "+"),
     (BinaryOp::Sub, "-"),
     (BinaryOp::Mul, "*"),
@@ -67,7 +67,7 @@ fn series(name: &str, dtype: &DataType) -> Series {
     Series::new(name, sample(dtype))
 }
 
-fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+pub(crate) fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::Binary {
         op,
         left: Box::new(left),
@@ -75,7 +75,11 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
-fn arithmetic(op: BinaryOp, a: &Series, b: &Series) -> Result<Series, RusticFramesError> {
+pub(crate) fn arithmetic(
+    op: BinaryOp,
+    a: &Series,
+    b: &Series,
+) -> Result<Series, RusticFramesError> {
     match op {
         BinaryOp::Add => a.add(b),
         BinaryOp::Sub => a.subtract(b),
@@ -86,7 +90,7 @@ fn arithmetic(op: BinaryOp, a: &Series, b: &Series) -> Result<Series, RusticFram
     }
 }
 
-fn err_text<T: std::fmt::Debug>(r: Result<T, RusticFramesError>) -> String {
+pub(crate) fn err_text<T: std::fmt::Debug>(r: Result<T, RusticFramesError>) -> String {
     format!("{:?}", r.unwrap_err())
 }
 
@@ -215,7 +219,7 @@ const COMMON: [[DataType; 10]; 10] = {
 };
 
 // Every pair of numeric dtypes with its common type.
-fn pairs() -> Vec<(DataType, DataType, DataType)> {
+pub(crate) fn pairs() -> Vec<(DataType, DataType, DataType)> {
     let mut out = Vec::new();
     for (l, row) in NUMBERS.iter().zip(&COMMON) {
         for (r, common) in NUMBERS.iter().zip(row) {
@@ -239,7 +243,7 @@ fn arithmetic_pairs(op: BinaryOp) -> Vec<(DataType, DataType, DataType)> {
 
 // An exact value of any numeric dtype.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Num {
+pub(crate) enum Num {
     Int(i128),
     Float(f64),
 }
@@ -296,7 +300,7 @@ fn numbers(dtype: &DataType, ints: &[i128], floats: &[f64]) -> ArrayRef {
 }
 
 // The elements of a numeric array.
-fn nums(array: &dyn Array) -> Vec<Option<Num>> {
+pub(crate) fn nums(array: &dyn Array) -> Vec<Option<Num>> {
     with_primitive_type!(
         array.data_type(),
         int,
@@ -316,7 +320,7 @@ fn nums(array: &dyn Array) -> Vec<Option<Num>> {
 
 // Two columns holding every pair of an element of `a` or null with an
 // element of `b` or null.
-fn crossed(a: &ArrayRef, b: &ArrayRef) -> (Series, Series) {
+pub(crate) fn crossed(a: &ArrayRef, b: &ArrayRef) -> (Series, Series) {
     use arrow::array::UInt32Array;
     let index = |i: usize, n: usize| (i < n).then_some(i as u32);
     let (n, m) = (a.len(), b.len());

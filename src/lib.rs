@@ -47,6 +47,8 @@ pub(crate) mod dtype;
 mod dtype_dispatch_tests;
 pub mod error;
 pub mod expr;
+#[cfg(test)]
+mod integer_dtype_tests;
 pub mod io;
 mod kernels;
 pub mod lazy;
