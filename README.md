@@ -746,6 +746,73 @@ Not yet in this release:
   used to skip chunks.
 - **No `scan_csv`**: use `read_csv(path)?.lazy()`.
 
+## TPC-H against pandas
+
+16 of the 22 TPC-H queries (q1–q8, q10–q12, q14, q15, q17–q19) written in
+RusticFrames and in idiomatic pandas, over the same Parquet files. Every
+RusticFrames result was compared with the pandas result and matches.
+
+- **Machine:** Intel Core Ultra 7 155H (22 logical CPUs), 14 GB RAM, Linux,
+  CPU governor `performance`. Both sides were run in the same session.
+- **Versions:** pandas 3.1.2 on Python 3.14.4 (pandas runs on one thread);
+  RusticFrames built with Rust 1.96.1, `--release`, features `simd,rayon`,
+  `RUSTFLAGS="-C target-cpu=x86-64"`. The kernels picked AVX2 at run time,
+  and the queries ran on 22 threads.
+- **What is timed:** the best of 5 runs of the query itself. Loading the
+  tables is not included, except in the `scan_parquet` column, where the
+  query reads the Parquet files itself. Loading all tables took 0.51 s
+  (RusticFrames) against 1.92 s (pandas) at scale factor 1.
+- **Modes:** *eager* runs each query with the eager API; *lazy, in memory*
+  builds a `LazyFrame` over tables already in memory; *lazy, `scan_parquet`*
+  starts from `scan_parquet`, so it includes reading the files (with
+  projection pushdown and streaming execution).
+- These are one machine and one run of each; the small queries at scale
+  factor 0.1 take less than a millisecond, where timer noise is large.
+
+**Scale factor 1 (6 M `lineitem` rows)** — best of 5 runs, milliseconds; the factor is pandas time / RusticFrames time.
+
+| Query | pandas | eager | lazy, in memory | lazy, `scan_parquet` |
+|---|---:|---:|---:|---:|
+| q1 | 1070 | 296 (3.6×) | 60.8 (17.6×) | 73.2 (14.6×) |
+| q2 | 19.8 | 5.4 (3.7×) | 3.9 (5.1×) | 8.7 (2.3×) |
+| q3 | 394 | 27.2 (14.5×) | 16.6 (23.7×) | 59.9 (6.6×) |
+| q4 | 412 | 23.8 (17.3×) | 25.7 (16.0×) | 59.4 (6.9×) |
+| q5 | 130 | 27.2 (4.8×) | 19.9 (6.5×) | 61.8 (2.1×) |
+| q6 | 108 | 6.3 (17.1×) | 4.8 (22.5×) | 51.2 (2.1×) |
+| q7 | 275 | 23.6 (11.6×) | 20.7 (13.3×) | 64.4 (4.3×) |
+| q8 | 157 | 11.8 (13.3×) | 11.8 (13.3×) | 67.2 (2.3×) |
+| q10 | 346 | 30.5 (11.4×) | 18.2 (19.0×) | 61.2 (5.7×) |
+| q11 | 16.3 | 3.1 (5.3×) | 2.7 (6.0×) | 9.1 (1.8×) |
+| q12 | 186 | 14.7 (12.6×) | 16.1 (11.5×) | 42.6 (4.4×) |
+| q14 | 93.0 | 7.3 (12.7×) | 5.8 (16.0×) | 55.0 (1.7×) |
+| q15 | 114 | 5.0 (22.9×) | 4.1 (27.9×) | 50.3 (2.3×) |
+| q17 | 82.1 | 4.9 (16.8×) | 5.0 (16.4×) | 53.1 (1.5×) |
+| q18 | 121 | 62.4 (1.9×) | 44.5 (2.7×) | 67.9 (1.8×) |
+| q19 | 788 | 43.1 (18.3×) | 19.6 (40.2×) | 61.5 (12.8×) |
+| **Total** | 4311 | 592 (7.3×) | 280 (15.4×) | 846 (5.1×) |
+
+**Scale factor 0.1 (600 k `lineitem` rows)** — best of 5 runs, milliseconds; the factor is pandas time / RusticFrames time.
+
+| Query | pandas | eager | lazy, in memory | lazy, `scan_parquet` |
+|---|---:|---:|---:|---:|
+| q1 | 96.8 | 24.4 (4.0×) | 6.8 (14.2×) | 11.4 (8.5×) |
+| q2 | 5.9 | 0.7 (8.4×) | 1.7 (3.5×) | 3.0 (2.0×) |
+| q3 | 39.3 | 2.8 (14.0×) | 2.8 (14.0×) | 7.0 (5.6×) |
+| q4 | 37.0 | 3.6 (10.3×) | 3.4 (10.9×) | 7.5 (4.9×) |
+| q5 | 15.7 | 2.8 (5.6×) | 2.4 (6.5×) | 6.4 (2.5×) |
+| q6 | 10.2 | 0.5 (20.4×) | 0.6 (17.0×) | 3.6 (2.8×) |
+| q7 | 32.3 | 4.5 (7.2×) | 4.3 (7.5×) | 8.0 (4.0×) |
+| q8 | 22.4 | 1.9 (11.8×) | 2.2 (10.2×) | 6.2 (3.6×) |
+| q10 | 34.7 | 3.5 (9.9×) | 2.0 (17.4×) | 6.5 (5.3×) |
+| q11 | 3.4 | 0.5 (6.8×) | 0.9 (3.8×) | 1.9 (1.8×) |
+| q12 | 20.7 | 3.0 (6.9×) | 3.0 (6.9×) | 6.1 (3.4×) |
+| q14 | 10.4 | 0.6 (17.3×) | 0.9 (11.6×) | 3.8 (2.7×) |
+| q15 | 13.0 | 0.6 (21.7×) | 0.7 (18.6×) | 3.3 (3.9×) |
+| q17 | 9.6 | 0.7 (13.7×) | 1.2 (8.0×) | 4.0 (2.4×) |
+| q18 | 13.6 | 4.8 (2.8×) | 4.0 (3.4×) | 8.4 (1.6×) |
+| q19 | 62.0 | 4.9 (12.7×) | 2.4 (25.8×) | 6.1 (10.2×) |
+| **Total** | 427 | 59.8 (7.1×) | 39.3 (10.9×) | 93.2 (4.6×) |
+
 ## Complete Example
 
 ```rust
