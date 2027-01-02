@@ -92,10 +92,11 @@
 
 use crate::calendar::{civil_from_days, days_from_civil, days_in_month};
 use crate::dtype::common_numeric_type;
+use crate::series::comparison::{cmp_op, compare};
 use crate::{DataFrame, RusticFramesError, Series};
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray,
-    Scalar, StringArray,
+    Array, ArrayRef, AsArray, BooleanArray, Date32Array, Datum, Float64Array, Int64Array,
+    PrimitiveArray, Scalar, StringArray,
 };
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Float64Type, Int64Type};
@@ -210,15 +211,7 @@ impl BinaryOp {
 
     // Whether the operator compares (and so yields a boolean mask).
     fn is_comparison(self) -> bool {
-        matches!(
-            self,
-            BinaryOp::Eq
-                | BinaryOp::NotEq
-                | BinaryOp::Lt
-                | BinaryOp::LtEq
-                | BinaryOp::Gt
-                | BinaryOp::GtEq
-        )
+        cmp_op(self).is_some()
     }
 }
 
@@ -782,25 +775,15 @@ fn flip(op: BinaryOp) -> BinaryOp {
     }
 }
 
-// Applies the Series comparison for `op`; `rhs` is a Scalar or an array.
+// Compares `lhs` with `rhs`, a `Scalar` or an array, as the `Series` method
+// of `op` does.
 fn apply_comparison(
     op: BinaryOp,
     lhs: &Series,
-    rhs: impl crate::IntoDatum,
+    rhs: &dyn Datum,
 ) -> Result<BooleanArray, RusticFramesError> {
-    let result = match op {
-        BinaryOp::Eq => lhs.equal(rhs),
-        BinaryOp::NotEq => lhs.not_equal(rhs),
-        BinaryOp::Lt => lhs.less_than(rhs),
-        BinaryOp::LtEq => lhs.less_than_or_equal(rhs),
-        BinaryOp::Gt => lhs.greater_than(rhs),
-        BinaryOp::GtEq => lhs.greater_than_or_equal(rhs),
-        _ => unreachable!("only comparison operators reach here"),
-    }?;
-    result
-        .as_primitive::<BooleanArray>()
-        .cloned()
-        .ok_or_else(|| crate::expected_array("BooleanArray"))
+    let op = cmp_op(op).expect("only comparison operators reach here");
+    compare(lhs, rhs, op)
 }
 
 fn type_mismatch(op: BinaryOp, left: &DataType, right: &DataType) -> RusticFramesError {
@@ -819,7 +802,7 @@ fn compare_columns(
     if left.dtype() != right.dtype() && common_numeric_type(left.dtype(), right.dtype()).is_none() {
         return Err(type_mismatch(op, left.dtype(), right.dtype()));
     }
-    apply_comparison(op, left, right.data().clone())
+    apply_comparison(op, left, right.data())
 }
 
 // `column op value`, converting the literal (or, if that would lose
@@ -856,7 +839,7 @@ fn compare_with_literal(
     if column.dtype() != scalar.data_type() {
         return Err(type_mismatch(op, column.dtype(), scalar.data_type()));
     }
-    apply_comparison(op, &column, Scalar::new(scalar))
+    apply_comparison(op, &column, &Scalar::new(scalar))
 }
 
 // Evaluates `left & right` or `left | right` (Kleene logic).

@@ -29,6 +29,7 @@ use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow::compute::cast;
 use arrow::datatypes::*;
 use arrow::error::ArrowError;
+use std::sync::Arc;
 
 /// Options for [`Series::compare_with`].
 ///
@@ -81,6 +82,19 @@ impl CompareOptions {
         self.null_scalar_is_null = null_scalar_is_null;
         self
     }
+}
+
+/// The kernel operator of a comparison, or `None` for any other operator.
+pub(crate) fn cmp_op(op: BinaryOp) -> Option<CmpOp> {
+    Some(match op {
+        BinaryOp::Eq => CmpOp::Eq,
+        BinaryOp::NotEq => CmpOp::Ne,
+        BinaryOp::Lt => CmpOp::Lt,
+        BinaryOp::LtEq => CmpOp::Le,
+        BinaryOp::Gt => CmpOp::Gt,
+        BinaryOp::GtEq => CmpOp::Ge,
+        _ => return None,
+    })
 }
 
 type Kernel = fn(&dyn Datum, &dyn Datum) -> Result<BooleanArray, ArrowError>;
@@ -207,8 +221,8 @@ fn encoded_float<'a>(left: &'a DataType, right: &'a DataType) -> Option<&'a Data
 
 // `lhs op rhs` with the comparison kernels, or `None` when they do not
 // apply. The null buffer is Arrow's: none when no input has a null, the
-// column's (or the union of both columns') otherwise, all null for a null
-// scalar.
+// column's (or the union of both columns') otherwise. A scalar is not null:
+// `compare_with_options` has already answered for a null one.
 fn kernel_compare(
     level: SimdLevel,
     left: &dyn Array,
@@ -251,9 +265,7 @@ where
     let (l, r) = (left.as_primitive::<T>(), right.as_primitive::<T>());
     let l_nulls = l.nulls().filter(|n| n.null_count() > 0);
     let (words, nulls) = if is_scalar {
-        if r.is_null(0) {
-            return BooleanArray::new_null(l.len());
-        }
+        debug_assert!(r.is_valid(0), "null scalars are answered earlier");
         let words = kernels::cmp::scalar(level, op, l.values(), r.value(0));
         (words, l_nulls.cloned())
     } else {
@@ -263,6 +275,20 @@ where
     };
     let values = BooleanBuffer::new(Buffer::from_vec(words), 0, l.len());
     BooleanArray::new(values, nulls)
+}
+
+// The `Series` method of one comparison operator.
+macro_rules! impl_comparison_op {
+    ($func_name:ident, $op:ident, $doc:expr) => {
+        #[doc = $doc]
+        pub fn $func_name(
+            &self,
+            value: impl crate::IntoDatum,
+        ) -> Result<Series, RusticFramesError> {
+            let mask = compare(self, &value.into_datum(), CmpOp::$op)?;
+            Ok(Series::new(self.name(), Arc::new(mask)))
+        }
+    };
 }
 
 impl Series {
@@ -291,21 +317,11 @@ impl Series {
         value: impl crate::IntoDatum,
         options: CompareOptions,
     ) -> Result<Series, RusticFramesError> {
-        let op = match op {
-            BinaryOp::Eq => CmpOp::Eq,
-            BinaryOp::NotEq => CmpOp::Ne,
-            BinaryOp::Lt => CmpOp::Lt,
-            BinaryOp::LtEq => CmpOp::Le,
-            BinaryOp::Gt => CmpOp::Gt,
-            BinaryOp::GtEq => CmpOp::Ge,
-            other => {
-                return Err(RusticFramesError::OperationNotSupported(format!(
-                    "{other:?} is not a comparison"
-                )));
-            }
-        };
+        let op = cmp_op(op).ok_or_else(|| {
+            RusticFramesError::OperationNotSupported(format!("{op:?} is not a comparison"))
+        })?;
         let mask = compare_with_options(self, &value.into_datum(), op, options)?;
-        Ok(Series::new(self.name(), std::sync::Arc::new(mask)))
+        Ok(Series::new(self.name(), Arc::new(mask)))
     }
 
     impl_comparison_op!(
