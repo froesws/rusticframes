@@ -47,22 +47,13 @@ pub(crate) fn encoded_type() -> DataType {
 /// a column of the encoded dtype (no step makes one).
 pub(super) fn can_encode(plan: &LogicalPlan) -> bool {
     let encoded = encoded_type();
-    // Iterative, so a deep plan cannot overflow the stack.
-    let mut todo = vec![plan];
-    while let Some(node) = todo.pop() {
-        let own = match node {
-            LogicalPlan::DataFrameScan { df } => df.columns().iter().any(|s| s.dtype() == &encoded),
-            LogicalPlan::ParquetScan { schema, .. } => {
-                schema.fields().iter().any(|f| f.data_type() == &encoded)
-            }
-            _ => false,
-        };
-        if own {
-            return false;
+    !plan.any(|node| match node {
+        LogicalPlan::DataFrameScan { df } => df.columns().iter().any(|s| s.dtype() == &encoded),
+        LogicalPlan::ParquetScan { schema, .. } => {
+            schema.fields().iter().any(|f| f.data_type() == &encoded)
         }
-        todo.extend(node.inputs().into_iter().map(|i| &**i));
-    }
-    true
+        _ => false,
+    })
 }
 
 /// Whether a pipeline's morsels may have encoded columns. If not, every

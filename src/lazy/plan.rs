@@ -99,6 +99,19 @@ impl LogicalPlan {
         }
     }
 
+    /// Whether `pred` holds for this node or any under it. Iterative, so a
+    /// deep plan cannot overflow the stack.
+    pub(crate) fn any(&self, mut pred: impl FnMut(&LogicalPlan) -> bool) -> bool {
+        let mut todo = vec![self];
+        while let Some(node) = todo.pop() {
+            if pred(node) {
+                return true;
+            }
+            todo.extend(node.inputs().into_iter().map(|i| &**i));
+        }
+        false
+    }
+
     // The node's input slots, in `inputs` order: the one mutable listing,
     // which `with_inputs` and `take_inputs` both go through.
     fn inputs_mut(&mut self) -> Vec<&mut Arc<LogicalPlan>> {

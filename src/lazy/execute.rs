@@ -75,16 +75,9 @@ pub(super) fn collect_in(
     }
 }
 
-// Whether `plan` has a join, walked without recursion.
+// Whether `plan` has a join.
 fn has_join(plan: &LogicalPlan) -> bool {
-    let mut todo = vec![plan];
-    while let Some(node) = todo.pop() {
-        if matches!(node, LogicalPlan::Join { .. }) {
-            return true;
-        }
-        todo.extend(node.inputs().into_iter().map(|i| &**i));
-    }
-    false
+    plan.any(|node| matches!(node, LogicalPlan::Join { .. }))
 }
 
 /// The names and dtypes of `plan`'s result, every field nullable.
