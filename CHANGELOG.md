@@ -85,7 +85,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Joins keep their hash map in a few flat vectors instead of one vector per distinct key, build it on the shorter side of inner and left joins, and number dense integer key pairs of multi-key joins without hashing; output rows and their order are unchanged. Joining a few thousand rows against TPC-H SF1 `orders` (1.5M rows) went from about 280 ms to 5-15 ms.
 - `group_by` on an integer or temporal key whose values span at most twice the row count numbers the groups through a direct-index table instead of a hash map (TPC-H q18's group-by of 6M rows: 161 to 51 ms).
 - `is_in` on strings compares bytes and writes a bit-packed mask, in parallel with `rayon` (6M rows: 99 to 6 ms).
-- `is_in` looks integers, dates and timestamps up in a bitmap of their range, without hashing them, when that range has at most 64 values per row of the two columns. TPC-H at SF1: q4 86 to 18 ms eager.
+- `is_in` looks integers, dates and timestamps up in a bitmap of their range, without hashing them, when that range has at most 64 values per row of the two columns. TPC-H at SF1: q4 84 to 17 ms eager.
 - Row selection (`filter`, `filter_by_mask`, sorts, joins) takes the columns in parallel with `rayon`, and filtering uses Arrow's filter kernel.
 
 ## [0.1.0] - 2026-09-10
